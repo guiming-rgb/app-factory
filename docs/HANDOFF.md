@@ -1,11 +1,19 @@
 # HANDOFF — App 生产工厂接力单
 
-> **最后更新**：2026-07-07（P3 续 + P4 完成）（P0 RFC + P1 实施）（双审计合并清单 · WIP 门禁全绿未 commit）  
-> **审计待办真源**：[audit-merged-checklist-2026-07-05.md](./audit-merged-checklist-2026-07-05.md)  
-> **审计报告**：[audit-2026-07-05-v3.md](./audit-2026-07-05-v3.md) · [audit-2026-07-05-supplement.md](./audit-2026-07-05-supplement.md)  
+> **最后更新**：2026-08-23（Phase 0 研究/战略/一线比对，已落地）
+> **审计待办真源**：[audit-merged-checklist-2026-07-05.md](./audit-merged-checklist-2026-07-05.md)
+> **审计报告**：[audit-2026-07-05-v3.md](./audit-2026-07-05-v3.md) · [audit-2026-07-05-supplement.md](./audit-2026-07-05-supplement.md)
 > **配套**：[ONE_PAGER.md](./ONE_PAGER.md) · [产品路径一览.md](./产品路径一览.md) · [Claude共享记忆-总索引.md](./Claude共享记忆-总索引.md)
 
-## 当前进度（勾选）
+## 当前产品契约（2026-07-11）
+
+- **工作流**：第 0 阶段机会/战略/一线比对（规则+行业模板）后接 9 个 Agent 串行；**覆盖**：19 个行业配置、23 种 screen type（以 `lib/app-spec/normalize-screens.ts` 为代码真源）。说明见 [2026-08-23_研究战略一线比对.md](./2026-08-23_研究战略一线比对.md)。
+- **交付**：Flutter、微信小程序、鸿蒙 ArkTS 三栈源码可生成；生成结果仍需按目标平台继续配置与验收。
+- **验证边界**：鸿蒙仅结构验证；微信/Flutter 编译依赖环境，可能诚实标为 `skipped`，不得显示为 build passed。
+- **发行边界**：需要平台账号、AppID/包名、签名、商店资料、隐私合规及支付/后端配置；不承诺零改动一键上架。
+- **OPEN**：真实支付端到端确认与商户配置；鸿蒙 `hvigor`/DevEco 编译门禁。
+
+## 历史进度（勾选记录；不代表当前发行就绪）
 
 - [x] MVP v1 / v1.1 功能与文档基线
 - [x] MVP v1.2 代码侧：Inngest 异步 + 文档（README、`INNGEST_DEV`、收工备忘）
@@ -82,7 +90,7 @@
 - [x] **三栈 Parity P4**：`verify:industry:e2e` 扩展为三栈 19×3 ✅
 - [x] **三栈 Parity P5**：HANDOFF + 能力矩阵同步 ✅
 - [x] **Q2-M1**：Mustache 渲染引擎 + 20 行业 Widget 模板（~180KB Dart）✅
-- [x] **Q2-M2**：detectIndustry 190/190 (100%) + 支付状态机 + Stripe/微信 Webhook ✅
+- [x] **Q2-M2（历史）**：当时样本覆盖 detectIndustry，并接入支付状态机与 Stripe/微信 Webhook；真实商户端到端支付仍为 OPEN
 - [x] **Q2-M3**：三平台推送通知 (FCM + 微信订阅 + 华为PushKit) + 离线优先同步 ✅
 - [x] **Q3-M4**：Spec 自动诊断修复 Agent ✅
 - [x] **Q3-M5**：OWASP 安全审计 + 隐私合规 + 输入消毒 + 限流 ✅
@@ -119,10 +127,10 @@
 
 **原则（控制任务量，不膨胀）**
 
-1. **默认全开**：新 Spec / Report→Spec → `flutter.platforms` 含 `ios,android,macos,windows`；`harmony.enabled: true`。  
-2. **自动化兜底**：发版前 Agent 跑 `verify:p:desktop:flutter` + `verify:c6:harmony` +（可选）`verify:p1:production:sync:all`。  
-3. **人工验收从宽**：**不强制**全员真机 E1–E5；DevEco / 桌面 Flutter **可选**；以脚本 + 生产抽样为准。  
-4. **老项目**：旧 Spec/ZIP 行为不变；重要项目 **重新生成** Flutter/鸿蒙 ZIP 即获新平台目录。  
+1. **默认全开**：新 Spec / Report→Spec → `flutter.platforms` 含 `ios,android,macos,windows`；`harmony.enabled: true`。
+2. **自动化兜底**：发版前 Agent 跑 `verify:p:desktop:flutter` + `verify:c6:harmony` +（可选）`verify:p1:production:sync:all`。
+3. **人工验收从宽**：**不强制**全员真机 E1–E5；DevEco / 桌面 Flutter **可选**；以脚本 + 生产抽样为准。
+4. **老项目**：旧 Spec/ZIP 行为不变；重要项目 **重新生成** Flutter/鸿蒙 ZIP 即获新平台目录。
 5. **对外表述**：工厂在 Mac/Win 可用；生成 App 可在 Mac/Win **桌面（Flutter）** 与 **鸿蒙系统（鸿蒙 ZIP）** 运行——鸿蒙 ZIP **不能**在 Windows/Mac 上当普通 exe 双击。
 
 **一键复验**
@@ -195,17 +203,17 @@ npm run verify:p1:production:sync:all   # 需 V3_HTTP_PROXY / 7897
 
 ### Sprint 排期
 
-- **Sprint A**（1 天）：步 0 + 1 + 2A 鉴权  
-- **Sprint B**（1–1.5 天）：步 2B + 3.1–3.4 Mustache  
-- **Sprint C**（0.5 天）：步 4.1–4.6 + 5.1–5.3  
-- **Sprint D**（按需）：步 4.7+ / 5.4+ / P2  
+- **Sprint A**（1 天）：步 0 + 1 + 2A 鉴权
+- **Sprint B**（1–1.5 天）：步 2B + 3.1–3.4 Mustache
+- **Sprint C**（0.5 天）：步 4.1–4.6 + 5.1–5.3
+- **Sprint D**（按需）：步 4.7+ / 5.4+ / P2
 
 ### 维护者历史项（低优先级 · 未阻塞合并清单）
 
-1. **Supabase migration**：`sql/migrations/20260616_security_compliance_agent.sql`  
-2. **Vercel redeploy**：`/privacy` · `/terms` · R1 workflow  
-3. **GitHub Secrets**（可选）：Apple / Windows 签名  
-4. 微信 Console · 正式 AppID · Inngest Cloud  
+1. **Supabase migration**：`sql/migrations/20260616_security_compliance_agent.sql`
+2. **Vercel redeploy**：`/privacy` · `/terms` · R1 workflow
+3. **GitHub Secrets**（可选）：Apple / Windows 签名
+4. 微信 Console · 正式 AppID · Inngest Cloud
 
 ```bash
 npm run maintainer:pending
@@ -227,11 +235,13 @@ npm run verify:industry:templates
 
 | 日期 | 变更 |
 |------|------|
-| 2026-07-05 | **双审计合并清单**：[audit-merged-checklist-2026-07-05.md](./audit-merged-checklist-2026-07-05.md) · HANDOFF 待办节同步 · WIP 896/173/180/105 全绿 |
+| 2026-08-23 | **Phase 0 研究/战略/一线比对**：规则+19 行业模板先研究再开工；Spec 吸收不做清单与必做差异；生成物检查启动路径/空状态/隐私/版本；test:research。已落地 |
+| 2026-07-11 | **产品真实性收尾**：统一当前契约；演示模式不再假保存；支付 pending 明确待确认；真实支付与 hvigor 保持 OPEN |
+| 2026-07-05 | **历史审计快照**：[audit-merged-checklist-2026-07-05.md](./audit-merged-checklist-2026-07-05.md) · 当时门禁结果仅作历史记录 |
 | 2026-07-05 | **Claude v3 审计**：[audit-2026-07-05-v3.md](./audit-2026-07-05-v3.md) + [supplement](./audit-2026-07-05-supplement.md) |
 | 2026-07-02 | **深度审计 WIP**：安全/TOCTOU/验签/注入 — 见 §2026-07-02（部分已本地修绿，未 commit） |
 | 2026-06-25 | **三栈 Parity P0-P5 收官**：微信 detail/form industry service · 鸿蒙 game/payment service · e2e 19×3 · parity v3 170+ 项 |
-| 2026-06-25 | **18 个月路线图全线贯通**：896 tests · 101+104 门禁 · P0-B-1 鸿蒙差异化 · P1 Widget/wcc 门禁 · P2-D 测试补强 · P3-G 文档收工 |
+| 2026-06-25 | **历史里程碑表述**：当时记录路线图、门禁与文档工作完成；不代表当前已具备零配置发行能力 |
 | 2026-06-17 | **R1 发行层**：GHA 条件签名 · 隐私/条款页 · 生成 App 隐私 · [收工记录-20260617](./收工记录-20260617-今日收工.md) |
 | 2026-06-16 | **今日收工**：记忆共享 · 安全合规 Agent · push `664ccc2` → [收工记录-20260616](./收工记录-20260616-今日收工.md) |
 | 2026-06-05 | **Claude 总索引**：[Claude共享记忆-总索引.md](./Claude共享记忆-总索引.md) + 根目录 [CLAUDE.md](../CLAUDE.md) |

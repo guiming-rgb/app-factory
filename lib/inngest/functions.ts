@@ -47,6 +47,17 @@ export const generateProjectReport = inngest.createFunction(
       };
     }
 
+    await step.run("phase0-research", async () => {
+      const { getSupabaseAdmin } = await import("@/lib/supabase");
+      const { previewPhase0Research } = await import("@/lib/research/pipeline");
+      const { data } = await getSupabaseAdmin()
+        .from("projects")
+        .select("idea")
+        .eq("id", projectId)
+        .single();
+      return previewPhase0Research((data?.idea as string | undefined) ?? "");
+    });
+
     for (const agentCode of plan.agentCodes) {
       await step.run(`agent-${agentCode}`, async () => {
         const { runProjectWorkflowAgent } = await import("@/lib/workflow");

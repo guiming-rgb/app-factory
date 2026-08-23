@@ -9,6 +9,8 @@
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
+    "test:research": "vitest run lib/research lib/app-spec/__tests__/from-project.test.ts lib/__tests__/workflow-plan.test.ts lib/__tests__/agents.test.ts --reporter=verbose",
+    "research:phase0": "npx tsx lib/research/cli.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
