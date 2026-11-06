@@ -123,7 +123,8 @@ export function entityTableName(entity: AppSpecEntity): string {
     .replace(/[^a-zA-Z0-9]+/g, "_")
     .toLowerCase();
   if (snake.endsWith("s")) return snake;
-  if (snake.endsWith("y")) return `${snake.slice(0, -1)}ies`;
+  if (/[^aeiou]y$/.test(snake)) return `${snake.slice(0, -1)}ies`;
+  if (/(ch|sh|x|z)$/.test(snake)) return `${snake}es`;
   return `${snake}s`;
 }
 

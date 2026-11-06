@@ -30,8 +30,8 @@ describe("generateCreateTableDDL", () => {
       ]}]
     }));
 
-    expect(ddl.tableNames).toContain("matchs");
-    expect(ddl.createTables).toContain("create table if not exists matchs");
+    expect(ddl.tableNames).toContain("matches");
+    expect(ddl.createTables).toContain("create table if not exists matches");
     expect(ddl.createTables).toContain("id uuid default gen_random_uuid() primary key");
     expect(ddl.createTables).toContain("title text");
     expect(ddl.createTables).toContain("score integer");
