@@ -1,5 +1,6 @@
 <!-- {{displayName}} — Photo Community Feed (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <view class="search-bar">
@@ -46,7 +47,7 @@
           <view class="photo-footer">
             <text class="photo-author">{{item.author || '匿名'}}</text>
             <view class="photo-tags" wx:if="{{item.tags && item.tags.length > 0}}">
-              <text wx:for="{{item.tags.slice(0, 3)}}" wx:key="*this" class="photo-tag">#{{item}}</text>
+              <text wx:for="{{fmt.take(item.tags, 3)}}" wx:key="*this" class="photo-tag">#{{item}}</text>
             </view>
           </view>
         </view>
@@ -61,7 +62,7 @@
           <view class="photo-footer">
             <text class="photo-author">{{item.author || '匿名'}}</text>
             <view class="photo-tags" wx:if="{{item.tags && item.tags.length > 0}}">
-              <text wx:for="{{item.tags.slice(0, 3)}}" wx:key="*this" class="photo-tag">#{{item}}</text>
+              <text wx:for="{{fmt.take(item.tags, 3)}}" wx:key="*this" class="photo-tag">#{{item}}</text>
             </view>
           </view>
         </view>

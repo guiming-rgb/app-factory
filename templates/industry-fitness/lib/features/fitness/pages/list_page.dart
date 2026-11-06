@@ -3,6 +3,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/polished_widgets.dart';
 import '../../../core/supabase/supabase_client.dart';
+import 'detail_page.dart';
+import 'form_page.dart';
 
 class WorkoutListPage extends StatefulWidget {
   const WorkoutListPage({super.key});
@@ -37,9 +39,9 @@ class _WorkoutListPageState extends State<WorkoutListPage> {
         setState(() { _items = items; _loading = false; });
         return;
       }
-      var q = client.from("workouts").select("*").order("created_at",ascending:false).limit(50);
+      var q = client.from("workouts").select("*");
       if (search != null && search.isNotEmpty) q = q.ilike("name", "%$search%");
-      final rows = await q;
+      final rows = await q.order("created_at",ascending:false).limit(50);
       setState(() { _items = List<Map<String,dynamic>>.from(rows as List); _loading = false; });
     } catch (e) {
       setState(() { _error = e.toString(); _loading = false; });
@@ -70,7 +72,7 @@ class _WorkoutListPageState extends State<WorkoutListPage> {
                 title: Text((item['name']??item['title']??item['id']??'').toString()),
                 subtitle: Text(item['created_at']?.toString()??''),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => WorkoutDetailPage(item: item))),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => WorkoutDetailPage(itemId: (item['id'] ?? '').toString()))),
               ));
             }
           )),

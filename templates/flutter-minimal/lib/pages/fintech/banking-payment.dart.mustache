@@ -51,7 +51,7 @@ class _BankingPaymentPageState extends State<BankingPaymentPage> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text("支付 \\$" + amount.toStringAsFixed(2) + " 需要 Stripe 商户账号和 PCI DSS 合规环境"),
+          content: Text("支付 \$" + amount.toStringAsFixed(2) + " 需要 Stripe 商户账号和 PCI DSS 合规环境"),
           backgroundColor: Colors.orange,
           duration: const Duration(seconds: 4),
         ),
@@ -145,7 +145,7 @@ class _BankingPaymentPageState extends State<BankingPaymentPage> {
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
               child: _processing
                   ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : Text("支付 \\$" + _amountController.text),
+                  : Text("支付 \$" + _amountController.text),
             ),
 
             const SizedBox(height: 12),

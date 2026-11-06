@@ -21,6 +21,7 @@ import {
   patchPubspecName,
   resolveTabScreens
 } from "./dart-emit";
+import { applyFlutterPageClassName, flutterPageFileName } from "./screen-page-names";
 import { emitTodoListPageDart } from "./emit-todo";
 import { emitFlutterEntityDetailPage } from "./emit-entity-detail";
 import { emitFlutterFormPlaceholder } from "./emit-form";
@@ -80,7 +81,17 @@ const SKIP_DIR_NAMES = new Set([
   ".gradle"
 ]);
 
+/** 这些模块没有调用方，还 import 了 pubspec 没声明的包。接入时再连依赖一起生成 */
+const SKIP_REL_PATHS = [
+  path.join("lib", "core", "push"),
+  path.join("lib", "core", "offline"),
+  path.join("lib", "core", "analytics"),
+];
+
 function shouldSkipCopy(relPath: string): boolean {
+  // .mustache 是工厂侧的生成源，不是产物
+  if (relPath.endsWith(".mustache")) return true;
+  if (SKIP_REL_PATHS.includes(relPath)) return true;
   const parts = relPath.split(path.sep);
   return parts.some((p) => SKIP_DIR_NAMES.has(p));
 }
@@ -382,10 +393,10 @@ class Env {
         onboarding: mod.emitFlutterOnboardingPage,
       };
       content = await fnMap[screen.type](screen, spec);
-      fileName = `${screen.id}_${screen.type === "card_grid" ? "grid" : screen.type}_page.dart`;
+      fileName = flutterPageFileName(screen);
     } else if (dispatchMap[screen.type]) {
       const result = await dispatchMap[screen.type](screen)();
-      content = result.content;
+      content = applyFlutterPageClassName(result.content, screen);
       fileName = result.fileName;
     } else {
       content = emitGeneratedPlaceholderPage(screen, spec);
@@ -393,6 +404,14 @@ class Env {
     }
 
     await fs.writeFile(path.join(generatedPagesDir, fileName), content, "utf8");
+  }
+
+  if (screenTypes.has("chat")) {
+    await fs.writeFile(
+      path.join(generatedPagesDir, "chat_room_page.dart"),
+      emitFlutterChatRoomPage(),
+      "utf8"
+    );
   }
 
   // Auth 页面

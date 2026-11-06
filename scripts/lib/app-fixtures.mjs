@@ -53,3 +53,50 @@ export function buildIndustrySpec({ ind, displayName, screens }, prefix = "parit
     metadata: { category: ind }
   };
 }
+
+/** LLM 产出的 spec 可能用到任何屏幕类型，这份夹具让每个 emitter 都过真编译 */
+const ALL_SCREEN_TYPES = [
+  "list", "detail", "form", "dashboard", "card_grid", "calendar", "chart", "kanban",
+  "onboarding", "map", "chat", "call", "payment", "iot", "game", "ar", "medical",
+  "automotive", "banking", "insurance", "kyc",
+];
+
+export function buildAllScreenTypesSpec() {
+  const fields = [
+    { name: "id", type: "uuid", primary: true },
+    { name: "title", type: "string" },
+    { name: "price", type: "float" },
+    { name: "status", type: "string" },
+    { name: "image_url", type: "image" },
+    { name: "starts_at", type: "datetime" },
+    { name: "created_at", type: "datetime" },
+  ];
+  const screens = [
+    { id: "home", title: "首页", type: "tabRoot" },
+    ...ALL_SCREEN_TYPES.map((type) => ({
+      id: `s_${type}`,
+      title: `"${type}" 页`,
+      type,
+      entity: ["list", "detail", "form", "card_grid", "calendar", "chart", "kanban", "dashboard"].includes(type)
+        ? "widgets"
+        : undefined,
+    })),
+    { id: "profile", title: "我的", type: "placeholder" },
+  ];
+  return {
+    specVersion: "0.1.0",
+    appName: "gate_all_screens",
+    displayName: "全\"类型\"校验",
+    targets: {
+      flutter: { enabled: true, platforms: ["ios", "android", "web"], formFactors: ["phone"] },
+      backend: { provider: "supabase" },
+      harmony: { enabled: true, formFactors: ["phone"] },
+      wechatMiniProgram: { enabled: true },
+    },
+    screens,
+    entities: [{ name: "widgets", fields }],
+    navigation: { tabs: ["home", "s_list", "profile"] },
+    limitations: ["门禁验证"],
+    metadata: {},
+  };
+}

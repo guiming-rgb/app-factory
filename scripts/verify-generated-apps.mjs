@@ -3,7 +3,7 @@
  * npm run verify:generated
  * 生成物真实门禁：不看字符串，只看编译器的结论。
  *
- * 19 套内置模板 + 19 个行业 spec：
+ * 19 套内置模板 + 19 个行业 spec + 全屏幕类型 spec + schema 示例 spec：
  *   1. validateAppSpec 必须通过
  *   2. 三栈全部生成
  *   3. Flutter：pub get + dart analyze，ERROR 必须为 0
@@ -23,7 +23,7 @@ import { existsSync, readFileSync, readdirSync } from "fs";
 import { dirname, join, normalize, relative } from "path";
 import { fileURLToPath } from "url";
 
-import { ALL_INDUSTRIES, buildIndustrySpec } from "./lib/app-fixtures.mjs";
+import { ALL_INDUSTRIES, buildAllScreenTypesSpec, buildIndustrySpec } from "./lib/app-fixtures.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STACKS = ["flutter", "wechat", "harmony"];
@@ -47,6 +47,11 @@ async function loadFixtures(filter) {
     ...ALL_INDUSTRIES.map((i) => ({
       id: `industry:${i.ind}`,
       spec: buildIndustrySpec(i, "gate"),
+    })),
+    { id: "screens:all-types", spec: buildAllScreenTypesSpec() },
+    ...["valid-minimal", "valid-todo-minimal", "valid-shooter-minimal", "valid-wechat-full"].map((name) => ({
+      id: `example:${name}`,
+      spec: JSON.parse(readFileSync(join(ROOT, "docs/schemas/examples", `${name}.json`), "utf8")),
     })),
   ];
   if (!filter) return fixtures;
@@ -92,14 +97,41 @@ function checkFlutter(appDir, toolchain) {
   };
 }
 
+/** wcc 放行但运行时不生效的绑定：WXML 表达式不执行方法调用，只有 wxs 模块函数例外 */
+function findWxmlMethodCalls(appDir) {
+  const errors = [];
+  for (const file of walk(appDir, ".wxml")) {
+    const text = readFileSync(file, "utf8");
+    const modules = [...text.matchAll(/<wxs[^>]*module="(\w+)"/g)].map((m) => m[1]);
+    for (const [expr] of text.matchAll(/\{\{[^{}]*\}\}/g)) {
+      for (const call of expr.matchAll(/\.\w+\(/g)) {
+        const before = expr.slice(0, call.index);
+        const owner = before.match(/[\w$]+$/)?.[0] ?? "";
+        const prev = before.slice(0, before.length - owner.length).at(-1) ?? "";
+        const isModuleCall = modules.includes(owner) && !/[\w$.]/.test(prev);
+        if (!isModuleCall) {
+          errors.push(`${relative(appDir, file)} 绑定含方法调用：${expr.slice(0, 80)}`);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
 async function checkWechat(appDir) {
   const { runWechatCompilerValidate } = await import("../lib/sandbox/wechat-compile.ts");
   const result = runWechatCompilerValidate({ appDir });
-  if (result.status === "passed") return { status: "passed", errors: [] };
+  const bindingErrors = findWxmlMethodCalls(appDir);
+  if (result.status === "passed" && bindingErrors.length === 0) {
+    return { status: "passed", errors: [] };
+  }
+  if (result.status === "passed") {
+    return { status: "failed", reason: "WXML 绑定不可运行", errors: bindingErrors };
+  }
   return {
     status: result.status,
     reason: result.reason,
-    errors: [(result.output ?? result.reason ?? "").slice(0, 400)],
+    errors: [(result.output ?? result.reason ?? "").slice(0, 400), ...bindingErrors],
   };
 }
 
@@ -121,8 +153,15 @@ function checkHarmony(appDir) {
   const pages = JSON.parse(readFileSync(pagesFile, "utf8")).src ?? [];
   const errors = [];
   for (const page of pages) {
-    if (!existsSync(join(ets, `${page}.ets`))) errors.push(`注册了不存在的页面 ${page}`);
+    const pageFile = join(ets, `${page}.ets`);
+    if (!existsSync(pageFile)) {
+      errors.push(`注册了不存在的页面 ${page}`);
+      continue;
+    }
+    const entries = readFileSync(pageFile, "utf8").match(/^\s*@Entry\b/gm)?.length ?? 0;
+    if (entries !== 1) errors.push(`${page} 有 ${entries} 个 @Entry，路由页必须恰好 1 个`);
   }
+  const services = readHarmonyServices(join(ets, "services/IndustryServices.ets"));
   const importRe = /import\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]/g;
   const jumpRe = /(?:pushUrl|replaceUrl)\(\s*\{\s*url:\s*['"`]([^'"`]+)/g;
   for (const file of walk(ets, ".ets")) {
@@ -139,8 +178,29 @@ function checkHarmony(appDir) {
       if (url.includes("$")) continue;
       if (!pages.includes(url)) errors.push(`${rel} 跳转到未注册页面：${url}`);
     }
+    if (file.endsWith("IndustryServices.ets")) continue;
+    for (const [, service, method] of text.matchAll(/\b(\w+Service)\.(\w+)\(/g)) {
+      if (!services.has(service)) continue;
+      if (!new RegExp(`import\\s*\\{[^}]*\\b${service}\\b`).test(text)) {
+        errors.push(`${rel} 用了 ${service} 但没有 import`);
+      }
+      if (!services.get(service).has(method)) {
+        errors.push(`${rel} 调用不存在的方法：${service}.${method}`);
+      }
+    }
   }
-  return { status: errors.length === 0 ? "passed" : "failed", errors };
+  return { status: errors.length === 0 ? "passed" : "failed", errors: [...new Set(errors)] };
+}
+
+/** 解析 IndustryServices.ets：service 名 → 方法名集合 */
+function readHarmonyServices(file) {
+  const services = new Map();
+  if (!existsSync(file)) return services;
+  const text = readFileSync(file, "utf8");
+  for (const [, name, body] of text.matchAll(/export const (\w+Service) = \{([\s\S]*?)\n\};/g)) {
+    services.set(name, new Set([...body.matchAll(/\n {2}(\w+):/g)].map((m) => m[1])));
+  }
+  return services;
 }
 
 function badge(result) {
@@ -256,7 +316,11 @@ async function main() {
   process.exit(failed.length > 0 ? 1 : 0);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export { checkHarmony, findWxmlMethodCalls };
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -1,7 +1,8 @@
 import type { AppSpec, AppSpecScreen } from "@/lib/app-spec/types";
 import {
   entityTableName,
-  resolveEntityForScreen
+  resolveEntityForScreen,
+  type AppSpecEntity
 } from "@/lib/app-spec/entity-scaffold";
 
 /**
@@ -9,15 +10,27 @@ import {
  */
 export function emitHarmonyFormPage(
   screen: AppSpecScreen,
-  spec: AppSpec
+  spec: AppSpec,
+  componentName: string = "FormPage"
 ): string {
-  const entity = resolveEntityForScreen(spec, screen);
+  return emitHarmonyEntityFormEts(
+    resolveEntityForScreen(spec, screen),
+    screen.title,
+    componentName
+  );
+}
+
+export function emitHarmonyEntityFormEts(
+  entity: AppSpecEntity | undefined,
+  screenTitle: string,
+  componentName: string
+): string {
   const fields = entity?.fields?.filter((f) => !f.primary || f.name !== "id") ?? [
     { name: "title", type: "string" },
     { name: "note", type: "string" }
   ];
 
-  const title = screen.title.replace(/\\/g, "\\\\").replace(/'/g, '"');
+  const title = screenTitle.replace(/\\/g, "\\\\").replace(/'/g, '"');
   const table = entity ? entityTableName(entity) : "items";
   const inputs = fields.map((f) => {
     const t = f.type.toLowerCase();
@@ -38,8 +51,9 @@ export function emitHarmonyFormPage(
   return `import { promptAction, router } from '@kit.ArkUI';
 import { SupabaseConfig } from '../utils/SupabaseConfig';
 
+@Entry
 @Component
-struct FormPage {
+struct ${componentName} {
   @State submitting: boolean = false
   @State errorText: string = ''
   private values: Record<string, Object> = {}

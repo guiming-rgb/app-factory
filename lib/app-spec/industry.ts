@@ -67,15 +67,17 @@ export function detectIndustryWithConfidence(spec: Record<string, unknown>): Ind
     }
   }
 
-  for (const rule of keywordRules) {
-    if (matchBlob(hiBlob, fullBlob, rule.re)) {
-      const fromHi = rule.re.test(hiBlob);
-      return {
-        industry: rule.industry,
-        confidence: fromHi ? 0.85 : 0.72,
-        source: "keyword",
-        matchedKeywords: [rule.label],
-      };
+  // 名字和分类比屏幕 id 可信：收银 App 有 transaction_list 也不是记账
+  for (const [blob, confidence] of [[hiBlob, 0.85], [fullBlob, 0.72]] as const) {
+    for (const rule of keywordRules) {
+      if (rule.re.test(blob)) {
+        return {
+          industry: rule.industry,
+          confidence,
+          source: "keyword",
+          matchedKeywords: [rule.label],
+        };
+      }
     }
   }
 

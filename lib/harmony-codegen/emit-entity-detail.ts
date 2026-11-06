@@ -13,7 +13,10 @@ function esc(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
-export function emitHarmonyEntityDetailEts(entity: AppSpecEntity): string {
+export function emitHarmonyEntityDetailEts(
+  entity: AppSpecEntity,
+  componentName: string = HARMONY_ENTITY_DETAIL_COMPONENT
+): string {
   const table = esc(entityTableName(entity));
   const titleField = esc(listTitleField(entity));
   const pk = esc(primaryKeyField(entity));
@@ -31,7 +34,7 @@ import router from '@ohos.router';
 
 @Entry
 @Component
-struct ${HARMONY_ENTITY_DETAIL_COMPONENT} {
+struct ${componentName} {
   @State recordId: string = ''
   @State entityName: string = '${entityName}'
   @State displayTitle: string = '详情'

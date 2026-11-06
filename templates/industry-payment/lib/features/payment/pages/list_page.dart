@@ -3,6 +3,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/polished_widgets.dart';
 import '../../../core/supabase/supabase_client.dart';
+import 'detail_page.dart';
+import 'form_page.dart';
 
 class PaymentOrderListPage extends StatefulWidget {
   const PaymentOrderListPage({super.key});
@@ -37,9 +39,9 @@ class _PaymentOrderListPageState extends State<PaymentOrderListPage> {
         setState(() { _items = items; _loading = false; });
         return;
       }
-      var q = client.from("orders").select("*").order("created_at",ascending:false).limit(50);
+      var q = client.from("orders").select("*");
       if (search != null && search.isNotEmpty) q = q.ilike("name", "%$search%");
-      final rows = await q;
+      final rows = await q.order("created_at",ascending:false).limit(50);
       setState(() { _items = List<Map<String,dynamic>>.from(rows as List); _loading = false; });
     } catch (e) {
       setState(() { _error = e.toString(); _loading = false; });

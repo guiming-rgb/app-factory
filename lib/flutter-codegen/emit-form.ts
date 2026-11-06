@@ -165,7 +165,7 @@ export function emitFlutterFormPage(
   return `import "package:flutter/material.dart";
 ${needImage ? 'import "package:file_picker/file_picker.dart";' : ""}
 
-import "../../../core/config/env.dart";
+import "../../core/config/env.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 
 class ${className} extends StatefulWidget {

@@ -19,9 +19,9 @@ class EducationService {
   // ─── 作业 ──────────────────────────────────
 
   Future<List<Map<String, dynamic>>> getAssignments({String? courseId}) async {
-    var query = _client.from("assignments").select("*, courses(name)").order("deadline");
+    var query = _client.from("assignments").select("*, courses(name)");
     if (courseId != null) query = query.eq("course_id", courseId);
-    final rows = await query;
+    final rows = await query.order("deadline");
     return (rows as List<dynamic>).cast<Map<String, dynamic>>();
   }
 
@@ -32,9 +32,9 @@ class EducationService {
   // ─── 成绩 ──────────────────────────────────
 
   Future<List<Map<String, dynamic>>> getGrades({String? courseId}) async {
-    var query = _client.from("grades").select("*, courses(name)").order("created_at", ascending: false);
+    var query = _client.from("grades").select("*, courses(name)");
     if (courseId != null) query = query.eq("course_id", courseId);
-    final rows = await query;
+    final rows = await query.order("created_at", ascending: false);
     return (rows as List<dynamic>).cast<Map<String, dynamic>>();
   }
 

@@ -1,9 +1,9 @@
 import "package:flutter/material.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 
-import "../../../core/supabase/supabase_client.dart";
-import "../../../core/theme/app_theme.dart";
-import "../../../core/widgets/polished_widgets.dart";
+import "../../core/supabase/supabase_client.dart";
+import "../../core/theme/app_theme.dart";
+import "../../core/widgets/polished_widgets.dart";
 
 class {{className}} extends StatefulWidget {
   const {{className}}({super.key});
@@ -90,7 +90,7 @@ class _KanbanColumn extends StatelessWidget {
             const SizedBox(width: 8),
             Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
             const Spacer(),
-            Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), decoration: BoxDecoration(color: color.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(10)), child: Text("\${items.length}", style: TextStyle(fontSize: 12, color: color))),
+            Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2), decoration: BoxDecoration(color: color.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(10)), child: Text("${items.length}", style: TextStyle(fontSize: 12, color: color))),
           ]),
         ),
         const SizedBox(height: 8),

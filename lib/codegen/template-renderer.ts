@@ -118,6 +118,19 @@ export interface WidgetTemplateContext {
   screenTitle?: string;
 }
 
+/** 页模板的上下文已按 Dart 转义，还含整段代码，Mustache 默认的 HTML 转义会写出 &quot; */
+const DART_PAGE_RENDER = { escape: (text: unknown) => String(text) };
+
+/** Widget 模板直接收用户文本（displayName 等），按 Dart 字符串转义 */
+const DART_WIDGET_RENDER = {
+  escape: (text: unknown) =>
+    String(text)
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/'/g, "\\'")
+      .replace(/\$/g, "\\$"),
+};
+
 const templateCache = new Map<string, string>();
 const precompilePromises = new Map<PlatformTemplateKind, Promise<void>>();
 
@@ -256,7 +269,7 @@ export async function renderWidgetTemplate(
 
   try {
     if (kind === "flutter-widgets") {
-      return Mustache.render(template, view);
+      return Mustache.render(template, view, undefined, DART_WIDGET_RENDER);
     }
     return renderWithWhitelist(template, view);
   } catch (e) {
@@ -326,7 +339,7 @@ export async function renderPageTemplate(
   }
 
   try {
-    return Mustache.render(template, context);
+    return Mustache.render(template, context, undefined, DART_PAGE_RENDER);
   } catch (e) {
     throw new Error(
       `渲染页模板 ${kind}/${templateStem} 失败: ${(e as Error).message}`,

@@ -1,5 +1,6 @@
 <!-- {{displayName}} — Sports Scores & News (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <scroll-view class="league-tabs" scroll-x>
@@ -36,7 +37,7 @@
             <image class="team-logo" src="{{item.homeLogo || item.home_logo || 'https://via.placeholder.com/24'}}" mode="aspectFit" />
           </view>
           <view class="match-score">
-            <text class="score-text">{{item.homeScore ?? item.home_score ?? 0}} : {{item.awayScore ?? item.away_score ?? 0}}</text>
+            <text class="score-text">{{fmt.pick(item.homeScore, item.home_score, 0)}} : {{fmt.pick(item.awayScore, item.away_score, 0)}}</text>
           </view>
           <view class="team-info away-team">
             <image class="team-logo" src="{{item.awayLogo || item.away_logo || 'https://via.placeholder.com/24'}}" mode="aspectFit" />
@@ -89,7 +90,7 @@
           <text class="news-title">{{item.title || ''}}</text>
           <view class="news-meta">
             <text class="news-source" wx:if="{{item.source}}">{{item.source}}</text>
-            <text class="news-date">{{item.date || item.created_at?.slice(0,10) || ''}}</text>
+            <text class="news-date">{{item.date || fmt.head(item.created_at, 10)}}</text>
           </view>
         </view>
       </view>

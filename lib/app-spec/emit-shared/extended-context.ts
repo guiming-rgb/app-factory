@@ -5,16 +5,16 @@ import type { AppSpec, AppSpecScreen } from "@/lib/app-spec/types";
 import {
   entityOrFirst,
   escapeDartString,
-  pascalCase,
   pkField,
   tableName,
 } from "@/lib/flutter-codegen/emit-extended/shared";
+import { flutterPageClassName } from "@/lib/flutter-codegen/screen-page-names";
 
 export function buildDashboardPageContext(
   screen: AppSpecScreen,
   spec: AppSpec,
 ): Record<string, string> {
-  const className = `${pascalCase(screen.id)}DashboardPage`;
+  const className = flutterPageClassName(screen);
   const title = escapeDartString(screen.title);
   const entity = entityOrFirst(spec, screen);
   const table = tableName(entity);
@@ -71,7 +71,7 @@ export function buildOnboardingPageContext(
   _spec: AppSpec,
 ): Record<string, string> {
   return {
-    className: `${pascalCase(screen.id)}Page`,
+    className: flutterPageClassName(screen),
     title: escapeDartString(screen.title),
   };
 }
@@ -82,7 +82,7 @@ export function buildCalendarPageContext(
 ): Record<string, string> {
   const entity = entityOrFirst(spec, screen);
   return {
-    className: `${pascalCase(screen.id)}Page`,
+    className: flutterPageClassName(screen),
     title: escapeDartString(screen.title),
     table: tableName(entity),
     dateField: escapeDartString(
@@ -123,7 +123,7 @@ export function buildKanbanPageContext(
     )?.name ?? "status",
   );
   return {
-    className: `${pascalCase(screen.id)}Page`,
+    className: flutterPageClassName(screen),
     title: escapeDartString(screen.title),
     table: tableName(entity),
     statusField,
@@ -169,7 +169,7 @@ export function buildCardGridPageContext(
       f.name.includes("summary"),
   );
   const subtitleExpr = subtitleField
-    ? `m["${escapeDartString(subtitleField.name)}"]?.toString() ?? ""`
+    ? `item["${escapeDartString(subtitleField.name)}"]?.toString() ?? ""`
     : '""';
   const titleFieldRaw = titleField.replace(/\\/g, "");
   const detailFields = entity.fields
@@ -189,7 +189,7 @@ export function buildCardGridPageContext(
     .join("\n      ");
 
   return {
-    className: `${pascalCase(screen.id)}Page`,
+    className: flutterPageClassName(screen),
     title: escapeDartString(screen.title),
     table: tableName(entity),
     titleField,
@@ -212,7 +212,7 @@ export function buildChartPageContext(
   spec: AppSpec,
 ): Record<string, string> {
   const entity = entityOrFirst(spec, screen);
-  const className = `${pascalCase(screen.id)}Page`;
+  const className = flutterPageClassName(screen);
   const title = escapeDartString(screen.title);
   const table = tableName(entity);
   const numericFields = entity.fields.filter((f) =>

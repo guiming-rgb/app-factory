@@ -34,7 +34,7 @@ export function emitFlutterEntityDetailPage(
 
   return `import "package:flutter/material.dart";
 
-import "../../../core/config/env.dart";
+import "../../core/config/env.dart";
 ${supabaseImport}
 
 class ${className} extends StatelessWidget {

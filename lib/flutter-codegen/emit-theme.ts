@@ -91,6 +91,14 @@ class AppTheme {
   static const double radiusLg = 16;
   static const double radiusXl = 24;
 
+  static List<BoxShadow> cardShadow(ColorScheme colors) => [
+        BoxShadow(
+          color: colors.shadow.withValues(alpha: 0.06),
+          blurRadius: 12,
+          offset: const Offset(0, 2),
+        ),
+      ];
+
   static TextStyle headingLarge(TextTheme text) =>
       text.headlineSmall?.copyWith(fontWeight: FontWeight.bold) ?? const TextStyle();
   static TextStyle headingMedium(TextTheme text) =>

@@ -15,7 +15,7 @@ export function emitFlutterIndustryGamePage(
   return `import "package:flutter/material.dart";
 import "package:flame/game.dart";
 
-import "../../../features/game/services/game_service.dart";
+import "../../features/game/services/game_service.dart";
 
 class ${className} extends StatelessWidget {
   const ${className}({super.key});
@@ -68,8 +68,8 @@ export function emitFlutterIndustryPaymentPage(
   return `import "package:flutter/material.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 
-import "../../../core/supabase/supabase_client.dart";
-import "../../../features/payment/services/payment_service.dart";
+import "../../core/supabase/supabase_client.dart";
+import "../../features/payment/services/payment_service.dart";
 
 class ${className} extends StatefulWidget {
   const ${className}({super.key});

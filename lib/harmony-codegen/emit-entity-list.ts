@@ -15,7 +15,7 @@ function esc(s: string): string {
 export function emitHarmonyEntityListEts(
   spec: AppSpec,
   screen: AppSpecScreen,
-  options: { entry: boolean }
+  options: { entry: boolean; componentName?: string }
 ): string {
   const entity = resolveEntityForScreen(spec, screen);
   if (!entity) return "";
@@ -32,11 +32,12 @@ export function emitHarmonyEntityListEts(
   const pk = esc(primaryKeyField(entity));
   const select = esc(supabaseSelectColumns(entity));
   const entityLabel = esc(entity.name);
-  return `${entry}import { SupabaseConfig } from '../utils/SupabaseConfig';
+  const componentName = options.componentName ?? "Index";
+  return `import { SupabaseConfig } from '../utils/SupabaseConfig';
 import router from '@ohos.router';
 
-@Component
-struct Index {
+${entry}@Component
+struct ${componentName} {
   @State pageTitle: string = '${esc(screen.title)}'
   @State items: Array<{ id: string; title: string; subtitle: string }> = [
 ${items}

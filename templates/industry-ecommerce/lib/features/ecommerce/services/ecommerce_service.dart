@@ -8,9 +8,9 @@ class EcommerceService {
   // ─── 商品浏览 ──────────────────────────────
 
   Future<List<Map<String, dynamic>>> getProducts({String? category, String? search, int limit = 50}) async {
-    var query = _client.from("products").select("*").order("sales", ascending: false).limit(limit);
+    var query = _client.from("products").select("*");
     if (search != null && search.isNotEmpty) query = query.ilike("name", "%$search%");
-    final rows = await query;
+    final rows = await query.order("sales", ascending: false).limit(limit);
     return (rows as List<dynamic>).cast<Map<String, dynamic>>();
   }
 

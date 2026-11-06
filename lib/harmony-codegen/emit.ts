@@ -33,14 +33,14 @@ export function emitHarmonyPageEts(screen: AppSpecScreen, componentName: string,
   if (options.entry && componentName === "Index" && options.spec) {
     if (isTodoAppSpec(options.spec)) return emitHarmonyTodoIndexEts(options.spec.displayName);
     if (screen.type === "list" && resolveEntityForScreen(options.spec, screen)) {
-      const body = emitHarmonyEntityListEts(options.spec, screen, { entry: true });
+      const body = emitHarmonyEntityListEts(options.spec, screen, { entry: true, componentName });
       if (body) return body;
     }
   }
 
   // Entity list (non-index)
   if (options.spec && screen.type === "list" && resolveEntityForScreen(options.spec, screen)) {
-    const body = emitHarmonyEntityListEts(options.spec, screen, { entry: options.entry });
+    const body = emitHarmonyEntityListEts(options.spec, screen, { entry: options.entry, componentName });
     if (body) return body;
   }
 

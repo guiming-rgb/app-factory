@@ -1,11 +1,7 @@
 import type { AppSpec, AppSpecScreen } from "@/lib/app-spec/types";
 
-export function pascalCase(id: string): string {
-  return id
-    .split(/[_-]/)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-    .join("");
-}
+export { pascalCase } from "../screen-page-names";
+
 export function escapeDartString(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/'/g, "\\'");
 }

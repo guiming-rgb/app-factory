@@ -1,9 +1,9 @@
 import "package:flutter/material.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 
-import "../../../core/supabase/supabase_client.dart";
-import "../../../core/theme/app_theme.dart";
-import "../../../core/widgets/polished_widgets.dart";
+import "../../core/supabase/supabase_client.dart";
+import "../../core/theme/app_theme.dart";
+import "../../core/widgets/polished_widgets.dart";
 
 class {{className}} extends StatefulWidget {
   const {{className}}({super.key});
@@ -34,12 +34,12 @@ class _{{className}}State extends State<{{className}}> {
     try {
       final client = supabaseOrNull;
       if (client == null) { setState(() { _error = "未配置 Supabase"; _loading = false; }); return; }
-      dynamic query = client.from("{{table}}").select("*").order("created_at", ascending: false).limit(50);
+      var query = client.from("{{table}}").select("*");
       if (search != null && search.isNotEmpty) {
-        query = query.ilike("{{titleField}}", "%\$search%");
+        query = query.ilike("{{titleField}}", "%$search%");
       }
-      final rows = await query;
-      setState(() { _items = List<Map<String, dynamic>>.from((rows as List<dynamic>?) ?? []); _loading = false; });
+      final rows = await query.order("created_at", ascending: false).limit(50);
+      setState(() { _items = rows; _loading = false; });
     } catch (e) {
       setState(() { _error = "加载失败"; _loading = false; });
     }

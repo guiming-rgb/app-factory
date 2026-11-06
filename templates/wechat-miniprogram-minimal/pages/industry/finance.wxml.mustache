@@ -1,5 +1,6 @@
 <!-- {{displayName}} — Finance / Bookkeeping (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <view class="dashboard-header">
@@ -37,7 +38,7 @@
   <scroll-view class="transaction-list" scroll-y bindscrolltolower="onLoadMore">
     <view wx:for="{{transactions}}" wx:key="id" class="transaction-item" bindtap="onTransactionTap" data-id="{{item.id}}">
       <view class="transaction-category {{item.isIncome ? 'income-bg' : 'expense-bg'}}">
-        <text>{{item.categoryIcon || item.category?.slice(0,1) || '💰'}}</text>
+        <text>{{item.categoryIcon || fmt.head(item.category, 1) || '💰'}}</text>
       </view>
       <view class="transaction-info">
         <text class="transaction-title">{{item.title}}</text>

@@ -1,5 +1,6 @@
 <!-- {{displayName}} — Hotel Search & Booking (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <view class="search-form">
@@ -56,7 +57,7 @@
       <view class="hotel-info">
         <view class="hotel-header">
           <text class="hotel-name">{{item.name}}</text>
-          <text class="hotel-stars">{{'⭐'.repeat(item.stars || 3)}}</text>
+          <text class="hotel-stars">{{fmt.stars(item.stars)}}</text>
         </view>
         <view class="hotel-meta">
           <text class="hotel-rating" wx:if="{{item.rating}}">评分 {{item.rating}}</text>

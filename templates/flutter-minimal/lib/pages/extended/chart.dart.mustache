@@ -3,9 +3,9 @@ import "package:flutter/material.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 import "package:fl_chart/fl_chart.dart";
 
-import "../../../core/supabase/supabase_client.dart";
-import "../../../core/theme/app_theme.dart";
-import "../../../core/widgets/polished_widgets.dart";
+import "../../core/supabase/supabase_client.dart";
+import "../../core/theme/app_theme.dart";
+import "../../core/widgets/polished_widgets.dart";
 
 class {{className}} extends StatefulWidget {
   const {{className}}({super.key});
@@ -111,7 +111,7 @@ class _ChartData {
 {{^hasNumeric}}
 // Chart page fallback — no numeric fields in entity "{{entityName}}"
 import "package:flutter/material.dart";
-import "../../../core/widgets/polished_widgets.dart";
+import "../../core/widgets/polished_widgets.dart";
 
 class {{className}} extends StatelessWidget {
   const {{className}}({super.key});

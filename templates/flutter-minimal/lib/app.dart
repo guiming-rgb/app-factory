@@ -1,8 +1,8 @@
 import "package:flutter/material.dart";
+import "package:flutter_localizations/flutter_localizations.dart";
 import "package:go_router/go_router.dart";
 
 import "core/i18n/app_localizations.dart";
-import "core/monitoring/crash_reporter.dart";
 import "core/theme/app_theme.dart";
 
 class AppFactoryApp extends StatelessWidget {

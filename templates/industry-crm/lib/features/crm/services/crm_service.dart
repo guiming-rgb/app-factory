@@ -9,10 +9,10 @@ class CrmService {
   // ─── 客户 CRUD + 管道视图 ──────────────────
 
   Future<List<Contact>> getContacts({String? stage, String? search, int limit = 100}) async {
-    var query = _client.from("contacts").select("*").order("updated_at", ascending: false).limit(limit);
+    var query = _client.from("contacts").select("*");
     if (stage != null) query = query.eq("stage", stage);
     if (search != null && search.isNotEmpty) query = query.or("name.ilike.%$search%,company.ilike.%$search%");
-    final rows = await query;
+    final rows = await query.order("updated_at", ascending: false).limit(limit);
     return (rows as List<dynamic>).map((r) => Contact.fromJson(r as Map<String, dynamic>)).toList();
   }
 

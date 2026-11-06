@@ -2,9 +2,9 @@ import "package:flutter/material.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 import "package:table_calendar/table_calendar.dart";
 
-import "../../../core/supabase/supabase_client.dart";
-import "../../../core/theme/app_theme.dart";
-import "../../../core/widgets/polished_widgets.dart";
+import "../../core/supabase/supabase_client.dart";
+import "../../core/theme/app_theme.dart";
+import "../../core/widgets/polished_widgets.dart";
 
 class {{className}} extends StatefulWidget {
   const {{className}}({super.key});
@@ -86,7 +86,7 @@ class _{{className}}State extends State<{{className}}> {
                           final e = selectedEvents[i];
                           return Card(
                             child: ListTile(
-                              leading: CircleAvatar(backgroundColor: theme.colorScheme.primaryContainer, child: Text("\${i + 1}")),
+                              leading: CircleAvatar(backgroundColor: theme.colorScheme.primaryContainer, child: Text("${i + 1}")),
                               title: Text(e["{{titleField}}"]?.toString() ?? ""),
                               subtitle: Text(e["{{dateField}}"]?.toString() ?? ""),
                             ),

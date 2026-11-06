@@ -1,5 +1,6 @@
 <!-- {{displayName}} — Blog / Article Reading (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <view class="search-bar">
@@ -50,7 +51,7 @@
           <text class="article-date">{{item.date || item.createdAt || ''}}</text>
         </view>
         <view class="article-tags" wx:if="{{item.tags && item.tags.length > 0}}">
-          <text wx:for="{{item.tags.slice(0, 3)}}" wx:key="*this" class="article-tag">{{item}}</text>
+          <text wx:for="{{fmt.take(item.tags, 3)}}" wx:key="*this" class="article-tag">{{item}}</text>
         </view>
       </view>
     </view>

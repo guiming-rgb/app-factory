@@ -1,0 +1,36 @@
+// WXML 不执行方法调用，也不支持 ?. 和 ??。截断、取默认值、金额格式化都走这里。
+
+function head(text, count) {
+  if (text === undefined || text === null) return "";
+  return ("" + text).substring(0, count);
+}
+
+function take(list, count) {
+  if (!list || !list.length) return [];
+  return list.slice(0, count);
+}
+
+function money(price, quantity) {
+  var total = (price || 0) * (quantity || 1);
+  return total.toFixed(2);
+}
+
+function pick(first, second, fallback) {
+  if (first !== undefined && first !== null) return first;
+  if (second !== undefined && second !== null) return second;
+  return fallback;
+}
+
+function stars(count) {
+  var result = "";
+  for (var i = 0; i < (count || 3); i++) result += "⭐";
+  return result;
+}
+
+module.exports = {
+  stars: stars,
+  head: head,
+  take: take,
+  money: money,
+  pick: pick
+};

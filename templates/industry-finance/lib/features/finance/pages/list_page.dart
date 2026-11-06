@@ -38,9 +38,9 @@ class _TransactionListPageState extends State<TransactionListPage> {
         setState(() { _items = items; _loading = false; });
         return;
       }
-      var q = client.from("transactions").select("*").order("created_at",ascending:false).limit(50);
+      var q = client.from("transactions").select("*");
       if (search != null && search.isNotEmpty) q = q.ilike("name", "%$search%");
-      final rows = await q;
+      final rows = await q.order("created_at",ascending:false).limit(50);
       setState(() { _items = List<Map<String,dynamic>>.from(rows as List); _loading = false; });
     } catch (e) {
       setState(() { _error = e.toString(); _loading = false; });
@@ -71,7 +71,7 @@ class _TransactionListPageState extends State<TransactionListPage> {
                 title: Text((item['name']??item['title']??item['id']??'').toString()),
                 subtitle: Text(item['created_at']?.toString()??''),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TransactionDetailPage(item: item))),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TransactionDetailPage(itemId: (item['id'] ?? '').toString()))),
               ));
             }
           )),

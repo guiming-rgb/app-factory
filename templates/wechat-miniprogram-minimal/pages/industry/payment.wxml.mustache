@@ -1,5 +1,6 @@
 <!-- {{displayName}} — Payment / Checkout (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <view class="order-summary">
@@ -41,7 +42,7 @@
         <text class="item-name">{{item.name}}</text>
         <text class="item-price">¥{{item.price}} × {{item.quantity || 1}}</text>
       </view>
-      <text class="item-total">¥{{(item.price * (item.quantity || 1)).toFixed(2)}}</text>
+      <text class="item-total">¥{{fmt.money(item.price, item.quantity)}}</text>
     </view>
   </view>
 

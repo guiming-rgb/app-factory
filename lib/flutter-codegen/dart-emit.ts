@@ -13,6 +13,11 @@ import { isListScreen } from "@/lib/app-spec/resolve-list-screen";
 import type { IndustryCategory } from "./emit-industry";
 import { detectIndustry } from "./emit-industry";
 import { resolveIndustryPageRef } from "./industry-page-ref";
+import {
+  flutterPageClassName,
+  flutterPageFileName,
+  pascalCase
+} from "./screen-page-names";
 
 export { resolveTabScreens };
 
@@ -76,71 +81,15 @@ export function pageWidgetRef(
       }
     }
   }
-  // Detail 页面 — generic fallback
-  if (screen.type === "detail" && options?.spec) {
-    const className = `${pascalCase(screen.id)}DetailPage`;
-    return {
-      importPath: `../generated/pages/${screen.id}_detail_page.dart`,
-      className,
-      needsGenerated: true
-    };
-  }
-  // Form 页面 — generic fallback
-  if (screen.type === "form" && options?.spec) {
-    const className = `${pascalCase(screen.id)}FormPage`;
-    return {
-      importPath: `../generated/pages/${screen.id}_form_page.dart`,
-      className,
-      needsGenerated: true
-    };
-  }
-  // Map / Chat / Call / Payment / IoT / Game / AR / Medical / Automotive / Banking / Insurance / KYC
-  // + Dashboard / Card Grid / Calendar / Chart / Kanban / Onboarding
-  if (screen.type === "map" || screen.type === "chat" || screen.type === "call" ||
-      screen.type === "payment" || screen.type === "iot" || screen.type === "game" || screen.type === "ar" ||
-      screen.type === "medical" || screen.type === "automotive" || screen.type === "banking" ||
-      screen.type === "insurance" || screen.type === "kyc" ||
-      screen.type === "dashboard" || screen.type === "card_grid" || screen.type === "calendar" ||
-      screen.type === "chart" || screen.type === "kanban" || screen.type === "onboarding") {
-    const suffixMap: Record<string, string> = {
-      map: "_map_page", chat: "_chat_page", call: "_call_page",
-      payment: "_payment_page", iot: "_iot_page", game: "_game_page", ar: "_ar_page",
-      medical: "_medical_page", automotive: "_auto_page", banking: "_banking_page",
-      insurance: "_insurance_page", kyc: "_kyc_page",
-      dashboard: "_dashboard_page", card_grid: "_grid_page", calendar: "_calendar_page",
-      chart: "_chart_page", kanban: "_kanban_page", onboarding: "_onboarding_page"
-    };
-    const classNameMap: Record<string, string> = {
-      map: "MapPage", chat: "ChatListPage", call: "CallPage",
-      payment: "CheckoutPage", iot: "BLEScannerPage", game: "GamePage", ar: "ARViewPage",
-      medical: "HealthDashboardPage", automotive: "CarDashboardPage", banking: "BankingPaymentPage",
-      insurance: "InsurancePage", kyc: "KYCVerificationPage",
-      dashboard: "DashboardPage", card_grid: "CardGridPage", calendar: "CalendarPage",
-      chart: "ChartPage", kanban: "KanbanPage", onboarding: "OnboardingPage"
-    };
-    const suffix = suffixMap[screen.type] ?? "_page";
-    const className = `${pascalCase(screen.id)}${classNameMap[screen.type] ?? "Page"}`;
-    return {
-      importPath: `../generated/pages/${screen.id}${suffix}.dart`,
-      className,
-      needsGenerated: true
-    };
-  }
-  const className = `${pascalCase(screen.id)}Page`;
+  const className = flutterPageClassName(screen);
   return {
-    importPath: `../generated/pages/${screen.id}_page.dart`,
+    importPath: `../generated/pages/${flutterPageFileName(screen)}`,
     className,
     needsGenerated: true
   };
 }
 
-export function pascalCase(id: string): string {
-  return id
-    .split(/[_-]+/)
-    .filter(Boolean)
-    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-    .join("");
-}
+export { pascalCase };
 
 function tabIcon(screen: AppSpecScreen): string {
   if (screen.id === PROFILE_TAB_ID) return "Icons.person";
@@ -209,9 +158,9 @@ class ${className} extends StatelessWidget {
   return `import "package:flutter/material.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 
-import "../../../core/supabase/supabase_client.dart";
-import "../../../core/widgets/polished_widgets.dart";
-${isProduct || isFitness || isCRM ? 'import "../../../core/widgets/ux_widgets.dart";' : ''}
+import "../../core/supabase/supabase_client.dart";
+import "../../core/widgets/polished_widgets.dart";
+${isProduct || isFitness || isCRM ? 'import "../../core/widgets/ux_widgets.dart";' : ''}
 
 const _pageSize = 15;
 
@@ -376,10 +325,10 @@ export function emitMatchListPageFromSpec(
 ): string | null {
   const entity = resolveEntityForScreen(spec, screen);
   if (!entity) return null;
-  return emitGeneratedListPage(screen, spec).replace(
-    /class \w+Page/,
-    "class MatchListPage"
-  );
+  // 这份输出落在 lib/features/match_list/presentation/，比 lib/generated/pages/ 深一层
+  return emitGeneratedListPage(screen, spec)
+    .replace(/class \w+Page/, "class MatchListPage")
+    .replace(/"\.\.\/\.\.\/core\//g, '"../../../core/');
 }
 
 export function emitGeneratedPlaceholderPage(

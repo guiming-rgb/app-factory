@@ -82,7 +82,7 @@ async function emitHarmonyScreens(
           throw err;
         }
       } else {
-        await fs.writeFile(filePath, emitHarmonyPageEts(screen, componentName, { entry: i === 0, spec }), "utf8");
+        await fs.writeFile(filePath, emitHarmonyPageEts(screen, componentName, { entry: true, spec }), "utf8");
       }
     }
   }
@@ -238,7 +238,7 @@ export async function generateHarmonyProject(
     const componentName = harmonyPageComponentName(screen.id, formScreens.indexOf(screen) + 100);
     await fs.writeFile(
       path.join(pagesDir, `${componentName}.ets`),
-      emitHarmonyFormPage(screen, spec),
+      emitHarmonyFormPage(screen, spec, componentName),
       "utf8"
     );
   }
@@ -256,7 +256,21 @@ export async function generateHarmonyProject(
       existingPages.src.push(route);
     }
   }
+  const { closeHarmonyPageLinks } = await import("./close-page-links");
+  const linkedTables = await closeHarmonyPageLinks({
+    pagesDir,
+    registered: existingPages.src,
+    spec,
+    industry
+  });
   await fs.writeFile(mainPagesPath, JSON.stringify(existingPages, null, 2) + "\n", "utf8");
+  if (linkedTables.length > 0) {
+    await fs.writeFile(
+      path.join(sqlDir, "002_linked_pages.sql"),
+      generateCreateTableDDL({ ...spec, entities: linkedTables }).fullSql,
+      "utf8"
+    );
+  }
 
   return {
     outputDir: appDir,

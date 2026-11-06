@@ -152,6 +152,7 @@
                   "float",
                   "bool",
                   "datetime",
+                  "date",
                   "json",
                   "location",
                   "image",

@@ -43,7 +43,7 @@ describe("emit extended/fintech Mustache (B2)", () => {
       baseSpec,
     );
     expect(dart).toContain("PageView");
-    expect(dart).toContain("IntroPage");
+    expect(dart).toContain("IntroOnboardingPage");
   });
 
   it("calendar Mustache 应含 TableCalendar", async () => {

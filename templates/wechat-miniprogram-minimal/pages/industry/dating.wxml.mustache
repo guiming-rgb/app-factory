@@ -1,5 +1,6 @@
 <!-- {{displayName}} — Dating Profile Discovery (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <view class="filter-bar">
@@ -44,7 +45,7 @@
         </view>
         <text class="profile-bio" wx:if="{{item.bio}}">{{item.bio}}</text>
         <view class="profile-interests" wx:if="{{item.interests && item.interests.length > 0}}">
-          <text wx:for="{{item.interests.slice(0, 4)}}" wx:key="*this" class="interest-tag">{{item}}</text>
+          <text wx:for="{{fmt.take(item.interests, 4)}}" wx:key="*this" class="interest-tag">{{item}}</text>
         </view>
       </view>
     </view>

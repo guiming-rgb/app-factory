@@ -1,5 +1,6 @@
 <!-- {{displayName}} — CRM Client Management (Mustache template) -->
 <!-- Variables: displayName, primaryColor, tableName -->
+<wxs src="../../utils/format.wxs" module="fmt" />
 
 <view class="page" style="--primary: {{primaryColor}};">
   <view class="search-bar">
@@ -24,7 +25,7 @@
   <scroll-view class="client-list" scroll-y refresher-enabled refresher-triggered="{{refreshing}}" bindrefresherrefresh="onPullRefresh" bindscrolltolower="onLoadMore">
     <view wx:for="{{clients}}" wx:key="id" class="client-card" bindtap="onClientTap" data-id="{{item.id}}">
       <view class="client-header">
-        <view class="client-avatar">{{item.name?.slice(0,1) || '客'}}</view>
+        <view class="client-avatar">{{fmt.head(item.name, 1) || '客'}}</view>
         <view class="client-info">
           <text class="client-name">{{item.name}}</text>
           <text class="client-company" wx:if="{{item.company}}">{{item.company}}</text>
@@ -39,7 +40,7 @@
         <text class="client-owner" wx:if="{{item.owner}}">负责人: {{item.owner}}</text>
       </view>
       <view class="client-footer">
-        <text class="client-date">{{item.updatedAt || item.created_at?.slice(0,10) || ''}}</text>
+        <text class="client-date">{{item.updatedAt || fmt.head(item.created_at, 10)}}</text>
         <view class="client-actions">
           <text class="action-call" bindtap="onCallClient" catchtap data-id="{{item.id}}">📞</text>
           <text class="action-msg" bindtap="onMessageClient" catchtap data-id="{{item.id}}">💬</text>

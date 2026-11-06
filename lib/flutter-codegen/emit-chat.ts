@@ -22,6 +22,8 @@ export function emitFlutterChatListPage(displayName: string): string {
 
 import "package:supabase_flutter/supabase_flutter.dart";
 
+import "chat_room_page.dart";
+
 class _Room {
   final String id;
   final String name;
