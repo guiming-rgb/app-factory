@@ -12,36 +12,26 @@ import {
 import { isTodoAppSpec } from "@/lib/app-spec/detect-todo-app";
 import { zipDirectory } from "@/lib/codegen/zip";
 import {
-  emitEntityListIndexJs,
-  emitEntityListIndexWxml,
-  emitEntityListIndexWxss,
-  ensureEntityDetailInAppJson,
-  writeEntityDetailPage
-} from "./emit-entity-list";
-import {
   emitTodoIndexJs,
   emitTodoIndexWxml,
   emitTodoIndexWxss
 } from "./emit-todo";
-import { resolveEntityForScreen } from "@/lib/app-spec/entity-scaffold";
+import { normalizeSpecForCodegen } from "@/lib/app-spec/entity-presentation";
 import {
   buildAppJson,
-  emitGeneratedPageJs,
   emitGeneratedPageJson,
-  emitGeneratedPageWxml,
   listScreenFromSpec,
   patchIndexJsonTitle,
-  patchIndexWxml,
   patchProjectConfigName,
   wechatPagePath
 } from "./emit";
-import { resolveCodegenScreens } from "@/lib/app-spec/resolve-codegen-screens";
-import type { IndustryCategory } from "@/lib/app-spec/industry";
 import {
-  wechatIndustryListCall,
-  wechatIndustryRequireLine,
-} from "./industry-bindings";
-import { hasPlatformTemplate, renderWidgetTemplate } from "@/lib/codegen/template-renderer";
+  buildWechatContext,
+  emitGenericEntityPages,
+  emitWechatSchemaJs,
+  wechatPageFiles,
+  type WechatPageFiles
+} from "./emit-entity-pages";
 
 const TEMPLATE_DIR = path.join(
   process.cwd(),
@@ -53,102 +43,35 @@ async function copyTemplate(destDir: string): Promise<void> {
   await fs.cp(TEMPLATE_DIR, destDir, { recursive: true });
 }
 
-async function ensureGeneratedPage(
-  appDir: string,
-  screen: AppSpecScreen,
-  industry: IndustryCategory = "generic"
-): Promise<void> {
+/** 游戏、引导页和没有购物车的支付页有专门的生成器 */
+async function writeSpecialPage(appDir: string, screen: AppSpecScreen): Promise<void> {
   const pagePath = wechatPagePath(screen.id);
-  if (pagePath === "pages/index/index" || pagePath === "pages/profile/profile") {
-    return;
-  }
-  const [, pageId, fileName] = pagePath.split("/");
-  const fileBase = path.join(appDir, "pages", pageId, fileName);
+  const fileBase = path.join(appDir, pagePath);
   await fs.mkdir(path.dirname(fileBase), { recursive: true });
-  const specPath = path.join(appDir, "app_spec.json");
-  let specForPage: AppSpec | undefined;
-  try {
-    specForPage = JSON.parse(await fs.readFile(specPath, "utf8")) as AppSpec;
-  } catch {
-    specForPage = undefined;
-  }
-  // 扩展页面类型路由
-  const isExtended = [
-    "dashboard",
-    "card_grid",
-    "calendar",
-    "kanban",
-    "chart",
-    "onboarding",
-    "game",
-    "payment",
-  ].includes(screen.type);
-  if (isExtended && specForPage) {
-    const ext = await import("./emit-extended");
-    if (screen.type === "dashboard") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatDashboardWxml(screen, specForPage), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatDashboardJs(screen, specForPage, industry), "utf8");
-    } else if (screen.type === "card_grid") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatCardGridWxml(screen, specForPage), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatCardGridJs(screen, specForPage, industry), "utf8");
-    } else if (screen.type === "calendar") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatCalendarWxml(screen), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatCalendarJs(screen, specForPage, industry), "utf8");
-    } else if (screen.type === "kanban") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatKanbanWxml(screen), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatKanbanJs(screen, specForPage, industry), "utf8");
-    } else if (screen.type === "chart") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatChartWxml(screen), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatChartJs(screen, specForPage), "utf8");
-    } else if (screen.type === "onboarding") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatOnboardingWxml(), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatOnboardingJs(), "utf8");
-    } else if (screen.type === "game") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatGameWxml(), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatGameJs(), "utf8");
-    } else if (screen.type === "payment") {
-      await fs.writeFile(`${fileBase}.wxml`, ext.emitWechatPaymentWxml(), "utf8");
-      await fs.writeFile(`${fileBase}.js`, ext.emitWechatPaymentJs(), "utf8");
-    }
-    const wxss =
-      screen.type === "chart" || screen.type === "onboarding"
-        ? ext.emitWechatChartOnboardingWxss()
-        : screen.type === "game" || screen.type === "payment"
-          ? ext.emitWechatGamePaymentWxss()
-          : ext.emitWechatExtendedWxss();
-    await fs.writeFile(`${fileBase}.wxss`, wxss, "utf8");
-  } else {
-    // Q2-P2: Mustache 优先 — 有行业模板时走 Mustache 渲染，否则 fallback 裸字符串 emit
-    const hasMustache =
-      industry !== "generic" &&
-      (await hasPlatformTemplate("wechat-wxml", industry)) &&
-      (await hasPlatformTemplate("wechat-js", industry));
-    if (hasMustache) {
-      const ctx = { industry, displayName: specForPage?.displayName || screen.title, tableName: screen.entity || "items", primaryColor: "#0D9488", titleField: "title", primaryKey: "id", hasImage: false };
-      try {
-        const [wxmlRendered, jsRendered] = await Promise.all([
-          renderWidgetTemplate(`${industry}_wxml`, { ...ctx, screenTitle: screen.title } as any),
-          renderWidgetTemplate(`${industry}_js`, { ...ctx, screenTitle: screen.title } as any),
-        ]);
-        if (/^Page\(\{\}\);?\s*$/.test(jsRendered.trim())) {
-          throw new Error(`Mustache JS 模板渲染为空 Page({})：industry=${industry}`);
-        }
-        await fs.writeFile(`${fileBase}.wxml`, wxmlRendered, "utf8");
-        await fs.writeFile(`${fileBase}.js`, jsRendered, "utf8");
-      } catch (err) {
-        console.warn(
-          `[wechat-codegen] Mustache 渲染失败 (industry=${industry}, screen=${screen.id}):`,
-          err
-        );
-        throw err;
-      }
-    } else {
-      await fs.writeFile(`${fileBase}.wxml`, emitGeneratedPageWxml(screen, specForPage), "utf8");
-      await fs.writeFile(`${fileBase}.js`, emitGeneratedPageJs(), "utf8");
-    }
-    await fs.writeFile(`${fileBase}.wxss`, "", "utf8");
-  }
+  const ext = await import("./emit-extended");
+  const content = {
+    onboarding: { wxml: ext.emitWechatOnboardingWxml(), js: ext.emitWechatOnboardingJs(), wxss: ext.emitWechatChartOnboardingWxss() },
+    game: { wxml: ext.emitWechatGameWxml(), js: ext.emitWechatGameJs(), wxss: ext.emitWechatGamePaymentWxss() },
+    payment: { wxml: ext.emitWechatPaymentWxml(), js: ext.emitWechatPaymentJs(), wxss: ext.emitWechatGamePaymentWxss() }
+  }[screen.type];
+  if (!content) throw new Error(`屏幕类型没有生成器：${screen.type}`);
+  await fs.writeFile(`${fileBase}.wxml`, content.wxml, "utf8");
+  await fs.writeFile(`${fileBase}.js`, content.js, "utf8");
+  await fs.writeFile(`${fileBase}.wxss`, content.wxss, "utf8");
   await fs.writeFile(`${fileBase}.json`, emitGeneratedPageJson(screen), "utf8");
+}
+
+async function writeEntityPage(appDir: string, files: WechatPageFiles): Promise<void> {
+  const fileBase = path.join(appDir, files.path);
+  await fs.mkdir(path.dirname(fileBase), { recursive: true });
+  await fs.writeFile(`${fileBase}.js`, files.js, "utf8");
+  await fs.writeFile(`${fileBase}.wxml`, files.wxml, "utf8");
+  await fs.writeFile(`${fileBase}.wxss`, '@import "../../templates/entity.wxss";\n', "utf8");
+  await fs.writeFile(
+    `${fileBase}.json`,
+    JSON.stringify({ navigationBarTitleText: files.title, enablePullDownRefresh: true }, null, 2) + "\n",
+    "utf8"
+  );
 }
 
 export type WechatCodegenResult = {
@@ -164,7 +87,7 @@ export async function generateWechatProject(
   if (!validation.ok) {
     throw new Error(`App Spec 校验失败：${validation.errors.join("; ")}`);
   }
-  const spec = validation.spec;
+  const spec = normalizeSpecForCodegen(validation.spec);
 
   const { detectIndustry } = await import("@/lib/app-spec/industry");
   const industry = detectIndustry(spec as unknown as Record<string, unknown>);
@@ -238,21 +161,7 @@ export async function generateWechatProject(
     await fs.readFile(appJsonPath, "utf8")
   ) as Record<string, unknown>;
   const todoMode = isTodoAppSpec(spec);
-  const listScreen = listScreenFromSpec(spec);
-  let appJson = buildAppJson(spec, baseAppJson) as Record<string, unknown> & { pages: string[] };
-  const entityForDetail =
-    listScreen && !todoMode
-      ? resolveEntityForScreen(spec, listScreen)
-      : undefined;
-  if (entityForDetail) {
-    appJson = ensureEntityDetailInAppJson(appJson) as typeof appJson;
-    await writeEntityDetailPage(appDir, entityForDetail, fs, path, industry);
-  }
-  await fs.writeFile(
-    appJsonPath,
-    JSON.stringify(appJson, null, 2) + "\n",
-    "utf8"
-  );
+  const appJson = buildAppJson(spec, baseAppJson) as Record<string, unknown> & { pages: string[] };
 
   const projPath = path.join(appDir, "project.config.json");
   const proj = await fs.readFile(projPath, "utf8");
@@ -262,98 +171,45 @@ export async function generateWechatProject(
     "utf8"
   );
 
+  const pageContext = buildWechatContext(spec);
+  await fs.mkdir(path.join(appDir, "generated"), { recursive: true });
+  await fs.writeFile(
+    path.join(appDir, "generated", "app_schema.js"),
+    emitWechatSchemaJs(pageContext),
+    "utf8"
+  );
+
+  for (const files of emitGenericEntityPages()) {
+    await writeEntityPage(appDir, files);
+    appJson.pages.push(files.path);
+  }
+
+  const listScreen = listScreenFromSpec(spec);
   if (listScreen && todoMode) {
-    const indexWxml = path.join(appDir, "pages/index/index.wxml");
-    const indexJs = path.join(appDir, "pages/index/index.js");
-    const indexWxss = path.join(appDir, "pages/index/index.wxss");
-    const indexJson = path.join(appDir, "pages/index/index.json");
-    await fs.writeFile(
-      indexWxml,
-      emitTodoIndexWxml(spec.displayName),
-      "utf8"
-    );
-    await fs.writeFile(indexJs, emitTodoIndexJs(), "utf8");
-    const baseWxss = await fs.readFile(
-      path.join(appDir, "app.wxss"),
-      "utf8"
-    );
-    await fs.writeFile(
-      indexWxss,
-      `${baseWxss}\n${emitTodoIndexWxss()}`,
-      "utf8"
-    );
-    await fs.writeFile(
-      indexJson,
-      patchIndexJsonTitle(
-        await fs.readFile(indexJson, "utf8"),
-        listScreen.title
-      ),
-      "utf8"
-    );
-  } else if (listScreen && resolveEntityForScreen(spec, listScreen)) {
-    const indexWxml = path.join(appDir, "pages/index/index.wxml");
-    const indexJs = path.join(appDir, "pages/index/index.js");
-    const indexWxss = path.join(appDir, "pages/index/index.wxss");
-    const indexJson = path.join(appDir, "pages/index/index.json");
-    await fs.writeFile(
-      indexWxml,
-      emitEntityListIndexWxml(spec, listScreen),
-      "utf8"
-    );
-    await fs.writeFile(indexJs, emitEntityListIndexJs(spec, listScreen, industry), "utf8");
+    const indexDir = path.join(appDir, "pages/index");
     const baseWxss = await fs.readFile(path.join(appDir, "app.wxss"), "utf8");
+    await fs.writeFile(path.join(indexDir, "index.wxml"), emitTodoIndexWxml(spec.displayName), "utf8");
+    await fs.writeFile(path.join(indexDir, "index.js"), emitTodoIndexJs(), "utf8");
+    await fs.writeFile(path.join(indexDir, "index.wxss"), `${baseWxss}\n${emitTodoIndexWxss()}`, "utf8");
     await fs.writeFile(
-      indexWxss,
-      `${baseWxss}\n${emitEntityListIndexWxss()}`,
-      "utf8"
-    );
-    await fs.writeFile(
-      indexJson,
-      patchIndexJsonTitle(
-        await fs.readFile(indexJson, "utf8"),
-        listScreen.title
-      ),
-      "utf8"
-    );
-  } else if (listScreen) {
-    const indexWxml = path.join(appDir, "pages/index/index.wxml");
-    const indexJson = path.join(appDir, "pages/index/index.json");
-    await fs.writeFile(
-      indexWxml,
-      patchIndexWxml(await fs.readFile(indexWxml, "utf8"), listScreen.title),
-      "utf8"
-    );
-    await fs.writeFile(
-      indexJson,
-      patchIndexJsonTitle(
-        await fs.readFile(indexJson, "utf8"),
-        listScreen.title
-      ),
+      path.join(indexDir, "index.json"),
+      patchIndexJsonTitle(await fs.readFile(path.join(indexDir, "index.json"), "utf8"), listScreen.title),
       "utf8"
     );
   }
 
-  for (const screen of resolveCodegenScreens(spec)) {
-    await ensureGeneratedPage(appDir, screen, industry);
+  for (const screen of spec.screens) {
+    const pagePath = wechatPagePath(screen.id);
+    if (pagePath === "pages/profile/profile") continue;
+    if (todoMode && pagePath === "pages/index/index") continue;
+    const files = wechatPageFiles(screen, pageContext);
+    if (files) await writeEntityPage(appDir, files);
+    else await writeSpecialPage(appDir, screen);
   }
 
-  // Form 页面：为 form 类型的 screen 和没有专门列表的添加表单入口
-  const formScreens = spec.screens.filter((s) => s.type === "form");
-  for (const screen of formScreens) {
-    const safe = screen.id.replace(/[^a-z0-9_]/gi, "_").toLowerCase() || "form";
-    const formDir = path.join(appDir, "pages", safe);
-    await fs.mkdir(formDir, { recursive: true });
-    const { emitWechatFormPage } = await import("./emit-form");
-    const form = emitWechatFormPage(screen, spec);
-    await fs.writeFile(path.join(formDir, `${safe}.wxml`), form.wxml, "utf8");
-    await fs.writeFile(path.join(formDir, `${safe}.js`), form.js, "utf8");
-    await fs.writeFile(path.join(formDir, `${safe}.json`), '{"usingComponents":{"privacy-popup":"../../components/privacy-popup/privacy-popup"}}\n', "utf8");
-    await fs.writeFile(path.join(formDir, `${safe}.wxss`), form.wxss, "utf8");
-    // 注册到 app.json
-    const pagePath = `pages/${safe}/${safe}`;
-    if (!appJson.pages.includes(pagePath)) {
-      appJson.pages.push(pagePath);
-    }
+  // 模板的默认首页只有 Spec 用到时才保留
+  if (!appJson.pages.includes("pages/index/index")) {
+    await fs.rm(path.join(appDir, "pages/index"), { recursive: true, force: true });
   }
 
   // Auth 页面

@@ -6,7 +6,7 @@
  * 19 套内置模板 + 19 个行业 spec + 全屏幕类型 spec + schema 示例 spec：
  *   1. validateAppSpec 必须通过
  *   2. 三栈全部生成
- *   3. Flutter：pub get + dart analyze，ERROR 必须为 0
+ *   3. Flutter：pub get + dart analyze，ERROR 必须为 0；再真实运行 test/app_flow_test.dart
  *   4. 微信：wcc / wcsc 编译必须通过
  *   5. 鸿蒙：页面注册、相对 import、路由跳转必须闭合（没有 hvigor，这不等于编译通过）
  *
@@ -15,7 +15,9 @@
  *        [--stack=flutter,wechat,harmony] [--report=out.json] [--keep=dir]
  *
  * --strict：工具链缺失算失败。CI 必须带，否则这个门禁又会退化成跳过。
+ * --no-flows：只做静态分析，不跑流程测试。
  * VERIFY_DART_OFFLINE=1：用 dart pub get --offline。只给拿不到 flutter 工具的环境用。
+ * VERIFY_WIDGET_TEST_CMD：替代 flutter test 的命令，收 <app目录> <测试文件> 两个参数。
  */
 import { spawnSync } from "child_process";
 import { cp, mkdir, rm, writeFile } from "fs/promises";
@@ -63,14 +65,60 @@ function probeFlutterToolchain() {
   const probe = offline
     ? spawnSync("dart", ["--version"], { encoding: "utf8", timeout: 30_000 })
     : spawnSync("flutter", ["--version"], { encoding: "utf8", timeout: 60_000 });
-  return { available: probe.status === 0, offline };
+  return { available: probe.status === 0, offline, flows: !process.argv.includes("--no-flows") };
+}
+
+/** 用户看得见的占位文案。注释和输入框提示不算 */
+const PLACEHOLDER_TEXT = /占位|脚手架|待实现|敬请期待|Coming soon|Lorem ipsum|Spec placeholder|via\.placeholder\.com/i;
+
+function findPlaceholders(appDir, ext, isComment) {
+  const errors = [];
+  for (const file of walk(appDir, ext)) {
+    if (/\/test\/|\/\.dart_tool\/|\/build\//.test(file)) continue;
+    readFileSync(file, "utf8").split("\n").forEach((line, index) => {
+      if (isComment(line.trim())) return;
+      const hit = line.match(PLACEHOLDER_TEXT);
+      if (hit) errors.push(`${relative(appDir, file)}:${index + 1} 占位文案：${hit[0]}`);
+    });
+  }
+  return errors;
+}
+
+const isCodeComment = (line) => /^(\/\/|\/\*|\*)/.test(line);
+
+/** 声明页面都要有入口：Tab、菜单、列表跳详情、列表跳表单、业务动作 */
+function findUnreachableScreens(appDir) {
+  const spec = JSON.parse(readFileSync(join(appDir, "app_spec.json"), "utf8"));
+  const tabs = new Set(spec.navigation?.tabs ?? []);
+  const screens = spec.screens ?? [];
+  const actionTargets = new Set(
+    screens.flatMap((s) => s.actions ?? []).map((a) => (a.to ?? "").split("?")[0]),
+  );
+  const listed = (entity) =>
+    screens.some((s) => ["list", "card_grid"].includes(s.type) && s.entity === entity);
+  const errors = [];
+  for (const screen of screens) {
+    if (tabs.has(screen.id) || actionTargets.has(screen.id)) continue;
+    if (screen.type === "detail" && !listed(screen.entity)) {
+      errors.push(`详情页 ${screen.id} 没有入口：实体 ${screen.entity} 没有列表页`);
+    }
+  }
+  return errors;
 }
 
 function checkFlutter(appDir, toolchain) {
   if (!toolchain.available) {
     return { status: "skipped", reason: "未找到 Flutter 工具链" };
   }
-  const opts = { cwd: appDir, encoding: "utf8", timeout: 300_000, maxBuffer: 64 * 1024 * 1024 };
+  const contentErrors = [
+    ...findPlaceholders(join(appDir, "lib"), ".dart", isCodeComment),
+    ...findEmptyHandlers(join(appDir, "lib"), ".dart", /\bon[A-Z]\w*:\s*\(\s*\w*\s*\)\s*(async\s*)?\{\s*\}/),
+    ...findUnreachableScreens(appDir),
+  ];
+  if (contentErrors.length > 0) {
+    return { status: "failed", reason: "内容检查未通过", errors: contentErrors };
+  }
+  const opts = { cwd: appDir, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 };
   const pubGet = toolchain.offline
     ? spawnSync("dart", ["pub", "get", "--offline"], opts)
     : spawnSync("flutter", ["pub", "get"], opts);
@@ -90,11 +138,62 @@ function checkFlutter(appDir, toolchain) {
       return `${relative(appDir, p[3] ?? "")}:${p[4]} ${p[2]} ${p[7] ?? ""}`;
     });
   const warnings = lines.filter((l) => l.startsWith("WARNING|")).length;
+  if (errors.length > 0) return { status: "failed", errors, warnings };
+  if (!toolchain.flows) return { status: "passed", errors, warnings };
+  return { ...runFlowTest(appDir, opts), warnings };
+}
+
+/** 真实运行生成物：页面能打开、表单能保存、动作能执行、购物车能结算 */
+function runFlowTest(appDir, opts) {
+  const custom = process.env.VERIFY_WIDGET_TEST_CMD;
+  const run = custom
+    ? spawnSync(custom, [appDir, "test/app_flow_test.dart"], { ...opts, cwd: ROOT })
+    : spawnSync("flutter", ["test", "--no-pub", "test/app_flow_test.dart"], opts);
+  const output = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
+  if (run.status === 0) return { status: "passed", errors: [] };
+  const failed = output
+    .split("\n")
+    .filter((line) => /\[E\]\s*$/.test(line) || line.includes("COMPILE_FAILED") || /^.*\.dart:\d+:\d+: Error/.test(line))
+    .map((line) => `flow ${line.replace(/^\d+:\d+ \+\d+( -\d+)?: /, "").trim().slice(0, 140)}`);
   return {
-    status: errors.length === 0 ? "passed" : "failed",
-    errors,
-    warnings,
+    status: "failed",
+    reason: "流程测试失败",
+    errors: failed.length > 0 ? failed : [`flow ${output.trim().slice(-300)}`],
   };
+}
+
+function findEmptyHandlers(root, ext, pattern) {
+  const errors = [];
+  for (const file of walk(root, ext)) {
+    readFileSync(file, "utf8").split("\n").forEach((line, index) => {
+      if (pattern.test(line)) errors.push(`${relative(root, file)}:${index + 1} 空事件`);
+    });
+  }
+  return errors;
+}
+
+/** WXML 绑定的事件处理函数必须存在，否则点了没反应 */
+function findMissingWxmlHandlers(appDir) {
+  const errors = [];
+  for (const file of walk(appDir, ".wxml")) {
+    const jsFile = file.replace(/\.wxml$/, ".js");
+    if (!existsSync(jsFile)) continue;
+    const source = readFileSync(jsFile, "utf8");
+    // 页面逻辑可能来自共享模块：require 的文件一起算
+    const required = [...source.matchAll(/require\(["'](\.[^"']+)["']\)/g)]
+      .map(([, target]) => join(dirname(jsFile), target.endsWith(".js") ? target : `${target}.js`))
+      .filter(existsSync)
+      .map((target) => readFileSync(target, "utf8"))
+      .join("\n");
+    const code = `${source}\n${required}`;
+    const wxml = readFileSync(file, "utf8");
+    for (const [, handler] of wxml.matchAll(/\b(?:bind|catch)(?::)?\w+="([A-Za-z_]\w*)"/g)) {
+      if (!new RegExp(`\\b${handler}\\s*[:(]`).test(code)) {
+        errors.push(`${relative(appDir, file)} 绑定了不存在的事件：${handler}`);
+      }
+    }
+  }
+  return [...new Set(errors)];
 }
 
 /** wcc 放行但运行时不生效的绑定：WXML 表达式不执行方法调用，只有 wxs 模块函数例外 */
@@ -121,7 +220,13 @@ function findWxmlMethodCalls(appDir) {
 async function checkWechat(appDir) {
   const { runWechatCompilerValidate } = await import("../lib/sandbox/wechat-compile.ts");
   const result = runWechatCompilerValidate({ appDir });
-  const bindingErrors = findWxmlMethodCalls(appDir);
+  const bindingErrors = [
+    ...findWxmlMethodCalls(appDir),
+    ...findMissingWxmlHandlers(appDir),
+    ...findPlaceholders(appDir, ".wxml", (line) => line.startsWith("<!--")),
+    ...findPlaceholders(appDir, ".js", isCodeComment),
+    ...findUnreachableScreens(appDir),
+  ];
   if (result.status === "passed" && bindingErrors.length === 0) {
     return { status: "passed", errors: [] };
   }
@@ -189,6 +294,11 @@ function checkHarmony(appDir) {
       }
     }
   }
+  errors.push(
+    ...findPlaceholders(ets, ".ets", isCodeComment),
+    ...findEmptyHandlers(ets, ".ets", /\.onClick\(\(\)\s*=>\s*\{\s*\}\)/),
+    ...findUnreachableScreens(appDir),
+  );
   return { status: errors.length === 0 ? "passed" : "failed", errors: [...new Set(errors)] };
 }
 
@@ -316,7 +426,7 @@ async function main() {
   process.exit(failed.length > 0 ? 1 : 0);
 }
 
-export { checkHarmony, findWxmlMethodCalls };
+export { checkHarmony, findMissingWxmlHandlers, findPlaceholders, findWxmlMethodCalls };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().catch((err) => {

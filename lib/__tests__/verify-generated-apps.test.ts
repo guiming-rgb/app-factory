@@ -3,8 +3,13 @@ import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { afterEach, describe, expect, it } from "vitest";
 
-// @ts-expect-error 门禁脚本是无类型的 .mjs
-import { checkHarmony, findWxmlMethodCalls } from "../../scripts/verify-generated-apps.mjs";
+import {
+  checkHarmony,
+  findMissingWxmlHandlers,
+  findPlaceholders,
+  findWxmlMethodCalls,
+  // @ts-expect-error 门禁脚本是无类型的 .mjs
+} from "../../scripts/verify-generated-apps.mjs";
 
 /** 门禁本身也要能证明它抓得到问题，否则又会退化成空转 */
 const dirs: string[] = [];
@@ -47,6 +52,38 @@ describe("findWxmlMethodCalls", () => {
   });
 });
 
+describe("findMissingWxmlHandlers", () => {
+  it("抓到绑定了不存在函数的事件", () => {
+    const root = project({
+      "pages/a/a.wxml": '<button bindtap="onSave">保存</button><view bindtap="onMissing" />',
+      "pages/a/a.js": "Page({ onSave() {} });",
+    });
+    const errors = findMissingWxmlHandlers(root);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("onMissing");
+  });
+
+  it("处理函数在 require 的共享模块里也算", () => {
+    const root = project({
+      "pages/a/a.wxml": '<button bindtap="onSave">保存</button>',
+      "pages/a/a.js": 'const shared = require("../../utils/shared"); Page(shared());',
+      "utils/shared.js": "module.exports = () => ({ onSave() {} });",
+    });
+    expect(findMissingWxmlHandlers(root)).toEqual([]);
+  });
+});
+
+describe("findPlaceholders", () => {
+  it("只抓用户看得见的文案，不抓注释", () => {
+    const root = project({
+      "lib/a.dart": '// 占位说明\nfinal text = Text("个人页占位");',
+    });
+    const errors = findPlaceholders(join(root, "lib"), ".dart", (line: string) => line.startsWith("//"));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("a.dart:2");
+  });
+});
+
 describe("checkHarmony", () => {
   const manifest = "entry/src/main/resources/base/profile/main_pages.json";
   const page = (name: string) => `entry/src/main/ets/pages/${name}.ets`;
@@ -58,6 +95,7 @@ describe("checkHarmony", () => {
 
   it("页面闭合时通过", () => {
     const root = project({
+      "app_spec.json": "{}",
       [manifest]: JSON.stringify({ src: ["pages/Index", "pages/Next"] }),
       [page("Index")]: `import { crmService } from '../services/IndustryServices';
 @Entry
@@ -73,6 +111,7 @@ struct Index {
 
   it("抓到悬空跳转、缺 @Entry、未 import、不存在的方法", () => {
     const root = project({
+      "app_spec.json": "{}",
       [manifest]: JSON.stringify({ src: ["pages/Index", "pages/Next"] }),
       [page("Index")]: `@Entry
 @Component

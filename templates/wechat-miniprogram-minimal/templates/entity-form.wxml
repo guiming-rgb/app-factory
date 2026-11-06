@@ -1,0 +1,18 @@
+<view class="local-banner" wx:if="{{localMode}}">本机模式：数据只保存在这台设备</view>
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-form" wx:else>
+  <view class="entity-form-item" wx:for="{{fields}}" wx:key="name">
+    <view class="entity-field-label">{{item.label}}</view>
+    <switch wx:if="{{item.kind === 'boolean'}}" checked="{{item.value === true}}" bindchange="onSwitch" data-name="{{item.name}}" />
+    <picker wx:elif="{{item.kind === 'choice' || item.kind === 'relation'}}" range="{{item.labels}}" value="{{item.selected}}" bindchange="onPick" data-name="{{item.name}}" data-index="{{index}}">
+      <view class="entity-input">{{item.labels[item.selected] || '请选择'}}</view>
+    </picker>
+    <picker wx:elif="{{item.kind === 'date' || item.kind === 'dateTime'}}" mode="date" bindchange="onPickDate" data-name="{{item.name}}" data-index="{{index}}">
+      <view class="entity-input">{{item.display}}</view>
+    </picker>
+    <textarea wx:elif="{{item.kind === 'longText'}}" class="entity-textarea" value="{{item.value}}" bindinput="onInput" data-name="{{item.name}}" />
+    <input wx:else class="entity-input" type="{{item.kind === 'integer' ? 'number' : (item.kind === 'text' || item.kind === 'image' ? 'text' : 'digit')}}" value="{{item.value}}" bindinput="onInput" data-name="{{item.name}}" />
+  </view>
+  <view class="entity-error" wx:if="{{error}}">{{error}}</view>
+  <button class="entity-submit" type="primary" loading="{{saving}}" bindtap="onSubmit">保存</button>
+</view>

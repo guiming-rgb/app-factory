@@ -1,10 +1,10 @@
 import "package:flutter/material.dart";
-import "package:go_router/go_router.dart";
 import "package:table_calendar/table_calendar.dart";
 
 import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 /// 日历页：按日期字段把记录放到日历上
@@ -65,7 +65,7 @@ class _EntityCalendarViewState extends State<EntityCalendarView> {
   List<Map<String, dynamic>> _rowsOn(DateTime day) => _events[_day(day)] ?? const [];
 
   Future<void> _create() async {
-    await context.push(widget.entity.newPath({
+    await openRoute(context, widget.entity.newPath({
       widget.dateField: _selected.toIso8601String(),
     }));
     if (mounted) await _load();
@@ -119,7 +119,7 @@ class _EntityCalendarViewState extends State<EntityCalendarView> {
                                   )),
                                   trailing: const Icon(Icons.chevron_right),
                                   onTap: () async {
-                                    await context.push(entity.detailPath("${row["id"]}"));
+                                    await openRoute(context, entity.detailPath("${row["id"]}"));
                                     if (mounted) await _load();
                                   },
                                 );
@@ -129,6 +129,7 @@ class _EntityCalendarViewState extends State<EntityCalendarView> {
                   ],
                 ),
       floatingActionButton: FloatingActionButton(
+        heroTag: null,
         onPressed: _create,
         tooltip: "添加${entity.label}",
         child: const Icon(Icons.add),

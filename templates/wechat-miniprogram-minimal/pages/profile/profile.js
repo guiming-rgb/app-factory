@@ -1,20 +1,35 @@
-const { loginPlaceholder } = require("../../utils/auth");
+const store = require("../../utils/entity-store");
+const actions = require("../../utils/entity-actions");
+const schema = require("../../generated/app_schema");
+
+store.register(schema.entities, schema.seed());
 
 Page({
-  onLoginTap() {
-    loginPlaceholder()
-      .then((result) => {
-        wx.showModal({
-          title: "wx.login 占位",
-          content: `已获取 code（前 8 位）：${String(result.code).slice(0, 8)}…\n${result.hint}`,
-          showCancel: false
-        });
-      })
-      .catch((err) => {
-        wx.showToast({
-          title: err.message || "登录失败",
-          icon: "none"
-        });
-      });
+  data: {
+    userLabel: store.isCloud() ? "已连接云端" : "本机用户",
+    modeLabel: store.isCloud() ? "数据云端同步" : "数据只保存在这台设备",
+    showLogin: store.isCloud(),
+    menu: schema.menu
+  },
+  onTapMenu(event) {
+    actions.open(event.currentTarget.dataset.page, schema.tabPages);
+  },
+  onTapLogin() {
+    wx.navigateTo({ url: "/pages/login/login" });
+  },
+  onTapDeleteAll() {
+    wx.showModal({
+      title: "删除全部数据",
+      content: "你在这个小程序里的全部数据都会被删除，无法恢复。",
+      success: async (res) => {
+        if (!res.confirm) return;
+        try {
+          await store.deleteAllMyData();
+          wx.showToast({ title: "数据已删除", icon: "success" });
+        } catch (error) {
+          wx.showToast({ title: `删除失败：${error.message}`, icon: "none" });
+        }
+      }
+    });
   }
 });

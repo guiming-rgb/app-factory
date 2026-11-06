@@ -5,6 +5,7 @@ import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_actions.dart";
 import "entity_format.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 class EntityDetailView extends StatefulWidget {
@@ -86,7 +87,7 @@ class _EntityDetailViewState extends State<EntityDetailView> {
   }
 
   Future<void> _edit() async {
-    await context.push(_entity.editPath(widget.itemId));
+    await openRoute(context, _entity.editPath(widget.itemId));
     if (mounted) await _load();
   }
 
@@ -248,7 +249,7 @@ class _EntityDetailViewState extends State<EntityDetailView> {
                 path: target.listPath,
                 queryParameters: {child.foreignKey: widget.itemId},
               );
-              context.push(uri.toString());
+              openRoute(context, uri.toString());
             },
           ),
       ],
@@ -303,7 +304,7 @@ class _RelationRow extends StatelessWidget {
           title: Text(field.label, style: Theme.of(context).textTheme.labelMedium),
           subtitle: Text(row == null ? "—" : "${row[target.titleField] ?? "—"}"),
           trailing: const Icon(Icons.chevron_right),
-          onTap: row == null ? null : () => context.push(target.detailPath(id)),
+          onTap: row == null ? null : () => openRoute(context, target.detailPath(id)),
         );
       },
     );

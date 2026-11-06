@@ -1,9 +1,9 @@
 import "package:flutter/material.dart";
-import "package:go_router/go_router.dart";
 
 import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 class DashboardMetric {
@@ -112,7 +112,7 @@ class _EntityDashboardViewState extends State<EntityDashboardView> {
     return Card(
       margin: EdgeInsets.zero,
       child: InkWell(
-        onTap: route == null ? null : () => context.push(route),
+        onTap: route == null ? null : () => openRoute(context, route),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -137,7 +137,7 @@ class _EntityDashboardViewState extends State<EntityDashboardView> {
 
   Widget _entryTile(DashboardEntry entry, ThemeData theme) {
     return InkWell(
-      onTap: () => context.push(entry.route),
+      onTap: () => openRoute(context, entry.route),
       borderRadius: BorderRadius.circular(12),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -177,7 +177,7 @@ class _EntityDashboardViewState extends State<EntityDashboardView> {
               overflow: TextOverflow.ellipsis,
             ),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => context.push(entity.detailPath("${row["id"]}")),
+            onTap: () => openRoute(context, entity.detailPath("${row["id"]}")),
           ),
       ],
     );

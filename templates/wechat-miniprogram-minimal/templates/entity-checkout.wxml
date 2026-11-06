@@ -1,0 +1,16 @@
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-state" wx:elif="{{rows.length === 0}}">没有待结算的内容</view>
+<view class="entity-form" wx:else>
+  <view class="entity-field" wx:for="{{rows}}" wx:key="id">
+    <view class="entity-field-label">{{item.title}} × {{item.quantity}}</view>
+    <view class="entity-field-value">{{item.price}}</view>
+  </view>
+  <view class="entity-form-item" wx:if="{{needsAddress}}">
+    <view class="entity-field-label">收货地址</view>
+    <input class="entity-input" value="{{address}}" bindinput="onAddressInput" />
+  </view>
+  <view class="entity-total">合计 ¥{{total}}</view>
+  <view class="entity-subtitle">未接入在线支付，提交后订单状态为待支付</view>
+  <view class="entity-error" wx:if="{{error}}">{{error}}</view>
+  <button class="entity-submit" type="primary" loading="{{saving}}" bindtap="onSubmit">提交订单</button>
+</view>

@@ -1,0 +1,385 @@
+import type { AppSpec, AppSpecAction, AppSpecScreen } from "./types";
+
+/**
+ * 19 套模板的业务流程。模板本身只声明页面和实体，这里把它们串成能走通的流程。
+ * 用户只能改自己的行（RLS），所以点赞、收藏这类动作写到用户自己的关联表，不改别人的记录。
+ */
+
+type Field = { name: string; type: string; primary?: boolean; options?: string[] };
+type Entity = { name: string; fields: Field[]; relations?: Array<{ target: string; type: string }> };
+
+type TemplateFlow = {
+  /** 目录型实体，所有用户可读 */
+  public?: string[];
+  /** 给已有实体补字段，同名字段会被覆盖 */
+  fields?: Record<string, Field[]>;
+  entities?: Entity[];
+  screens?: AppSpecScreen[];
+  dropScreens?: string[];
+  /** 屏幕改绑实体 */
+  bind?: Record<string, string>;
+  /** 新建成功后跳转的屏幕 */
+  then?: Record<string, string>;
+  actions?: Record<string, AppSpecAction[]>;
+};
+
+const id: Field = { name: "id", type: "uuid", primary: true };
+const text = (name: string): Field => ({ name, type: "string" });
+const uuid = (name: string): Field => ({ name, type: "uuid" });
+const number = (name: string): Field => ({ name, type: "float" });
+const integer = (name: string): Field => ({ name, type: "int" });
+const time = (name: string): Field => ({ name, type: "datetime" });
+const choice = (name: string, options: string[]): Field => ({ name, type: "string", options });
+const belongsTo = (target: string) => [{ target, type: "belongs_to" }];
+
+const ORDER_STATUS = ["unpaid", "paid", "shipped", "completed", "cancelled"];
+
+const cancelOrder: AppSpecAction = {
+  label: "取消",
+  kind: "update",
+  icon: "cancel_outlined",
+  values: { status: "cancelled" },
+  confirm: "确定取消吗？",
+  message: "已取消",
+  when: { status: "unpaid" },
+};
+
+const addToCart = (key: string): AppSpecAction => ({
+  label: "加入购物车",
+  kind: "create",
+  icon: "add_shopping_cart",
+  entity: "cart_item",
+  values: { [key]: "$id", name: "$name", price: "$price", qty: 1 },
+  mergeOn: key,
+  increment: "qty",
+  message: "已加入购物车",
+});
+
+const addOne: AppSpecAction = {
+  label: "加一件",
+  kind: "update",
+  icon: "add",
+  increment: "qty",
+};
+
+/** 收藏类动作：写到用户自己的关联表，重复收藏不新增 */
+const saveTo = (entity: string, key: string, label: string, values: Record<string, unknown>): AppSpecAction => ({
+  label,
+  kind: "create",
+  icon: "bookmark_border",
+  entity,
+  values: { [key]: "$id", ...values },
+  mergeOn: key,
+  message: `已${label}`,
+});
+
+const openForm = (label: string, icon: string, screen: string, key: string): AppSpecAction => ({
+  label,
+  kind: "navigate",
+  icon,
+  to: `${screen}?${key}=$id`,
+});
+
+const FLOWS: Record<string, TemplateFlow> = {
+  ecommerce: {
+    public: ["category", "product"],
+    fields: {
+      cart_item: [text("name"), number("price")],
+      order: [choice("status", ORDER_STATUS)],
+    },
+    entities: [
+      { name: "review", fields: [id, uuid("product_id"), integer("rating"), text("content")], relations: belongsTo("product") },
+    ],
+    screens: [{ id: "add_review", title: "写评价", type: "form", entity: "review" }],
+    bind: { home: "product" },
+    actions: {
+      product_detail: [
+        openForm("写评价", "rate_review_outlined", "add_review", "product_id"),
+        addToCart("product_id"),
+      ],
+      cart: [addOne],
+      order_list: [cancelOrder],
+    },
+  },
+  social: {
+    public: ["post", "topic"],
+    entities: [
+      { name: "comment", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
+      { name: "post_like", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
+    ],
+    screens: [{ id: "liked_posts", title: "我的喜欢", type: "list", entity: "post_like" }],
+    then: { create_post: "feed" },
+    actions: {
+      post_detail: [
+        openForm("评论", "chat_bubble_outline", "new:comment", "post_id"),
+        { ...saveTo("post_like", "post_id", "喜欢", { content: "$content" }), icon: "favorite_border" },
+      ],
+    },
+  },
+  crm: {
+    screens: [
+      { id: "pipeline", title: "销售漏斗", type: "kanban", entity: "opportunity" },
+      { id: "funnel_report", title: "商机报表", type: "chart", entity: "opportunity" },
+    ],
+    then: { add_client: "client_list" },
+    actions: {
+      client_detail: [
+        openForm("添加商机", "add_chart", "new:opportunity", "client_id"),
+        openForm("写跟进", "edit_note", "new:activity", "client_id"),
+      ],
+    },
+  },
+  blog: {
+    public: ["category", "article"],
+    entities: [
+      { name: "bookmark", fields: [id, uuid("article_id"), text("title")], relations: belongsTo("article") },
+    ],
+    bind: { bookmarks: "bookmark" },
+    actions: {
+      article_detail: [saveTo("bookmark", "article_id", "收藏", { title: "$title" })],
+    },
+  },
+  fitness: {
+    public: ["course", "exercise"],
+    screens: [{ id: "course_detail", title: "课程详情", type: "detail", entity: "course" }],
+    actions: {
+      course_detail: [{
+        label: "完成训练打卡",
+        kind: "create",
+        icon: "check_circle_outline",
+        entity: "workout",
+        values: { course_id: "$id", duration_min: "$duration_min", calories: "$calories", date: "$now" },
+        message: "打卡成功",
+        to: "workout_log",
+      }],
+    },
+  },
+  food_delivery: {
+    public: ["restaurant", "menu_item"],
+    fields: {
+      cart_item: [text("name"), number("price")],
+      order: [choice("status", ORDER_STATUS), text("address")],
+    },
+    screens: [{ id: "checkout", title: "结算", type: "payment" }],
+    bind: { home: "restaurant" },
+    actions: {
+      menu: [addToCart("menu_item_id")],
+      cart: [addOne],
+      order_list: [cancelOrder],
+    },
+  },
+  hotel_booking: {
+    public: ["hotel"],
+    fields: { booking: [choice("status", ["unpaid", "confirmed", "completed", "cancelled"])] },
+    then: { booking: "my_bookings" },
+    actions: {
+      hotel_detail: [openForm("立即预订", "event_available", "booking", "hotel_id")],
+      my_bookings: [cancelOrder],
+    },
+  },
+  recruitment: {
+    public: ["company", "job"],
+    fields: { application: [choice("status", ["submitted", "reviewing", "interview", "rejected", "hired"])] },
+    then: { apply: "my_applications" },
+    actions: {
+      job_detail: [openForm("投递简历", "send_outlined", "apply", "job_id")],
+    },
+  },
+  property: {
+    public: ["notice", "facility"],
+    fields: {
+      repair: [choice("status", ["pending", "in_progress", "completed"]), choice("urgency", ["normal", "urgent"])],
+      payment: [choice("status", ["unpaid", "paid"])],
+      visitor: [choice("status", ["pending", "completed"])],
+    },
+    entities: [
+      {
+        name: "facility_booking",
+        fields: [id, uuid("facility_id"), text("title"), time("start_at"), choice("status", ["pending", "completed", "cancelled"])],
+        relations: belongsTo("facility"),
+      },
+    ],
+    screens: [
+      { id: "facility_detail", title: "设施详情", type: "detail", entity: "facility" },
+      { id: "my_facility_bookings", title: "我的预约", type: "list", entity: "facility_booking" },
+    ],
+    actions: {
+      facility_detail: [openForm("预约", "event_available", "new:facility_booking", "facility_id")],
+      payment_list: [{
+        label: "标记已缴",
+        kind: "update",
+        icon: "payments_outlined",
+        values: { status: "paid" },
+        confirm: "确认已线下缴费？",
+        when: { status: "unpaid" },
+      }],
+    },
+  },
+  schedule: {
+    fields: { homework: [choice("status", ["pending", "completed"])] },
+    entities: [
+      { name: "attendance", fields: [id, uuid("course_id"), text("title"), time("date")], relations: belongsTo("course") },
+    ],
+    screens: [
+      { id: "course_detail", title: "课程详情", type: "detail", entity: "course" },
+      { id: "attendance_list", title: "签到记录", type: "list", entity: "attendance" },
+    ],
+    bind: { timetable: "homework" },
+    actions: {
+      course_detail: [{
+        label: "签到",
+        kind: "create",
+        icon: "how_to_reg",
+        entity: "attendance",
+        values: { course_id: "$id", title: "$name", date: "$now" },
+        message: "签到成功",
+      }],
+      homework_list: [{
+        label: "标记完成",
+        kind: "update",
+        icon: "check_circle_outline",
+        values: { status: "completed" },
+        when: { status: "pending" },
+      }],
+    },
+  },
+  entertainment: {
+    public: ["video"],
+    entities: [
+      { name: "favorite", fields: [id, uuid("video_id"), text("title")], relations: belongsTo("video") },
+      { name: "watch_record", fields: [id, uuid("video_id"), text("title"), time("watched_at")], relations: belongsTo("video") },
+    ],
+    bind: { favorites: "favorite", history: "watch_record" },
+    actions: {
+      video_detail: [
+        saveTo("favorite", "video_id", "收藏", { title: "$title" }),
+        {
+          label: "记入观看历史",
+          kind: "create",
+          icon: "history",
+          entity: "watch_record",
+          values: { video_id: "$id", title: "$title", watched_at: "$now" },
+          message: "已记入历史",
+        },
+      ],
+    },
+  },
+  finance_tracker: {
+    fields: { transaction: [choice("type", ["expense", "income"])] },
+    bind: { report: "transaction" },
+    then: { add_transaction: "transaction_list" },
+  },
+  medical_appointment: {
+    public: ["department", "doctor"],
+    fields: { appointment: [choice("status", ["pending", "completed", "cancelled"])] },
+    then: { appointment: "my_appointments" },
+    actions: {
+      doctor_detail: [openForm("预约挂号", "event_available", "appointment", "doctor_id")],
+      my_appointments: [{ ...cancelOrder, when: { status: "pending" } }],
+    },
+  },
+  weather: {
+    dropScreens: ["aqi", "life_index", "hourly"],
+  },
+  sports: {
+    public: ["team", "match", "standing", "news"],
+    fields: { match: [text("title"), choice("status", ["upcoming", "live", "finished"])] },
+    entities: [
+      { name: "followed_team", fields: [id, uuid("team_id"), text("name")], relations: belongsTo("team") },
+    ],
+    screens: [
+      { id: "team_detail", title: "球队详情", type: "detail", entity: "team" },
+      { id: "followed_teams", title: "我的关注", type: "list", entity: "followed_team" },
+    ],
+    bind: { live: "match" },
+    actions: {
+      team_detail: [{ ...saveTo("followed_team", "team_id", "关注", { name: "$name" }), icon: "star_border" }],
+    },
+  },
+  photo_share: {
+    public: ["photo", "challenge"],
+    entities: [
+      { name: "photo_save", fields: [id, uuid("photo_id"), text("caption")], relations: belongsTo("photo") },
+    ],
+    screens: [{ id: "saved_photos", title: "我的收藏", type: "list", entity: "photo_save" }],
+    then: { upload: "discover" },
+    actions: {
+      photo_detail: [saveTo("photo_save", "photo_id", "收藏", { caption: "$caption" })],
+    },
+  },
+  dating: {
+    public: ["user_profile"],
+    fields: { match: [text("name"), choice("status", ["liked", "matched", "passed"])] },
+    dropScreens: ["my_profile"],
+    bind: { discover: "user_profile" },
+    actions: {
+      profile_detail: [{
+        label: "喜欢",
+        kind: "create",
+        icon: "favorite_border",
+        entity: "match",
+        values: { matched_user_id: "$id", name: "$display_name", status: "liked", matched_at: "$now" },
+        mergeOn: "matched_user_id",
+        message: "已喜欢",
+      }],
+    },
+  },
+  game: {
+    public: ["game", "achievement"],
+    fields: { game_score: [text("player_name")] },
+    entities: [
+      { name: "achievement", fields: [id, text("name"), text("description"), { name: "icon", type: "image" }] },
+    ],
+    screens: [{ id: "play", title: "开始游戏", type: "game" }],
+    bind: { game_hub: "game", achievements: "achievement" },
+    actions: {
+      game_detail: [{ label: "开始游戏", kind: "navigate", icon: "play_arrow", to: "play" }],
+    },
+  },
+  payment: {
+    fields: { transaction: [choice("type", ["transfer", "income", "expense"]), choice("status", ["pending", "completed"])] },
+    dropScreens: ["qr_code"],
+    bind: { transfer: "transaction" },
+    then: { transfer: "transaction_list" },
+  },
+};
+
+function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
+  const patched = entities.map((entity) => {
+    const extra = flow.fields?.[entity.name] ?? [];
+    const names = new Set(extra.map((f) => f.name));
+    return {
+      ...entity,
+      fields: [...entity.fields.filter((f) => !names.has(f.name)), ...extra],
+      ...(flow.public?.includes(entity.name) ? { public: true } : {}),
+    };
+  });
+  const added = (flow.entities ?? []).map((entity) => ({
+    ...entity,
+    ...(flow.public?.includes(entity.name) ? { public: true } : {}),
+  }));
+  return [...patched, ...added];
+}
+
+function patchScreens(screens: AppSpecScreen[], flow: TemplateFlow): AppSpecScreen[] {
+  return [...screens, ...(flow.screens ?? [])]
+    .filter((screen) => !flow.dropScreens?.includes(screen.id))
+    .map((screen) => ({
+      ...screen,
+      ...(flow.bind?.[screen.id] ? { entity: flow.bind[screen.id] } : {}),
+      ...(flow.then?.[screen.id] ? { then: flow.then[screen.id] } : {}),
+      ...(flow.actions?.[screen.id] ? { actions: flow.actions[screen.id] } : {}),
+    }));
+}
+
+export function applyTemplateFlow(templateId: string, spec: AppSpec): AppSpec {
+  const flow = FLOWS[templateId];
+  if (!flow) return spec;
+  const tabs = (spec.navigation?.tabs ?? []).filter((tab) => !flow.dropScreens?.includes(tab));
+  return {
+    ...spec,
+    entities: patchEntities((spec.entities ?? []) as Entity[], flow),
+    screens: patchScreens(spec.screens, flow),
+    navigation: { ...spec.navigation, tabs },
+  };
+}

@@ -175,7 +175,7 @@ class _InsurancePageState extends State<InsurancePage> {
   void _fileNewClaim() {
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setDialogState) => AlertDialog(
         title: const Text("理赔申请"),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -188,8 +188,8 @@ class _InsurancePageState extends State<InsurancePage> {
             const SizedBox(height: 12),
             const Text("事故说明"), TextField(maxLines: 3, decoration: const InputDecoration(hintText: "请描述事故经过…", border: OutlineInputBorder())),
             const SizedBox(height: 12),
-            const Text("免责额"), Slider(value: _deductible, min: 0, max: 2000, divisions: 20, label: "\\u00a5" + _deductible.toInt().toString(), onChanged: (v) {}),
-            CheckboxListTile(title: const Text("我确认以上信息真实有效"), value: _agreeTerms, onChanged: (v) {}),
+            const Text("免责额"), Slider(value: _deductible, min: 0, max: 2000, divisions: 20, label: "\\u00a5" + _deductible.toInt().toString(), onChanged: (v) => setDialogState(() => _deductible = v)),
+            CheckboxListTile(title: const Text("我确认以上信息真实有效"), value: _agreeTerms, onChanged: (v) => setDialogState(() => _agreeTerms = v ?? false)),
           ],
         ),
         actions: [
@@ -202,7 +202,7 @@ class _InsurancePageState extends State<InsurancePage> {
             child: const Text("提交申请"),
           ),
         ],
-      ),
+      )),
     );
   }
 }

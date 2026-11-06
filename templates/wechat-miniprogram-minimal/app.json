@@ -3,12 +3,6 @@
     "pages/index/index",
     "pages/profile/profile"
   ],
-  "subPackages": [
-    {
-      "root": "subpkg",
-      "pages": ["placeholder/index"]
-    }
-  ],
   "window": {
     "navigationBarTitleText": "App 生产工厂",
     "navigationBarBackgroundColor": "#0d9488",

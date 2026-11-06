@@ -36,7 +36,6 @@ import { applyFlutterPageClassName, flutterPageFileName } from "./screen-page-na
 import { emitTodoListPageDart } from "./emit-todo";
 import { emitFlutterLoginPage, emitFlutterRegisterPage } from "./emit-auth";
 import { emitPolishedWidgetsDart } from "./emit-polished-widgets";
-import { emitUXWidgetsDart } from "./emit-ux-widgets";
 import { emitFlutterMapPage, emitFlutterMapListPage } from "./emit-map";
 import {
   emitFlutterWebRTCCallPage,
@@ -320,6 +319,13 @@ class Env {
     "utf8"
   );
 
+  const { emitAppFlowTestDart } = await import("./emit-flow-test");
+  await fs.writeFile(
+    path.join(appDir, "test", "app_flow_test.dart"),
+    emitAppFlowTestDart(spec, pageContext),
+    "utf8"
+  );
+
   type PageEmitter = (screen: AppSpec["screens"][number]) => string | Promise<string>;
 
   const emitPayment: PageEmitter = async (s) => {
@@ -409,7 +415,6 @@ class Env {
   // 精美组件库
   const widgetsDir = path.join(appDir, "lib", "core", "widgets");
   await fs.writeFile(path.join(widgetsDir, "polished_widgets.dart"), emitPolishedWidgetsDart(), "utf8");
-  await fs.writeFile(path.join(widgetsDir, "ux_widgets.dart"), emitUXWidgetsDart(), "utf8");
 
   // 隐私政策页面（市场合规）
   const privacyDir = path.join(appDir, "lib", "features", "privacy", "presentation");

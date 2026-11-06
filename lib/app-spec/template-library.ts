@@ -1,4 +1,5 @@
 import type { AppSpec } from "./types";
+import { applyTemplateFlow } from "./template-flows";
 
 /** 19 套对标竞品深度打磨模板 — 全行业 Tier-1 水准 */
 export type SpecTemplate = { id: string; name: string; description: string; category: string; icon: string; spec: AppSpec; };
@@ -9,7 +10,7 @@ function base(appName: string, displayName: string, screens: AppSpec["screens"],
 
 function f(name: string, type: string, primary?: boolean) { return { name, type, ...(primary ? { primary } : {}) }; }
 
-export const TEMPLATE_LIBRARY: SpecTemplate[] = [
+const BASE_TEMPLATES: SpecTemplate[] = [
   // 1. 电商 — 对标淘宝/拼多多/京东
   { id: "ecommerce", name: "电商商城", description: "分类浏览+商品搜索+购物车+下单+订单跟踪+评价", category: "电商", icon: "🛒",
     spec: base("shop","电商商城",[
@@ -131,7 +132,7 @@ export const TEMPLATE_LIBRARY: SpecTemplate[] = [
       {name:"medical_record",fields:[f("id","uuid",true),f("user_id","uuid"),f("doctor_id","uuid"),f("diagnosis","string"),f("prescription","string"),f("date","datetime")],relations:[{target:"doctor",type:"belongs_to"}]},
     ],["home","department_list","my_appointments","profile"],["视频问诊需WebRTC","处方合规需医疗资质"])},
   // 14. 天气 — 对标 墨迹天气/Weather.com
-  { id: "weather", name: "天气预报", description: "实时+逐小时+15日+空气质量+生活指数+多城市", category: "工具", icon: "🌤️",
+  { id: "weather", name: "天气预报", description: "实时天气+逐小时+多日预报+多城市", category: "工具", icon: "🌤️",
     spec: base("weather","天气",[
       {id:"today",title:"今日",type:"dashboard"},{id:"hourly",title:"逐小时",type:"list",entity:"forecast"},{id:"forecast",title:"15日",type:"list",entity:"forecast"},{id:"city_list",title:"城市",type:"list",entity:"city"},{id:"aqi",title:"空气质量",type:"card_grid"},{id:"life_index",title:"生活指数",type:"card_grid"},{id:"profile",title:"我的",type:"placeholder"}
     ], [
@@ -174,7 +175,7 @@ export const TEMPLATE_LIBRARY: SpecTemplate[] = [
       {name:"match_record",fields:[f("id","uuid",true),f("user_id","uuid"),f("game_id","uuid"),f("opponent_id","uuid"),f("result","string"),f("score_diff","int"),f("played_at","datetime")],relations:[{target:"game",type:"belongs_to"}]},
     ],["game_hub","leaderboard","match_history","profile"],["在线对战需WebSocket","支付需Stripe"])},
   // 19. 收银支付 — 对标 支付宝 / 微信支付 / Stripe
-  { id: "payment", name: "收银支付", description: "余额管理+交易记录+支付方式+转账+二维码收款", category: "金融", icon: "💳",
+  { id: "payment", name: "收银支付", description: "余额管理+交易记录+支付方式+转账", category: "金融", icon: "💳",
     spec: base("payment","收银支付",[
       {id:"balance",title:"余额",type:"dashboard"},{id:"transaction_list",title:"账单",type:"list",entity:"transaction"},{id:"payment_methods",title:"支付方式",type:"list",entity:"payment_method"},{id:"transfer",title:"转账",type:"form"},{id:"qr_code",title:"收款码",type:"card_grid"},{id:"profile",title:"我的",type:"placeholder"}
     ], [
@@ -182,6 +183,11 @@ export const TEMPLATE_LIBRARY: SpecTemplate[] = [
       {name:"transaction",fields:[f("id","uuid",true),f("user_id","uuid"),f("type","string"),f("amount","float"),f("category","string"),f("note","string"),f("status","string"),f("date","datetime")]},
     ],["balance","transaction_list","payment_methods","profile"],["实时支付需银行API","KYC需第三方","退款需额外开发"])},
 ];
+
+export const TEMPLATE_LIBRARY: SpecTemplate[] = BASE_TEMPLATES.map((template) => ({
+  ...template,
+  spec: applyTemplateFlow(template.id, template.spec),
+}));
 
 export function getTemplateById(id: string): SpecTemplate | undefined {
   return TEMPLATE_LIBRARY.find((t) => t.id === id);

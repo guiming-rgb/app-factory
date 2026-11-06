@@ -244,10 +244,12 @@ class _BLEDevice {
 // ─── 2D 游戏脚手架 (Flame) ───
 export function emitFlutterGamePage(displayName: string): string {
   const name = esc(displayName);
-  return `import "package:flutter/material.dart";
+  return `import "dart:async";
+import "dart:math";
 
-/// 2D 游戏页面脚手架
-/// 依赖：flame 游戏引擎
+import "package:flutter/material.dart";
+
+/// 接物小游戏：左右拖动接住下落的星星，漏掉三个结束
 class GamePage extends StatefulWidget {
   const GamePage({super.key});
 
@@ -256,75 +258,128 @@ class GamePage extends StatefulWidget {
 }
 
 class _GamePageState extends State<GamePage> {
+  static const _playerWidth = 72.0;
+  static const _itemSize = 28.0;
+  static const _maxMisses = 3;
+
+  final _random = Random();
+  final List<Offset> _items = [];
+  Timer? _timer;
+  Size _field = const Size(320, 480);
   double _playerX = 160;
-  double _playerY = 300;
   int _score = 0;
-  final List<_FallingItem> _items = [];
+  int _misses = 0;
+  int _frames = 0;
+
+  bool get _over => _misses >= _maxMisses;
 
   @override
   void initState() {
     super.initState();
-    _spawnItem();
+    _start();
   }
 
-  void _spawnItem() {
-    setState(() => _items.add(_FallingItem(x: (DateTime.now().millisecond % 280) + 20.0, y: 0)));
-    Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) _spawnItem();
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _start() {
+    _timer?.cancel();
+    setState(() {
+      _items.clear();
+      _score = 0;
+      _misses = 0;
+      _frames = 0;
     });
+    _timer = Timer.periodic(const Duration(milliseconds: 32), (_) => _step());
   }
 
-  void _moveLeft() => setState(() { if (_playerX > 20) _playerX -= 30; });
-  void _moveRight() => setState(() { if (_playerX < 300) _playerX += 30; });
+  void _step() {
+    setState(() {
+      _frames++;
+      if (_frames % 40 == 0) {
+        _items.add(Offset(_random.nextDouble() * (_field.width - _itemSize), 0));
+      }
+      final speed = 4 + _score / 5;
+      final catchLine = _field.height - 64;
+      for (var i = _items.length - 1; i >= 0; i--) {
+        final item = _items[i].translate(0, speed);
+        final caught = item.dy >= catchLine &&
+            (item.dx + _itemSize / 2 - _playerX).abs() < _playerWidth / 2;
+        if (caught) {
+          _score++;
+          _items.removeAt(i);
+        } else if (item.dy > _field.height) {
+          _misses++;
+          _items.removeAt(i);
+        } else {
+          _items[i] = item;
+        }
+      }
+    });
+    if (_over) _timer?.cancel();
+  }
 
   @override
   Widget build(BuildContext context) {
-    // 简单的下落接物小游戏
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: Text("${name} · 得分: \$_score")),
-      body: GestureDetector(
-        onTapUp: (details) {
-          if (details.localPosition.dx < 160) _moveLeft(); else _moveRight();
-        },
-        child: Stack(
-          children: [
-            // 掉落物
-            ..._items.map((item) => Positioned(
-              left: item.x, top: item.y,
-              child: const Icon(Icons.star, color: Colors.amber, size: 24),
-            )),
-            // 玩家
-            Positioned(
-              left: _playerX - 20, bottom: 50,
-              child: Container(
-                width: 40, height: 40,
-                decoration: BoxDecoration(color: Colors.teal, borderRadius: BorderRadius.circular(8)),
-                child: const Icon(Icons.person, color: Colors.white, size: 24),
+      appBar: AppBar(title: Text("${name} · 得分 \$_score")),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          _field = constraints.biggest;
+          return GestureDetector(
+            onHorizontalDragUpdate: (details) => setState(() {
+              _playerX = (_playerX + details.delta.dx).clamp(0, _field.width);
+            }),
+            child: Container(
+              color: colors.surfaceContainerLowest,
+              child: Stack(
+                children: [
+                  for (final item in _items)
+                    Positioned(
+                      left: item.dx,
+                      top: item.dy,
+                      child: Icon(Icons.star, color: colors.tertiary, size: _itemSize),
+                    ),
+                  Positioned(
+                    left: _playerX - _playerWidth / 2,
+                    bottom: 40,
+                    child: Container(
+                      width: _playerWidth,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        color: colors.primary,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                  if (_over)
+                    Center(
+                      child: Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text("游戏结束，得分 \$_score"),
+                              const SizedBox(height: 12),
+                              FilledButton(onPressed: _start, child: const Text("再来一局")),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              FilledButton.tonal(onPressed: _moveLeft, child: const Text("◀ 左")),
-              FilledButton.tonal(onPressed: _moveRight, child: const Text("右 ▶")),
-            ],
-          ),
-        ),
+          );
+        },
       ),
     );
   }
-}
-
-class _FallingItem {
-  final double x;
-  final double y;
-  const _FallingItem({required this.x, required this.y});
 }
 `;
 }

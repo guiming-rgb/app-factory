@@ -1,9 +1,9 @@
 import "package:flutter/material.dart";
-import "package:go_router/go_router.dart";
 
 import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 /// 看板：按状态分列，长按卡片换列
@@ -116,7 +116,7 @@ class _EntityKanbanViewState extends State<EntityKanbanView> {
                         overflow: TextOverflow.ellipsis,
                       ),
                       onTap: () async {
-                        await context.push(entity.detailPath("${row["id"]}"));
+                        await openRoute(context, entity.detailPath("${row["id"]}"));
                         if (mounted) await _load();
                       },
                       onLongPress: () => _move(row),
@@ -155,8 +155,9 @@ class _EntityKanbanViewState extends State<EntityKanbanView> {
                   ],
                 ),
       floatingActionButton: FloatingActionButton(
+        heroTag: null,
         onPressed: () async {
-          await context.push(entity.newPath({
+          await openRoute(context, entity.newPath({
             widget.statusField: widget.columns.first,
           }));
           if (mounted) await _load();

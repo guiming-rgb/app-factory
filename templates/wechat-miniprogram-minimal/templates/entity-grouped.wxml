@@ -1,0 +1,13 @@
+<view class="local-banner" wx:if="{{localMode}}">本机模式：数据只保存在这台设备</view>
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-state" wx:elif="{{error}}">{{error}}</view>
+<view class="entity-state" wx:elif="{{groups.length === 0}}">还没有内容</view>
+<view class="entity-list" wx:else>
+  <view class="entity-card" wx:for="{{groups}}" wx:for-item="group" wx:key="key">
+    <view class="entity-field">
+      <view class="entity-heading">{{group.key}}</view>
+      <view class="entity-price">{{group.total}}</view>
+    </view>
+    <view class="entity-link" wx:for="{{group.rows}}" wx:key="id" bindtap="onTapRow" data-id="{{item.id}}">{{item.title}}</view>
+  </view>
+</view>

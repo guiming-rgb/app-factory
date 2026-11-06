@@ -153,6 +153,7 @@ class _ChatListViewState extends State<ChatListView> {
                       ),
                     ),
       floatingActionButton: FloatingActionButton(
+        heroTag: null,
         onPressed: _create,
         tooltip: "新建聊天",
         child: const Icon(Icons.add_comment_outlined),

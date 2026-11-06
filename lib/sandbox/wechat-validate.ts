@@ -28,7 +28,6 @@ const REQUIRED = [
   "utils/supabase.js",
   "utils/auth.js",
   "components/privacy-popup/privacy-popup.js",
-  "subpkg/placeholder/index.js",
   "tool/codegen_manifest.json"
 ];
 

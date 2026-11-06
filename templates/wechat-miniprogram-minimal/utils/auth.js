@@ -1,25 +1,17 @@
 /**
- * wx.login 占位：正式环境需自建后端 code2session，勿在小程序内保存 secret。
+ * 微信登录需要服务端用 code 换 openid，secret 不能放在小程序里。
+ * 接入后端后再调用这里；默认账号体系走 Supabase（pages/login）。
  */
-function loginPlaceholder() {
+function requestWechatCode() {
   return new Promise((resolve, reject) => {
     wx.login({
       success(res) {
-        if (res.code) {
-          resolve({
-            code: res.code,
-            session: null,
-            hint: "请将 code 发往服务端换取 openid/session（未实现）"
-          });
-        } else {
-          reject(new Error("wx.login 未返回 code"));
-        }
+        if (res.code) resolve(res.code);
+        else reject(new Error("wx.login 未返回 code"));
       },
       fail: reject
     });
   });
 }
 
-module.exports = {
-  loginPlaceholder
-};
+module.exports = { requestWechatCode };

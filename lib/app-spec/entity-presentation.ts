@@ -85,7 +85,18 @@ const FIELD_LABELS: Record<string, string> = {
   humidity: "湿度", wind_speed: "风速", condition: "天气", aqi: "空气质量", latitude: "纬度",
   longitude: "经度", diagnosis: "诊断", prescription: "处方", period: "周期", brand: "品牌",
   last4: "尾号", expiry: "有效期", attachment: "附件", teacher: "教师", classroom: "教室",
-  credit: "学分", day_of_week: "星期", start_at: "开始时间", end_at: "结束时间", league: "联赛"
+  credit: "学分", day_of_week: "星期", start_at: "开始时间", end_at: "结束时间", league: "联赛",
+  display_name: "昵称", caption: "描述", industry: "行业", source: "来源", urgency: "紧急程度",
+  importance: "重要程度", body_part: "部位", instructions: "说明", cuisine: "菜系",
+  delivery_time: "配送时长", eta_min: "预计分钟", rider_name: "骑手", experience: "经验",
+  education: "学历", size: "规模", resume_url: "简历链接", limit_amount: "额度", spent: "已用",
+  month: "月份", currency: "币种", venue: "场馆", points: "积分", played: "场次", won: "胜",
+  drawn: "平", lost: "负", goals_for: "进球", goals_against: "失球", filter: "滤镜", saves: "收藏",
+  shares: "转发", verified: "已认证", genre: "类型", player_count: "玩家数", is_online: "联网",
+  result: "结果", score_diff: "分差", played_at: "时间", read_minutes: "阅读时长",
+  matched_at: "匹配时间", watched_at: "观看时间", color: "颜色", home_score: "主队比分",
+  away_score: "客队比分", home_team_id: "主队", away_team_id: "客队", player_name: "玩家",
+  matched_user_id: "对方", post_count: "动态数", skills: "技能", amenities: "设施"
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -100,7 +111,9 @@ const ENTITY_LABELS: Record<string, string> = {
   appointment: "预约", medical_record: "病历", city: "城市", forecast: "预报", team: "球队",
   match: "比赛", standing: "积分榜", news: "新闻", photo: "照片", challenge: "话题挑战",
   user_profile: "用户", game: "游戏", game_score: "成绩", match_record: "对战记录",
-  payment_method: "支付方式"
+  payment_method: "支付方式", post_like: "喜欢", bookmark: "收藏", favorite: "收藏",
+  watch_record: "观看历史", facility_booking: "设施预约", attendance: "签到记录",
+  followed_team: "关注", photo_save: "收藏", achievement: "成就"
 };
 
 const ICON_RULES: Array<[RegExp, string]> = [
@@ -125,14 +138,14 @@ const ICON_RULES: Array<[RegExp, string]> = [
   [/match|team|standing|game|score/, "Icons.emoji_events_outlined"]
 ];
 
-const MONEY_FIELD = /(^|_)(price|amount|total|balance|fee|cost|salary|budget|discount)(_|$)|^min_order$/;
+const MONEY_FIELD = /(^|_)(price|amount|total|balance|fee|cost|salary|budget|discount|spent)(_|$)|^min_order$/;
 const RATING_FIELD = /^(rating|stars)$/;
 const LONG_TEXT_FIELD = /^(description|content|summary|note|notes|bio|body|remark|diagnosis|prescription)$/;
 const CHOICE_FIELD = /^(status|stage|state)$/;
 const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
 const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
-const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review/;
+const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|followed|save|watch_record|attendance/;
 
 const DEFAULT_OPTIONS: Record<string, string[]> = {
   status: ["pending", "in_progress", "completed", "cancelled"],
@@ -158,10 +171,12 @@ function relationTarget(
   all: AppSpecEntity[]
 ): AppSpecEntity | undefined {
   if (!field.name.endsWith("_id")) return undefined;
-  const stem = field.name.slice(0, -3);
-  const named = (entity.relations ?? []).find((r) => r.target === stem);
-  const target = named?.target ?? stem;
-  return all.find((e) => e.name.toLowerCase() === target.toLowerCase());
+  const stem = field.name.slice(0, -3).toLowerCase();
+  // home_team_id 这种带前缀的外键也指向 team
+  return all.find((e) => {
+    const name = e.name.toLowerCase();
+    return stem === name || stem.endsWith(`_${name}`);
+  });
 }
 
 function fieldKind(field: AppSpecEntityField): FieldKind {
@@ -355,3 +370,46 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
 }
 
 export { primaryKeyField };
+
+export type SeedValue = string | number | boolean | string[] | { daysFromNow: number };
+
+const SAMPLE_MONEY = [29.9, 59, 128, 199, 268, 399];
+
+function seedValue(field: PresentedField, entity: PresentedEntity, index: number): SeedValue | null {
+  if (field.name === "id") return `seed-${entity.table}-${index}`;
+  if (/^(owner_id|user_id)$/.test(field.name)) return null;
+  const order = index + 1;
+  const image = `https://picsum.photos/seed/${entity.table}${index}/600/400`;
+  switch (field.kind) {
+    case "money": return SAMPLE_MONEY[index % SAMPLE_MONEY.length];
+    case "rating": return Number((4.2 + index * 0.1).toFixed(1));
+    case "integer": return order * 12;
+    case "decimal": return order * 1.5;
+    case "boolean": return index % 2 === 0;
+    case "date":
+    case "dateTime": return { daysFromNow: index - 2 };
+    case "image": return image;
+    case "gallery": return [image];
+    case "choice": return field.options.length > 0 ? field.options[index % field.options.length] : null;
+    case "relation": return field.target ? `seed-${field.target}-${index % 6}` : null;
+    case "longText": return `${entity.label}${order}的说明内容`;
+    case "json": return null;
+    default:
+      if (field.name === entity.titleField) return `${entity.label} ${order}`;
+      return field.name.endsWith("_id") ? null : `${field.label} ${order}`;
+  }
+}
+
+/** 没连后端时的演示内容，三栈共用。用户自己产生的数据不放演示内容 */
+export function seedRowsFor(entity: PresentedEntity): Array<Record<string, SeedValue>> {
+  const rows: Array<Record<string, SeedValue>> = [];
+  for (let index = 0; index < 6; index++) {
+    const row: Record<string, SeedValue> = {};
+    for (const field of entity.fields) {
+      const value = seedValue(field, entity, index);
+      if (value !== null) row[field.name] = value;
+    }
+    rows.push(row);
+  }
+  return rows;
+}

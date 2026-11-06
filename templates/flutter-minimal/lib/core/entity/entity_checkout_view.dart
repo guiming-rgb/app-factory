@@ -4,6 +4,7 @@ import "package:go_router/go_router.dart";
 import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 /// 购物车底部的合计栏
@@ -42,7 +43,7 @@ class CartSummaryBar extends StatelessWidget {
               ),
             ),
             FilledButton(
-              onPressed: rows.isEmpty ? null : () => context.push(checkoutRoute),
+              onPressed: rows.isEmpty ? null : () => openRoute(context, checkoutRoute),
               child: const Text("去结算"),
             ),
           ],
@@ -159,7 +160,7 @@ class _EntityCheckoutViewState extends State<EntityCheckoutView> {
       messenger.showSnackBar(const SnackBar(content: Text("订单已提交")));
       final route = widget.ordersRoute;
       if (route != null) {
-        router.pushReplacement(route);
+        replaceRoute(router, route);
       } else {
         router.pop();
       }

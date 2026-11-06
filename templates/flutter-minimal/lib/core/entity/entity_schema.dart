@@ -124,16 +124,22 @@ class EntityRegistry {
 
   static final Map<String, EntityDef> _byTable = {};
   static Map<String, List<Map<String, dynamic>>> _seed = const {};
+  static Set<String> _tabRoutes = const {};
 
   static void register(
     Iterable<EntityDef> entities, {
     Map<String, List<Map<String, dynamic>>> seed = const {},
+    Set<String> tabRoutes = const {},
   }) {
     for (final entity in entities) {
       _byTable[entity.table] = entity;
     }
     _seed = seed;
+    _tabRoutes = tabRoutes;
   }
+
+  static bool isTabRoute(String route) =>
+      _tabRoutes.contains(Uri.parse(route).path);
 
   static EntityDef? byTable(String table) => _byTable[table];
 

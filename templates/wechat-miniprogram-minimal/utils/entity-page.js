@@ -1,0 +1,445 @@
+const store = require("./entity-store");
+const actions = require("./entity-actions");
+const { formatValue, parseInput, field, firstImage, rowView, statusLabel } = require("./entity-format");
+const schema = require("../generated/app_schema");
+
+/**
+ * 页面逻辑只写一份。生成的页面只声明绑定哪个实体、有哪些动作。
+ */
+store.register(schema.entities, schema.seed());
+
+const PAGE_SIZE = 20;
+
+function entityOf(config, options) {
+  if (config.entity) return schema.entities[config.entity];
+  return store.byTable(options.table);
+}
+
+function detailUrl(entity, id) {
+  return entity.detailPage
+    ? `/${entity.detailPage}?id=${id}`
+    : `/pages/entity-detail/entity-detail?table=${entity.table}&id=${id}`;
+}
+
+function formUrl(entity, query) {
+  const base = entity.formPage ? `/${entity.formPage}` : "/pages/entity-form/entity-form";
+  const params = Object.assign(entity.formPage ? {} : { table: entity.table }, query || {});
+  const text = Object.keys(params).map((key) => `${key}=${encodeURIComponent(params[key])}`).join("&");
+  return text ? `${base}?${text}` : base;
+}
+
+function listUrl(entity, query) {
+  const base = entity.listPage ? `/${entity.listPage}` : `/pages/entity-list/entity-list?table=${entity.table}`;
+  const text = Object.keys(query).map((key) => `${key}=${encodeURIComponent(query[key])}`).join("&");
+  return `${base}${base.includes("?") ? "&" : "?"}${text}`;
+}
+
+/** 隐私同意只在入口页弹一次 */
+const privacy = {
+  checkPrivacy() {
+    const app = getApp();
+    this.setData({ showPrivacy: !(app && app.globalData && app.globalData.privacyAccepted) });
+  },
+  onPrivacyAccept() {
+    const app = getApp();
+    if (app && app.globalData) app.globalData.privacyAccepted = true;
+    wx.setStorageSync("privacy_accepted", true);
+    this.setData({ showPrivacy: false });
+  }
+};
+
+function setTitle(title) {
+  if (title) wx.setNavigationBarTitle({ title });
+}
+
+function failed(page, error) {
+  page.setData({ loading: false, error: error.message || "加载失败" });
+}
+
+/** 查询参数里除了 table、id 都当过滤条件或预填值 */
+function queryFields(options) {
+  const out = {};
+  Object.keys(options || {}).forEach((key) => {
+    if (key !== "table" && key !== "id") out[key] = decodeURIComponent(options[key]);
+  });
+  return out;
+}
+
+function listPage(config) {
+  return {
+    ...privacy,
+    data: { showPrivacy: false, rows: [], loading: true, error: "", search: "", searchable: false, canCreate: true, isGrid: config.grid === true, localMode: !store.isCloud(), total: "", showFooter: false },
+    onLoad(options) {
+      this.entity = entityOf(config, options);
+      this.where = queryFields(options);
+      this.rawRows = [];
+      this.setData({
+        searchable: this.entity.searchFields.length > 0,
+        canCreate: config.canCreate !== false,
+        showFooter: Boolean(config.cart)
+      });
+      setTitle(config.title || this.entity.label);
+      this.checkPrivacy();
+    },
+    onShow() {
+      return this.load();
+    },
+    onPullDownRefresh() {
+      return this.load().then(() => wx.stopPullDownRefresh());
+    },
+    onReachBottom() {
+      return this.loadMore();
+    },
+    async load() {
+      this.setData({ loading: true, error: "" });
+      try {
+        const rows = await store.list(this.entity, { where: this.where, search: this.data.search, limit: PAGE_SIZE });
+        this.rawRows = rows;
+        this.render();
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    async loadMore() {
+      if (this.rawRows.length % PAGE_SIZE !== 0 || this.rawRows.length === 0) return;
+      const rows = await store.list(this.entity, {
+        where: this.where,
+        search: this.data.search,
+        limit: PAGE_SIZE,
+        offset: this.rawRows.length
+      });
+      this.rawRows = this.rawRows.concat(rows);
+      this.render();
+    },
+    render() {
+      const rowActions = config.rowActions || [];
+      const rows = this.rawRows.map((row) => Object.assign(rowView(this.entity, row), {
+        actions: rowActions
+          .map((action, index) => ({ label: action.label, index, visible: actions.isVisible(action, row) }))
+          .filter((action) => action.visible)
+      }));
+      const patch = { rows, loading: false };
+      if (config.cart) {
+        const sum = this.rawRows.reduce((total, row) =>
+          total + (Number(row[config.cart.priceField]) || 0) * (Number(row[config.cart.quantityField]) || 1), 0);
+        patch.total = sum.toFixed(2);
+      }
+      this.setData(patch);
+    },
+    onSearchInput(event) {
+      this.setData({ search: event.detail.value });
+      return this.load();
+    },
+    onTapRow(event) {
+      wx.navigateTo({ url: detailUrl(this.entity, event.currentTarget.dataset.id) });
+    },
+    onTapAdd() {
+      wx.navigateTo({ url: formUrl(this.entity, this.where) });
+    },
+    async onTapRowAction(event) {
+      const { id, index } = event.currentTarget.dataset;
+      const row = this.rawRows.find((item) => String(item.id) === String(id));
+      const changed = await actions.run(config.rowActions[index], this.entity, row, schema.tabPages);
+      if (changed) await this.load();
+    },
+    onTapCheckout() {
+      actions.open(config.cart.checkoutPage, schema.tabPages);
+    }
+  };
+}
+
+function detailPage(config) {
+  return {
+    data: { view: null, loading: true, error: "", actions: [], localMode: !store.isCloud() },
+    onLoad(options) {
+      this.entity = entityOf(config, options);
+      this.itemId = options.id;
+      setTitle(config.title || this.entity.label);
+    },
+    onShow() {
+      return this.load();
+    },
+    async load() {
+      this.setData({ loading: true, error: "" });
+      try {
+        const row = await store.get(this.entity, this.itemId);
+        this.row = row;
+        this.setData({ loading: false, view: row ? this.buildView(row) : null, actions: this.buildActions(row) });
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    buildActions(row) {
+      if (!row) return [];
+      return (config.actions || [])
+        .map((action, index) => ({ label: action.label, index, visible: actions.isVisible(action, row) }))
+        .filter((action) => action.visible);
+    },
+    buildView(row) {
+      const entity = this.entity;
+      const hidden = [entity.titleField, entity.priceField, entity.statusField];
+      const images = entity.fields
+        .filter((item) => item.kind === "image" || item.kind === "gallery")
+        .reduce((urls, item) => urls.concat(row[item.name] || []), [])
+        .filter(Boolean);
+      return {
+        images,
+        title: row[entity.titleField] || "未命名",
+        price: entity.priceField ? formatValue(field(entity, entity.priceField), row[entity.priceField]) : "",
+        status: entity.statusField && row[entity.statusField] ? statusLabel(row[entity.statusField]) : "",
+        fields: entity.fields
+          .filter((item) => item.inForm && !hidden.includes(item.name) && item.kind !== "image" && item.kind !== "gallery")
+          .map((item) => ({ name: item.name, label: item.label, value: formatValue(item, row[item.name]) })),
+        children: entity.children.map((child, index) => ({ label: child.label, index }))
+      };
+    },
+    async onTapAction(event) {
+      const action = config.actions[event.currentTarget.dataset.index];
+      const changed = await actions.run(action, this.entity, this.row, schema.tabPages);
+      if (changed) await this.load();
+    },
+    onTapChild(event) {
+      const child = this.entity.children[event.currentTarget.dataset.index];
+      const target = store.byTable(child.table);
+      wx.navigateTo({ url: listUrl(target, { [child.foreignKey]: this.itemId }) });
+    },
+    onTapEdit() {
+      wx.navigateTo({ url: formUrl(this.entity, { id: this.itemId }) });
+    },
+    onTapDelete() {
+      wx.showModal({
+        title: `删除这条${this.entity.label}？`,
+        content: "删除后无法恢复",
+        success: async (res) => {
+          if (!res.confirm) return;
+          await store.remove(this.entity, this.itemId);
+          wx.navigateBack();
+        }
+      });
+    }
+  };
+}
+
+function formPage(config) {
+  return {
+    data: { fields: [], saving: false, error: "", loading: false, localMode: !store.isCloud() },
+    async onLoad(options) {
+      this.entity = entityOf(config, options);
+      this.itemId = options.id || "";
+      setTitle(config.title || this.entity.label);
+      const values = queryFields(options);
+      if (this.itemId) {
+        this.setData({ loading: true });
+        const row = await store.get(this.entity, this.itemId);
+        Object.assign(values, row || {});
+      }
+      this.values = values;
+      await this.buildFields();
+    },
+    async buildFields() {
+      const inputs = this.entity.fields.filter((item) => item.inForm);
+      const fields = [];
+      for (const item of inputs) {
+        const view = Object.assign({}, item, { value: this.values[item.name], display: "", labels: [], ids: [], selected: 0 });
+        if (item.kind === "choice") {
+          if (view.value === undefined && item.options.length > 0) view.value = item.options[0];
+          view.ids = item.options;
+          view.labels = item.options.map(statusLabel);
+        }
+        if (item.kind === "relation") {
+          const target = store.byTable(item.target);
+          const rows = target ? await store.list(target, { limit: 200 }) : [];
+          view.ids = rows.map((row) => row.id);
+          view.labels = rows.map((row) => row[target.titleField] || row.id);
+        }
+        view.selected = Math.max(view.ids.indexOf(view.value), 0);
+        if (item.kind === "date" || item.kind === "dateTime") {
+          view.display = view.value ? formatValue(item, view.value) : "请选择";
+        }
+        this.values[item.name] = view.value;
+        fields.push(view);
+      }
+      this.setData({ fields, loading: false });
+    },
+    onInput(event) {
+      this.values[event.currentTarget.dataset.name] = event.detail.value;
+    },
+    onSwitch(event) {
+      this.values[event.currentTarget.dataset.name] = event.detail.value;
+    },
+    onPick(event) {
+      const { name, index } = event.currentTarget.dataset;
+      const view = this.data.fields[index];
+      const selected = Number(event.detail.value);
+      this.values[name] = view.ids[selected];
+      this.setData({ [`fields[${index}].selected`]: selected });
+    },
+    onPickDate(event) {
+      const { name, index } = event.currentTarget.dataset;
+      this.values[name] = event.detail.value;
+      this.setData({ [`fields[${index}].display`]: event.detail.value });
+    },
+    collect() {
+      const out = {};
+      this.entity.fields.filter((item) => item.inForm).forEach((item) => {
+        const value = this.values[item.name];
+        if (value === undefined) return;
+        out[item.name] = item.kind === "boolean" ? value === true : parseInput(item, value);
+      });
+      return out;
+    },
+    validate() {
+      const missing = this.entity.fields.find((item) =>
+        item.inForm && item.required && !String(this.values[item.name] || "").trim());
+      return missing ? `请填写${missing.label}` : "";
+    },
+    async onSubmit() {
+      const problem = this.validate();
+      if (problem) {
+        this.setData({ error: problem });
+        return;
+      }
+      this.setData({ saving: true, error: "" });
+      try {
+        if (this.itemId) await store.update(this.entity, this.itemId, this.collect());
+        else await store.insert(this.entity, this.collect());
+        wx.showToast({ title: "已保存", icon: "success" });
+        if (config.then && !this.itemId) actions.open(config.then, schema.tabPages);
+        else wx.navigateBack();
+      } catch (error) {
+        this.setData({ error: `保存失败：${error.message}` });
+      } finally {
+        this.setData({ saving: false });
+      }
+    }
+  };
+}
+
+function dashboardPage(config) {
+  return {
+    ...privacy,
+    data: { showPrivacy: false, metrics: [], entries: config.entries || [], recent: [], recentLabel: "", loading: true, error: "", localMode: !store.isCloud() },
+    onLoad() {
+      setTitle(config.title);
+      this.checkPrivacy();
+    },
+    onShow() {
+      return this.load();
+    },
+    async load() {
+      this.setData({ loading: true, error: "" });
+      try {
+        const metrics = [];
+        for (const metric of config.metrics || []) {
+          const entity = store.byTable(metric.table);
+          metrics.push({ label: metric.label, page: metric.page || "", value: String(await store.count(entity)) });
+        }
+        this.recentEntity = config.recentTable ? store.byTable(config.recentTable) : null;
+        const rows = this.recentEntity ? await store.list(this.recentEntity, { limit: 5 }) : [];
+        this.setData({
+          metrics,
+          recent: rows.map((row) => rowView(this.recentEntity, row)),
+          recentLabel: this.recentEntity ? `最近${this.recentEntity.label}` : "",
+          loading: false
+        });
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    onTapEntry(event) {
+      const page = event.currentTarget.dataset.page;
+      if (page) actions.open(page, schema.tabPages);
+    },
+    onTapRecent(event) {
+      wx.navigateTo({ url: detailUrl(this.recentEntity, event.currentTarget.dataset.id) });
+    }
+  };
+}
+
+function checkoutPage(config) {
+  return {
+    data: { rows: [], total: "0.00", address: "", needsAddress: Boolean(config.addressField), loading: true, saving: false, error: "" },
+    onLoad() {
+      this.cart = schema.entities[config.cart];
+      this.order = schema.entities[config.order];
+      setTitle(config.title);
+    },
+    onShow() {
+      return this.load();
+    },
+    sum() {
+      return this.rawRows.reduce((total, row) =>
+        total + (Number(row[config.priceField]) || 0) * (Number(row[config.quantityField]) || 1), 0);
+    },
+    async load() {
+      this.rawRows = await store.list(this.cart, { limit: 200 });
+      this.setData({
+        rows: this.rawRows.map((row) => Object.assign(rowView(this.cart, row), { quantity: row[config.quantityField] || 1 })),
+        total: this.sum().toFixed(2),
+        loading: false
+      });
+    },
+    onAddressInput(event) {
+      this.setData({ address: event.detail.value });
+    },
+    async onSubmit() {
+      if (config.addressField && !this.data.address.trim()) {
+        this.setData({ error: "请填写收货地址" });
+        return;
+      }
+      this.setData({ saving: true, error: "" });
+      try {
+        const values = { [config.totalField]: this.sum() };
+        if (config.statusField) values[config.statusField] = "unpaid";
+        if (config.addressField) values[config.addressField] = this.data.address.trim();
+        await store.insert(this.order, values);
+        for (const row of this.rawRows) await store.remove(this.cart, row.id);
+        wx.showToast({ title: "订单已提交", icon: "success" });
+        if (config.ordersPage) wx.redirectTo({ url: `/${config.ordersPage}` });
+        else wx.navigateBack();
+      } catch (error) {
+        this.setData({ error: `提交失败：${error.message}` });
+      } finally {
+        this.setData({ saving: false });
+      }
+    }
+  };
+}
+
+/** 报表、日历、看板在小程序里都按分组列表展示 */
+function groupedPage(config) {
+  return {
+    data: { groups: [], loading: true, error: "", localMode: !store.isCloud() },
+    onLoad() {
+      this.entity = schema.entities[config.entity];
+      setTitle(config.title);
+    },
+    onShow() {
+      return this.load();
+    },
+    async load() {
+      this.setData({ loading: true, error: "" });
+      try {
+        const rows = await store.list(this.entity, { limit: 500 });
+        const groups = {};
+        rows.forEach((row) => {
+          const raw = row[config.groupField];
+          const key = config.byDay && raw ? String(raw).slice(0, 10) : statusLabel(raw || "未分类");
+          groups[key] = groups[key] || { key, total: 0, rows: [] };
+          groups[key].total += config.valueField ? Number(row[config.valueField]) || 0 : 1;
+          groups[key].rows.push(rowView(this.entity, row));
+        });
+        const list = Object.keys(groups).sort().map((key) =>
+          Object.assign(groups[key], { total: groups[key].total.toFixed(config.valueField ? 2 : 0) }));
+        this.setData({ groups: list, loading: false });
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    onTapRow(event) {
+      wx.navigateTo({ url: detailUrl(this.entity, event.currentTarget.dataset.id) });
+    }
+  };
+}
+
+module.exports = { listPage, detailPage, formPage, dashboardPage, checkoutPage, groupedPage, firstImage };

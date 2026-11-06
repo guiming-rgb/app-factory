@@ -145,14 +145,17 @@ export function primaryKeyField(entity: AppSpecEntity): string {
 }
 
 export function listTitleField(entity: AppSpecEntity): string {
-  const title = entity.fields.find((f) =>
-    ["title", "name", "label"].includes(f.name.toLowerCase())
+  const preferred = ["title", "name", "label", "display_name", "caption", "content"];
+  for (const name of preferred) {
+    const field = entity.fields.find((f) => f.name.toLowerCase() === name);
+    if (field) return field.name;
+  }
+  const readable = entity.fields.find(
+    (f) => !f.primary && !f.name.endsWith("_id") && f.type === "string"
   );
-  if (title) return title.name;
-  const nonId = entity.fields.find(
-    (f) => f.type === "string" && f.name.toLowerCase() !== "id"
-  );
-  return nonId?.name ?? entity.fields[entity.fields.length - 1]?.name ?? "title";
+  if (readable) return readable.name;
+  const nonId = entity.fields.find((f) => f.name !== "id" && !f.primary);
+  return nonId?.name ?? "id";
 }
 
 export function buildEntityListRows(

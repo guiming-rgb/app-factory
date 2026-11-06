@@ -81,6 +81,8 @@ export type AppSpecScreen = {
   children?: string[];
   entity?: string;
   actions?: AppSpecAction[];
+  /** 表单新建成功后跳转的屏幕 id */
+  then?: string;
 };
 
 export type AppSpec = {

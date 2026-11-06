@@ -15,6 +15,8 @@ export function emitFlutterIndustryGamePage(
   return `import "package:flutter/material.dart";
 import "package:flame/game.dart";
 
+import "../../core/data/app_repository.dart";
+import "../../core/entity/entity_schema.dart";
 import "../../features/game/services/game_service.dart";
 
 class ${className} extends StatelessWidget {
@@ -37,11 +39,22 @@ class ${className} extends StatelessWidget {
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     const Text("游戏结束", style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                     const SizedBox(height: 16),
-                    ElevatedButton(
-                      onPressed: () {
-                        simple.overlays.remove("GameOver");
-                        simple.resumeEngine();
+                    OutlinedButton(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(ctx);
+                        final scores = EntityRegistry.byTable("game_scores");
+                        if (scores == null) return;
+                        await AppRepository.insert(scores, {
+                          "score": simple.score,
+                          "played_at": DateTime.now().toIso8601String(),
+                        });
+                        messenger.showSnackBar(const SnackBar(content: Text("成绩已保存")));
                       },
+                      child: const Text("保存成绩"),
+                    ),
+                    const SizedBox(height: 8),
+                    ElevatedButton(
+                      onPressed: simple.restart,
                       child: const Text("再来一局"),
                     ),
                   ]),

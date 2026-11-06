@@ -4,6 +4,7 @@ import "package:go_router/go_router.dart";
 import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 class EntityFormView extends StatefulWidget {
@@ -51,6 +52,8 @@ class _EntityFormViewState extends State<EntityFormView> {
         _controllers[field.name] = TextEditingController(text: seed ?? "");
       } else if (seed != null) {
         _values[field.name] = seed;
+      } else if (field.kind == FieldKind.choice && field.options.isNotEmpty) {
+        _values[field.name] = field.options.first;
       }
     }
     final id = widget.itemId;
@@ -130,8 +133,8 @@ class _EntityFormViewState extends State<EntityFormView> {
       messenger.showSnackBar(const SnackBar(content: Text("已保存")));
       final next = widget.successRoute;
       if (next != null && id == null) {
-        router.pushReplacement(next);
-      } else {
+        replaceRoute(router, next);
+      } else if (router.canPop()) {
         router.pop(true);
       }
     } catch (error) {

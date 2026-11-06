@@ -3,6 +3,7 @@ import "package:go_router/go_router.dart";
 
 import "../../../core/config/env.dart";
 import "../../../core/data/app_repository.dart";
+import "../../../core/entity/entity_navigation.dart";
 import "../../../core/supabase/supabase_client.dart";
 import "../../../generated/app_menu.dart";
 import "../../privacy/presentation/privacy_page.dart";
@@ -94,7 +95,7 @@ class _ProfilePageState extends State<ProfilePage> {
               leading: Icon(entry.icon),
               title: Text(entry.label),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.push(entry.route),
+              onTap: () => openRoute(context, entry.route),
             ),
           const Divider(),
           ListTile(

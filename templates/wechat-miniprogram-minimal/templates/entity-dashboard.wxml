@@ -1,0 +1,19 @@
+<privacy-popup show="{{showPrivacy}}" bind:accept="onPrivacyAccept" />
+<view class="local-banner" wx:if="{{localMode}}">本机模式：数据只保存在这台设备</view>
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-state" wx:elif="{{error}}">{{error}}</view>
+<block wx:else>
+  <view class="entity-metrics">
+    <view class="entity-metric" wx:for="{{metrics}}" wx:key="label" bindtap="onTapEntry" data-page="{{item.page}}">
+      <view class="entity-metric-value">{{item.value}}</view>
+      <view class="entity-subtitle">{{item.label}}</view>
+    </view>
+  </view>
+  <view class="entity-card" wx:if="{{entries.length > 0}}">
+    <view class="entity-link" wx:for="{{entries}}" wx:key="page" bindtap="onTapEntry" data-page="{{item.page}}">{{item.label}} 〉</view>
+  </view>
+  <view class="entity-card" wx:if="{{recent.length > 0}}">
+    <view class="entity-field-label">{{recentLabel}}</view>
+    <view class="entity-link" wx:for="{{recent}}" wx:key="id" bindtap="onTapRecent" data-id="{{item.id}}">{{item.title}}</view>
+  </view>
+</block>

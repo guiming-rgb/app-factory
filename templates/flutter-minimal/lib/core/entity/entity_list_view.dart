@@ -1,12 +1,12 @@
 import "dart:async";
 
 import "package:flutter/material.dart";
-import "package:go_router/go_router.dart";
 
 import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_actions.dart";
 import "entity_format.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 enum EntityListLayout { list, grid }
@@ -128,12 +128,12 @@ class _EntityListViewState extends State<EntityListView> {
   }
 
   Future<void> _open(Map<String, dynamic> row) async {
-    await context.push(_entity.detailPath("${row["id"]}"));
+    await openRoute(context, _entity.detailPath("${row["id"]}"));
     if (mounted) await _load();
   }
 
   Future<void> _create() async {
-    await context.push(_entity.newPath(widget.where));
+    await openRoute(context, _entity.newPath(widget.where));
     if (mounted) await _load();
   }
 
@@ -389,19 +389,14 @@ class _EntityListViewState extends State<EntityListView> {
         children: [
           const LocalModeBanner(),
           if (searchable)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-              child: AppSearchBar(
-                controller: _search,
-                onChanged: _onSearchChanged,
-              ),
-            ),
+            AppSearchBar(controller: _search, onChanged: _onSearchChanged),
           Expanded(child: _content()),
           if (footer != null && !_loading) footer(context, _rows, _load),
         ],
       ),
       floatingActionButton: widget.canCreate
           ? FloatingActionButton(
+        heroTag: null,
               onPressed: _create,
               tooltip: "添加${_entity.label}",
               child: const Icon(Icons.add),

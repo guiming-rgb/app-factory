@@ -3,8 +3,10 @@ import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
 import {
   isUserDataEntity,
   presentEntities,
+  seedRowsFor,
   type PresentedEntity,
-  type PresentedField
+  type PresentedField,
+  type SeedValue
 } from "@/lib/app-spec/entity-presentation";
 import { flutterPageClassName, pascalCase } from "./screen-page-names";
 
@@ -29,11 +31,13 @@ export function routePath(screenId: string): string {
   return `/${screenId.replace(/_/g, "-")}`;
 }
 
-type Context = {
+export type PageContext = {
   spec: AppSpec;
   entities: PresentedEntity[];
   cart?: CartSetup;
 };
+
+type Context = PageContext;
 
 type CartSetup = {
   cart: PresentedEntity;
@@ -126,41 +130,18 @@ ${children}
 );`;
 }
 
-const SAMPLE_MONEY = [29.9, 59, 128, 199, 268, 399];
-
-function seedValue(field: PresentedField, entity: PresentedEntity, index: number): string | null {
-  if (field.name === "id") return dartString(`seed-${entity.table}-${index}`);
-  if (/^(owner_id|user_id)$/.test(field.name)) return null;
-  const order = index + 1;
-  switch (field.kind) {
-    case "money": return String(SAMPLE_MONEY[index % SAMPLE_MONEY.length]);
-    case "rating": return (4.2 + index * 0.1).toFixed(1);
-    case "integer": return String(order * 12);
-    case "decimal": return (order * 1.5).toFixed(1);
-    case "boolean": return index % 2 === 0 ? "true" : "false";
-    case "date":
-    case "dateTime": return `_daysFromNow(${index - 2})`;
-    case "image": return dartString(`https://picsum.photos/seed/${entity.table}${index}/600/400`);
-    case "gallery": return `[${dartString(`https://picsum.photos/seed/${entity.table}${index}/600/400`)}]`;
-    case "choice": return field.options.length > 0 ? dartString(field.options[index % field.options.length]) : null;
-    case "relation": return field.target ? dartString(`seed-${field.target}-${index % 6}`) : null;
-    case "longText": return dartString(`${entity.label}${order}的说明内容`);
-    case "json": return null;
-    default:
-      if (field.name === entity.titleField) return dartString(`${entity.label} ${order}`);
-      return field.name.endsWith("_id") ? null : dartString(`${field.label} ${order}`);
-  }
+function seedLiteral(value: SeedValue): string {
+  if (typeof value === "string") return dartString(value);
+  if (Array.isArray(value)) return `[${value.map(dartString).join(", ")}]`;
+  if (typeof value === "object") return `_daysFromNow(${value.daysFromNow})`;
+  return String(value);
 }
 
 function seedRows(entity: PresentedEntity): string {
-  const rows: string[] = [];
-  for (let index = 0; index < 6; index++) {
-    const pairs = entity.fields
-      .map((field) => [field.name, seedValue(field, entity, index)] as const)
-      .filter((pair): pair is readonly [string, string] => pair[1] !== null)
-      .map(([name, value]) => `${dartString(name)}: ${value}`);
-    rows.push(`      {${pairs.join(", ")}},`);
-  }
+  const rows = seedRowsFor(entity).map((row) => {
+    const pairs = Object.entries(row).map(([name, value]) => `${dartString(name)}: ${seedLiteral(value)}`);
+    return `      {${pairs.join(", ")}},`;
+  });
   return `    ${dartString(entity.table)}: [\n${rows.join("\n")}\n    ],`;
 }
 
@@ -188,6 +169,7 @@ void registerAppSchema() {
   EntityRegistry.register(
     <EntityDef>[${registered.join(", ")}],
     seed: _seed(),
+    tabRoutes: const {${resolveTabScreens(spec).map((s) => dartString(routePath(s.id))).join(", ")}},
   );
 }
 
@@ -205,6 +187,17 @@ function pageImports(extra: string[] = []): string {
   ].join("\n");
 }
 
+/** to 可以是屏幕 id，也可以是 new:实体 表示打开该实体的新建表单；都能带查询串 */
+function actionRoute(to: string, context: Context): string {
+  const [target, query] = to.split("?");
+  const suffix = query ? `?${query}` : "";
+  if (!target.startsWith("new:")) return routePath(target) + suffix;
+  const entity = findEntity(context, target.slice(4));
+  if (!entity) throw new Error(`动作指向未声明的实体：${target}`);
+  const form = screensOf(context.spec, entity, "form")[0];
+  return (form ? routePath(form.id) : `/entity/${entity.table}/new`) + suffix;
+}
+
 function actionLiteral(action: AppSpecAction, context: Context): string {
   const kind = `ActionKind.${action.kind}`;
   const parts = [`label: ${dartString(action.label)}`, `kind: ${kind}`];
@@ -220,10 +213,7 @@ function actionLiteral(action: AppSpecAction, context: Context): string {
   }
   if (action.mergeOn) parts.push(`mergeOn: ${dartString(action.mergeOn)}`);
   if (action.increment) parts.push(`incrementField: ${dartString(action.increment)}`);
-  if (action.to) {
-    const [screenId, query] = action.to.split("?");
-    parts.push(`route: ${dartString(routePath(screenId) + (query ? `?${query}` : ""))}`);
-  }
+  if (action.to) parts.push(`route: ${dartString(actionRoute(action.to, context))}`);
   if (action.message) parts.push(`message: ${dartString(action.message)}`);
   if (action.confirm) parts.push(`confirm: ${dartString(action.confirm)}`);
   if (action.when) {
@@ -328,7 +318,7 @@ class ${className} extends StatelessWidget {
         entity: ${entityConst(entity)},
         title: ${dartString(screen.title)},
         itemId: itemId,
-        initial: initial,
+        initial: initial,${screen.then ? `\n        successRoute: ${dartString(routePath(screen.then))},` : ""}
       );
 }
 `;

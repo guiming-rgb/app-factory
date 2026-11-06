@@ -43,9 +43,23 @@ class SimpleGame extends FlameGame with TapDetector {
     _obstacles.add(o); add(o);
   }
 
+  /// 对外展示的分数
+  int get score => _score ~/ 10;
+
   void _gameOver() {
     overlays.add("GameOver");
     pauseEngine();
+  }
+
+  void restart() {
+    for (final obstacle in List<Obstacle>.of(_obstacles)) {
+      remove(obstacle);
+    }
+    _obstacles.clear();
+    _score = 0;
+    _spawnTimer = 0;
+    overlays.remove("GameOver");
+    resumeEngine();
   }
 
   @override

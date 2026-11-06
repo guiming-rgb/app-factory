@@ -1,0 +1,139 @@
+const { isSupabaseConfigured } = require("./config");
+const { request } = require("./supabase");
+
+/**
+ * 小程序的唯一数据入口。配了 Supabase 走云端；
+ * 没配走本机存储，打开就能完整使用，数据只留在这台设备。
+ */
+const PREFIX = "entity_table:";
+const registry = { byTable: {}, seed: {} };
+
+function register(entities, seed) {
+  Object.keys(entities).forEach((key) => {
+    registry.byTable[entities[key].table] = entities[key];
+  });
+  registry.seed = seed || {};
+}
+
+function byTable(table) {
+  return registry.byTable[table];
+}
+
+function isCloud() {
+  return isSupabaseConfigured();
+}
+
+function readTable(table) {
+  const stored = wx.getStorageSync(PREFIX + table);
+  if (Array.isArray(stored)) return stored.map((row) => Object.assign({}, row));
+  return (registry.seed[table] || []).map((row) => Object.assign({}, row));
+}
+
+function writeTable(table, rows) {
+  wx.setStorageSync(PREFIX + table, rows);
+}
+
+function newId() {
+  return `local-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+}
+
+function eq(value) {
+  return `eq.${encodeURIComponent(String(value))}`;
+}
+
+async function list(entity, options) {
+  const opts = options || {};
+  const where = opts.where || {};
+  const search = (opts.search || "").trim();
+  const orderBy = opts.orderBy || "created_at";
+  const limit = opts.limit || 20;
+  const offset = opts.offset || 0;
+  if (isCloud()) {
+    const parts = [
+      "select=*",
+      `order=${orderBy}.${opts.ascending ? "asc" : "desc"}`,
+      `limit=${limit}`,
+      `offset=${offset}`
+    ];
+    Object.keys(where).forEach((key) => parts.push(`${key}=${eq(where[key])}`));
+    if (search && entity.searchFields.length > 0) {
+      const pattern = encodeURIComponent(search.replace(/,/g, " "));
+      parts.push(`or=(${entity.searchFields.map((f) => `${f}.ilike.*${pattern}*`).join(",")})`);
+    }
+    return request(`${entity.table}?${parts.join("&")}`);
+  }
+  const term = search.toLowerCase();
+  const rows = readTable(entity.table).filter((row) => {
+    const hit = Object.keys(where).every((key) => String(row[key]) === String(where[key]));
+    if (!hit) return false;
+    if (!term) return true;
+    return entity.searchFields.some((f) => String(row[f] || "").toLowerCase().includes(term));
+  });
+  rows.sort((a, b) => {
+    const order = String(a[orderBy] || "").localeCompare(String(b[orderBy] || ""));
+    return opts.ascending ? order : -order;
+  });
+  return rows.slice(offset, offset + limit);
+}
+
+async function get(entity, id) {
+  if (isCloud()) {
+    const rows = await request(`${entity.table}?select=*&id=${eq(id)}&limit=1`);
+    return rows && rows.length > 0 ? rows[0] : null;
+  }
+  return readTable(entity.table).find((row) => String(row.id) === String(id)) || null;
+}
+
+async function insert(entity, values) {
+  if (isCloud()) {
+    const rows = await request(entity.table, { method: "POST", data: values });
+    return Array.isArray(rows) ? rows[0] : rows;
+  }
+  const now = new Date().toISOString();
+  const row = Object.assign({ id: newId(), created_at: now, updated_at: now }, values);
+  const rows = readTable(entity.table);
+  rows.push(row);
+  writeTable(entity.table, rows);
+  return row;
+}
+
+async function update(entity, id, values) {
+  if (isCloud()) {
+    await request(`${entity.table}?id=${eq(id)}`, { method: "PATCH", data: values });
+    return;
+  }
+  const rows = readTable(entity.table).map((row) =>
+    String(row.id) === String(id)
+      ? Object.assign({}, row, values, { updated_at: new Date().toISOString() })
+      : row
+  );
+  writeTable(entity.table, rows);
+}
+
+async function remove(entity, id) {
+  if (isCloud()) {
+    await request(`${entity.table}?id=${eq(id)}`, { method: "DELETE" });
+    return;
+  }
+  writeTable(entity.table, readTable(entity.table).filter((row) => String(row.id) !== String(id)));
+}
+
+async function count(entity, where) {
+  const rows = await list(entity, { where, limit: 100000 });
+  return rows.length;
+}
+
+/** 删除当前用户在所有业务表里的数据 */
+async function deleteAllMyData() {
+  const tables = Object.keys(registry.byTable);
+  for (const table of tables) {
+    const entity = registry.byTable[table];
+    if (isCloud()) {
+      await request(`${table}?${entity.ownerField}=not.is.null`, { method: "DELETE" });
+    } else {
+      writeTable(table, []);
+    }
+  }
+}
+
+module.exports = { register, byTable, isCloud, list, get, insert, update, remove, count, deleteAllMyData };

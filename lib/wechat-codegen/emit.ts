@@ -73,17 +73,13 @@ export function buildAppJson(
   base: Record<string, unknown>
 ): Record<string, unknown> {
   const tabs = resolveTabScreens(spec);
-  const pagePathSet = new Set<string>(["pages/index/index", "pages/profile/profile"]);
-  for (const screen of resolveCodegenScreens(spec)) {
+  // 第一个 Tab 是入口页；声明的页面全部注册，不做数量截断
+  const pagePathSet = new Set<string>(tabs.map((screen) => wechatPagePath(screen.id)));
+  pagePathSet.add("pages/profile/profile");
+  for (const screen of spec.screens) {
     pagePathSet.add(wechatPagePath(screen.id));
   }
-  const pages = [...pagePathSet].sort((a, b) => {
-    if (a === "pages/index/index") return -1;
-    if (b === "pages/index/index") return 1;
-    if (a === "pages/profile/profile") return -1;
-    if (b === "pages/profile/profile") return 1;
-    return a.localeCompare(b);
-  });
+  const pages = [...pagePathSet];
 
   const window = {
     ...(base.window as Record<string, unknown>),

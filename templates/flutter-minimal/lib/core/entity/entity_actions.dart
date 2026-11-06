@@ -2,6 +2,7 @@ import "package:flutter/material.dart";
 import "package:go_router/go_router.dart";
 
 import "../data/app_repository.dart";
+import "entity_navigation.dart";
 import "entity_schema.dart";
 
 enum ActionKind {
@@ -135,11 +136,13 @@ Future<bool> runEntityAction(
       case ActionKind.create:
         await _createRow(action, row);
       case ActionKind.update:
-        await AppRepository.update(
-          entity,
-          "${row["id"]}",
-          _resolveAll(action.values, row),
-        );
+        final values = _resolveAll(action.values, row);
+        final increment = action.incrementField;
+        if (increment != null) {
+          final current = row[increment];
+          values[increment] = (current is num ? current : 0) + 1;
+        }
+        await AppRepository.update(entity, "${row["id"]}", values);
       case ActionKind.navigate:
         break;
     }
@@ -152,6 +155,6 @@ Future<bool> runEntityAction(
     messenger.showSnackBar(SnackBar(content: Text(message)));
   }
   final route = action.route;
-  if (route != null) router.push(_resolveRoute(route, row));
+  if (route != null) await openRouteWith(router, _resolveRoute(route, row));
   return action.kind != ActionKind.navigate;
 }
