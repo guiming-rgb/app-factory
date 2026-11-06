@@ -16,6 +16,7 @@ type TemplateFlow = {
   entities?: Entity[];
   screens?: AppSpecScreen[];
   dropScreens?: string[];
+  dropEntities?: string[];
   /** 屏幕改绑实体 */
   bind?: Record<string, string>;
   /** 新建成功后跳转的屏幕 */
@@ -279,7 +280,10 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   weather: {
-    dropScreens: ["aqi", "life_index", "hourly"],
+    public: [],
+    bind: { today: "city" },
+    dropScreens: ["aqi", "life_index", "hourly", "forecast"],
+    dropEntities: ["forecast"],
   },
   sports: {
     public: ["team", "match", "standing", "news"],
@@ -345,7 +349,8 @@ const FLOWS: Record<string, TemplateFlow> = {
 };
 
 function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
-  const patched = entities.map((entity) => {
+  const kept = entities.filter((entity) => !flow.dropEntities?.includes(entity.name));
+  const patched = kept.map((entity) => {
     const extra = flow.fields?.[entity.name] ?? [];
     const names = new Set(extra.map((f) => f.name));
     return {

@@ -43,6 +43,7 @@ export class EntityDef {
   priceField: string = ''
   statusField: string = ''
   dateField: string = ''
+  videoField: string = ''
   fields: FieldDef[] = []
   children: EntityChild[] = []
   searchFields: string[] = []

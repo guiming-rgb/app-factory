@@ -128,6 +128,7 @@ function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): s
   e.priceField = ${quote(entity.priceField ?? "")}
   e.statusField = ${quote(entity.statusField ?? "")}
   e.dateField = ${quote(entity.dateField ?? "")}
+  e.videoField = ${quote(entity.videoField ?? "")}
   e.detailPage = ${quote(pagePath(detail))}
   e.formPage = ${quote(pagePath(form))}
   e.listPage = ${quote(pagePath(list))}

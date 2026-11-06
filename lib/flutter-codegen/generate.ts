@@ -30,7 +30,9 @@ import {
   emitEntityDetailPage,
   emitEntityFormPage,
   emitEntityListPage,
-  emitKanbanPage
+  emitKanbanPage,
+  emitWeatherTodayPage,
+  usesVideoPlayer
 } from "./emit-entity-pages";
 import { applyFlutterPageClassName, flutterPageFileName } from "./screen-page-names";
 import { emitTodoListPageDart } from "./emit-todo";
@@ -39,7 +41,6 @@ import { emitPolishedWidgetsDart } from "./emit-polished-widgets";
 import { emitFlutterMapPage, emitFlutterMapListPage } from "./emit-map";
 import {
   emitFlutterWebRTCCallPage,
-  emitFlutterPaymentPage,
   emitFlutterBLEScannerPage,
   emitFlutterGamePage,
   emitFlutterARPage
@@ -265,6 +266,9 @@ class Env {
   if (screenTypes.has("iot")) {
     if (!pubspecContent.includes("flutter_blue_plus:")) extraDeps.push("  flutter_blue_plus: ^1.35.2");
   }
+  if (spec.entities?.some((e) => /video/i.test(String((e as { name?: unknown }).name)))) {
+    if (!pubspecContent.includes("video_player:")) extraDeps.push("  video_player: ^2.9.2");
+  }
   if (screenTypes.has("game") || industry === "game") {
     if (!pubspecContent.includes("flame:")) extraDeps.push("  flame: ^1.22.0");
   }
@@ -308,6 +312,9 @@ class Env {
   await fs.mkdir(generatedPagesDir, { recursive: true });
 
   const pageContext = buildPageContext(spec);
+  if (!usesVideoPlayer(pageContext)) {
+    await fs.rm(path.join(appDir, "lib", "core", "entity", "entity_video_box.dart"), { force: true });
+  }
   await fs.writeFile(
     path.join(appDir, "lib", "generated", "app_schema.dart"),
     emitAppSchemaDart(pageContext),
@@ -328,15 +335,6 @@ class Env {
 
   type PageEmitter = (screen: AppSpec["screens"][number]) => string | Promise<string>;
 
-  const emitPayment: PageEmitter = async (s) => {
-    const checkout = emitCheckoutPage(s, pageContext);
-    if (checkout) return checkout;
-    if (industry === "payment") {
-      const { emitFlutterIndustryPaymentPage } = await import("./emit-industry-pages");
-      return emitFlutterIndustryPaymentPage(s, spec);
-    }
-    return emitFlutterPaymentPage();
-  };
   const emitGame: PageEmitter = async (s) => {
     if (industry === "game") {
       const { emitFlutterIndustryGamePage } = await import("./emit-industry-pages");
@@ -350,14 +348,14 @@ class Env {
     card_grid: (s) => emitEntityListPage(s, pageContext),
     detail: (s) => emitEntityDetailPage(s, pageContext),
     form: (s) => emitEntityFormPage(s, pageContext),
-    dashboard: (s) => emitDashboardPage(s, pageContext),
+    dashboard: (s) => industry === "weather" ? emitWeatherTodayPage(s, pageContext) : emitDashboardPage(s, pageContext),
     tabRoot: (s) => emitDashboardPage(s, pageContext),
     placeholder: (s) => emitDashboardPage(s, pageContext),
     chart: (s) => emitChartPage(s, pageContext),
     calendar: (s) => emitCalendarPage(s, pageContext),
     kanban: (s) => emitKanbanPage(s, pageContext),
     chat: (s) => emitChatPage(s),
-    payment: emitPayment,
+    payment: (s) => emitCheckoutPage(s, pageContext),
     game: emitGame,
     onboarding: async (s) => (await import("./emit-extended")).emitFlutterOnboardingPage(s, spec),
     map: (s) => emitFlutterMapPage(s, spec),

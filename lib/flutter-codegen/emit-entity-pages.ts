@@ -282,10 +282,19 @@ class ${className} extends StatelessWidget {
 `;
 }
 
+export function usesVideoPlayer(context: Context): boolean {
+  return context.entities.some((e) => e.videoField) ;
+}
+
 export function emitEntityDetailPage(screen: AppSpecScreen, context: Context): string {
   const entity = requireEntity(screen, context);
   const className = flutterPageClassName(screen);
-  return `${pageImports(['import "../../core/entity/entity_detail_view.dart";', ...actionsImport(screen)])}
+  const video = entity.videoField;
+  const videoImport = video ? ['import "../../core/entity/entity_video_box.dart";'] : [];
+  const header = video
+    ? `\n        headerBuilder: (row) => EntityVideoBox(url: "\${row[${dartString(video)}] ?? ""}"),`
+    : "";
+  return `${pageImports(['import "../../core/entity/entity_detail_view.dart";', ...videoImport, ...actionsImport(screen)])}
 
 class ${className} extends StatelessWidget {
   const ${className}({super.key, required this.itemId});
@@ -296,7 +305,7 @@ class ${className} extends StatelessWidget {
   Widget build(BuildContext context) => EntityDetailView(
         entity: ${entityConst(entity)},
         itemId: itemId,
-        title: ${dartString(screen.title)},${actionsArg(screen, "actions", context)}
+        title: ${dartString(screen.title)},${header}${actionsArg(screen, "actions", context)}
       );
 }
 `;
@@ -485,9 +494,48 @@ class ${className} extends StatelessWidget {
 `;
 }
 
-export function emitCheckoutPage(screen: AppSpecScreen, context: Context): string | null {
+function emitAmountPaymentPage(screen: AppSpecScreen, context: Context): string {
+  const order = context.entities.find((e) => /order|payment|transaction/.test(e.name.toLowerCase()) && e.priceField);
+  if (!order) throw new Error("支付屏幕没有可写入的订单实体");
+  const className = flutterPageClassName(screen);
+  const orders = screensOf(context.spec, order, "list")[0];
+  return `${pageImports(['import "../../core/entity/entity_checkout_view.dart";'])}
+
+class ${className} extends StatelessWidget {
+  const ${className}({super.key});
+
+  @override
+  Widget build(BuildContext context) => EntityPaymentView(
+        title: ${dartString(screen.title)},
+        order: ${entityConst(order)},
+        amountField: ${dartString(order.priceField ?? "amount")},${order.statusField ? `\n        statusField: ${dartString(order.statusField)},` : ""}${orders ? `\n        ordersRoute: ${dartString(routePath(orders.id))},` : ""}
+      );
+}
+`;
+}
+
+/** 今日天气用真实接口，不读本地表 */
+export function emitWeatherTodayPage(screen: AppSpecScreen, context: Context): string {
+  const city = context.entities.find((e) => /city/.test(e.name.toLowerCase()) || e.fields.some((f) => f.name === "latitude"));
+  if (!city) return emitDashboardPage(screen, context);
+  const className = flutterPageClassName(screen);
+  return `${pageImports(['import "../../features/weather/views/weather_today_view.dart";'])}
+
+class ${className} extends StatelessWidget {
+  const ${className}({super.key});
+
+  @override
+  Widget build(BuildContext context) => WeatherTodayView(
+        title: ${dartString(screen.title)},
+        cities: ${entityConst(city)},
+      );
+}
+`;
+}
+
+export function emitCheckoutPage(screen: AppSpecScreen, context: Context): string {
   const cart = context.cart;
-  if (!cart) return null;
+  if (!cart) return emitAmountPaymentPage(screen, context);
   const className = flutterPageClassName(screen);
   return `${pageImports(['import "../../core/entity/entity_checkout_view.dart";'])}
 

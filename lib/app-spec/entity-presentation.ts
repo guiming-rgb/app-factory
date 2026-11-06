@@ -52,6 +52,8 @@ export type PresentedEntity = {
   priceField?: string;
   statusField?: string;
   dateField?: string;
+  /** 视频地址字段：详情页显示播放器 */
+  videoField?: string;
   ownerField: string;
   children: PresentedChild[];
   icon: string;
@@ -289,6 +291,9 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
       priceField: firstOf(["money"]),
       statusField: shown.find((f) => f.kind === "choice")?.name,
       dateField: firstOf(["date", "dateTime"]) ?? "created_at",
+      videoField: /video/.test(entity.name.toLowerCase())
+        ? fields.find((f) => /^(url|video_url)$/.test(f.name))?.name
+        : undefined,
       ownerField,
       children,
       icon: entityIcon(entity.name)
@@ -357,6 +362,22 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
     return { ...screen, entity: name };
   });
 
+  // 支付屏幕要有地方记订单
+  const needsOrder = spec.screens.some((s) => s.type === "payment");
+  const hasOrder = [...byName.keys()].some((name) => /order|payment|transaction/.test(name));
+  if (needsOrder && !hasOrder) {
+    added.push({
+      name: "order",
+      fields: [
+        { name: "id", type: "uuid", primary: true },
+        { name: "title", type: "string" },
+        { name: "amount", type: "float" },
+        { name: "status", type: "string", options: ["unpaid", "paid", "cancelled"] },
+        { name: "created_at", type: "datetime" }
+      ]
+    });
+  }
+
   // 同名实体只留第一份：重复的 create policy 会让迁移失败
   const seen = new Set<string>();
   const unique = [...(spec.entities ?? []), ...added].filter((raw) => {
@@ -366,7 +387,24 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
     return true;
   });
 
-  return { ...spec, screens, entities: unique };
+  return {
+    ...spec,
+    screens,
+    entities: needsOrder ? unique.map(withPaymentFields) : unique
+  };
+}
+
+/** 订单类实体没有金额字段时补上，否则支付页没地方写 */
+function withPaymentFields(raw: unknown): unknown {
+  const entity = raw as AppSpecEntity;
+  if (!/order|payment|transaction/.test(String(entity?.name).toLowerCase())) return raw;
+  const fields = entity.fields ?? [];
+  if (fields.some((f) => MONEY_FIELD.test(f.name))) return raw;
+  const extra = [{ name: "amount", type: "float" }];
+  if (!fields.some((f) => f.name === "status")) {
+    extra.push({ name: "status", type: "string" });
+  }
+  return { ...entity, fields: [...fields, ...extra] };
 }
 
 export { primaryKeyField };
@@ -374,12 +412,18 @@ export { primaryKeyField };
 export type SeedValue = string | number | boolean | string[] | { daysFromNow: number };
 
 const SAMPLE_MONEY = [29.9, 59, 128, 199, 268, 399];
+/** 北京、上海、广州、深圳、成都、杭州 */
+const SAMPLE_CITIES = [[39.9, 116.4], [31.2, 121.5], [23.1, 113.3], [22.5, 114.1], [30.6, 104.1], [30.3, 120.2]];
+const SAMPLE_VIDEO = "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4";
 
 function seedValue(field: PresentedField, entity: PresentedEntity, index: number): SeedValue | null {
   if (field.name === "id") return `seed-${entity.table}-${index}`;
   if (/^(owner_id|user_id)$/.test(field.name)) return null;
   const order = index + 1;
   const image = `https://picsum.photos/seed/${entity.table}${index}/600/400`;
+  if (field.name === "latitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][0];
+  if (field.name === "longitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][1];
+  if (field.name === entity.videoField) return SAMPLE_VIDEO;
   switch (field.kind) {
     case "money": return SAMPLE_MONEY[index % SAMPLE_MONEY.length];
     case "rating": return Number((4.2 + index * 0.1).toFixed(1));

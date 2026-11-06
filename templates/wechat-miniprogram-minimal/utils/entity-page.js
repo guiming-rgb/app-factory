@@ -184,6 +184,7 @@ function detailPage(config) {
         .filter(Boolean);
       return {
         images,
+        videoUrl: entity.videoField ? row[entity.videoField] || "" : "",
         title: row[entity.titleField] || "未命名",
         price: entity.priceField ? formatValue(field(entity, entity.priceField), row[entity.priceField]) : "",
         status: entity.statusField && row[entity.statusField] ? statusLabel(row[entity.statusField]) : "",

@@ -227,3 +227,98 @@ class _EntityCheckoutViewState extends State<EntityCheckoutView> {
     );
   }
 }
+
+/// 收银台：没有购物车的 App 用它记一笔待支付订单
+class EntityPaymentView extends StatefulWidget {
+  const EntityPaymentView({
+    super.key,
+    required this.title,
+    required this.order,
+    required this.amountField,
+    this.statusField,
+    this.ordersRoute,
+  });
+
+  final String title;
+  final EntityDef order;
+  final String amountField;
+  final String? statusField;
+  final String? ordersRoute;
+
+  @override
+  State<EntityPaymentView> createState() => _EntityPaymentViewState();
+}
+
+class _EntityPaymentViewState extends State<EntityPaymentView> {
+  final _amount = TextEditingController();
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final amount = double.tryParse(_amount.text.trim());
+    if (amount == null || amount <= 0) {
+      setState(() => _error = "请输入有效金额");
+      return;
+    }
+    final router = GoRouter.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final statusField = widget.statusField;
+      await AppRepository.insert(widget.order, {
+        widget.amountField: amount,
+        if (statusField != null) statusField: "unpaid",
+      });
+      messenger.showSnackBar(const SnackBar(content: Text("订单已创建")));
+      final route = widget.ordersRoute;
+      if (route != null) {
+        replaceRoute(router, route);
+      } else {
+        _amount.clear();
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = "创建失败：$error");
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final error = _error;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          TextField(
+            controller: _amount,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: "金额", prefixText: "¥ "),
+          ),
+          const SizedBox(height: 8),
+          Text("未接入在线支付，提交后订单状态为待支付", style: theme.textTheme.bodySmall),
+          if (error != null) ...[
+            const SizedBox(height: 8),
+            Text(error, style: TextStyle(color: theme.colorScheme.error)),
+          ],
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: _saving ? null : _submit,
+            child: Text(_saving ? "提交中…" : "创建订单"),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -93,6 +93,7 @@ function entityLiteral(entity: PresentedEntity, spec: AppSpec): string {
     priceField: entity.priceField,
     statusField: entity.statusField,
     dateField: entity.dateField,
+    videoField: entity.videoField,
     ownerField: entity.ownerField,
     searchFields: entity.fields
       .filter((f) => f.kind === "text" || f.kind === "longText")

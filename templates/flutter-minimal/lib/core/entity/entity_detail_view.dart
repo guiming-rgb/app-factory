@@ -16,6 +16,7 @@ class EntityDetailView extends StatefulWidget {
     this.title,
     this.actions = const [],
     this.canEdit = true,
+    this.headerBuilder,
   });
 
   final EntityDef entity;
@@ -23,6 +24,9 @@ class EntityDetailView extends StatefulWidget {
   final String? title;
   final List<EntityAction> actions;
   final bool canEdit;
+
+  /// 详情页顶部的自定义内容，比如视频播放器
+  final Widget Function(Map<String, dynamic> row)? headerBuilder;
 
   @override
   State<EntityDetailView> createState() => _EntityDetailViewState();
@@ -229,10 +233,12 @@ class _EntityDetailViewState extends State<EntityDetailView> {
       return AppEmptyState(icon: _entity.icon, title: "这条${_entity.label}不存在");
     }
     final images = _images(row);
+    final header = widget.headerBuilder;
     return ListView(
       children: [
         const LocalModeBanner(),
-        if (images.isNotEmpty) _gallery(images),
+        if (header != null) header(row),
+        if (header == null && images.isNotEmpty) _gallery(images),
         _header(row, theme),
         const Divider(height: 1),
         for (final field in _entity.fields.where(_showInBody))

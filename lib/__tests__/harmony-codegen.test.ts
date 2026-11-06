@@ -94,14 +94,6 @@ describe("高级模板", () => {
     expect(result).toContain("WebRTC");
   });
 
-  it("emitFlutterPaymentPage 应生成支付页面", async () => {
-    const { emitFlutterPaymentPage } = await import("@/lib/flutter-codegen/emit-advanced");
-    const result = emitFlutterPaymentPage();
-    expect(result).toContain("class CheckoutPage");
-    expect(result).toContain("Stripe");
-    expect(result).toContain("支付方式");
-  });
-
   it("emitFlutterBLEScannerPage 应生成蓝牙扫描页面", async () => {
     const { emitFlutterBLEScannerPage } = await import("@/lib/flutter-codegen/emit-advanced");
     const result = emitFlutterBLEScannerPage();

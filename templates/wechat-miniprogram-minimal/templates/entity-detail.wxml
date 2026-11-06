@@ -3,7 +3,8 @@
 <view class="entity-state" wx:elif="{{error}}">{{error}}</view>
 <view class="entity-state" wx:elif="{{!view}}">这条记录不存在</view>
 <block wx:else>
-  <swiper class="entity-gallery" wx:if="{{view.images.length > 0}}" indicator-dots>
+  <video class="entity-gallery" wx:if="{{view.videoUrl}}" src="{{view.videoUrl}}" controls />
+  <swiper class="entity-gallery" wx:elif="{{view.images.length > 0}}" indicator-dots>
     <swiper-item wx:for="{{view.images}}" wx:key="*this">
       <image class="entity-gallery-image" src="{{item}}" mode="aspectFill" />
     </swiper-item>

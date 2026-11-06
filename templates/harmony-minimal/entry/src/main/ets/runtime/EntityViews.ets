@@ -249,7 +249,10 @@ export struct EntityDetailView {
       } else {
         Scroll() {
           Column() {
-            if (rowImage(requireEntity(this.table), this.row).length > 0) {
+            if (requireEntity(this.table).videoField.length > 0) {
+              Video({ src: text(this.row, requireEntity(this.table).videoField) })
+                .width('100%').height(220).controls(true)
+            } else if (rowImage(requireEntity(this.table), this.row).length > 0) {
               Image(rowImage(requireEntity(this.table), this.row)).width('100%').height(220).objectFit(ImageFit.Cover)
             }
             Text(rowTitle(requireEntity(this.table), this.row))
