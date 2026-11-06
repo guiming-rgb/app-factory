@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/auth/require-admin';
 import { getSupabaseAdmin } from '@/lib/supabase';
+import { calculateMrrCents } from '@/lib/billing/pricing';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -30,7 +31,10 @@ export async function GET() {
       supabase.from('projects').select('*', { count: 'exact', head: true }),
       supabase.from('codegen_runs').select('*', { count: 'exact', head: true }),
       supabase.from('user_quotas').select('*', { count: 'exact', head: true }),
-      supabase.from('subscriptions').select('*').eq('status', 'active'),
+      supabase
+        .from('workspace_subscriptions')
+        .select('workspace_id, plan_id, status')
+        .in('status', ['active', 'trialing']),
       supabase
         .from('codegen_runs')
         .select('id, project_id, target, status, created_at, updated_at')
@@ -43,7 +47,7 @@ export async function GET() {
       ['projects', projectsRes],
       ['codegen_runs', codegenRes],
       ['user_quotas', userQuotasRes],
-      ['subscriptions', subscriptionsRes],
+      ['workspace_subscriptions', subscriptionsRes],
       ['recent_codegen', recentCodegenRes],
     ] as const) {
       const errResp = failOnSupabaseError(label, res.error);
@@ -53,10 +57,11 @@ export async function GET() {
     const subscriptions = subscriptionsRes.data;
     const recentCodegen = recentCodegenRes.data;
 
-    const mrr = (subscriptions ?? []).reduce((sum, sub) => {
-      const amount = (sub as Record<string, unknown>).amount ?? 0;
-      return sum + (typeof amount === 'number' ? amount : 0);
-    }, 0);
+    const mrr = calculateMrrCents(
+      (subscriptions ?? []).map((sub) =>
+        String((sub as Record<string, unknown>).plan_id ?? 'free'),
+      ),
+    );
 
     const recentActivity = (recentCodegen ?? []).map((run) => {
       const r = run as Record<string, unknown>;
@@ -78,6 +83,7 @@ export async function GET() {
         codegenRuns: codegenRes.count ?? 0,
         activeSubscriptions: subscriptions?.length ?? 0,
         mrr,
+        arr: mrr * 12,
       },
       recentActivity,
     });

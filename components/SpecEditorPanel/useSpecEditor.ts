@@ -26,6 +26,11 @@ export type AppSpec = {
   screens: SpecScreen[];
   entities?: SpecEntity[];
   navigation?: { tabs?: string[] };
+  delivery?: {
+    requiredArtifacts: string[];
+    acceptanceCriteria: string[];
+    qualityGates: string[];
+  };
 };
 
 type SpecInfo = {
@@ -48,9 +53,15 @@ export function useSpecEditor(projectId: string) {
   const [expandedSection, setExpandedSection] = useState<"screens" | "entities" | "nav" | null>(null);
 
   const fetchSpec = useCallback(async () => {
-    const res = await fetch(`/api/projects/${projectId}/spec`, { cache: "no-store" });
-    const data = await res.json();
-    if (res.ok) setSpecInfo(data);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/spec`, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "加载应用蓝图失败");
+      setSpecInfo(data);
+      setError("");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "加载应用蓝图失败");
+    }
   }, [projectId]);
 
   useEffect(() => { void fetchSpec(); }, [fetchSpec]);

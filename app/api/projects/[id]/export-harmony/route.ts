@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { buildSpecForProject } from "@/lib/app-spec/from-report";
+import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
-import { tryReadLatestCompletedArtifact } from "@/lib/codegen/latest-artifact";
-import { generateHarmonyZip } from "@/lib/harmony-codegen/generate";
+import { getApiUser } from "@/lib/auth/api-user";
+import { ensureEffectiveCodegenArtifact } from "@/lib/codegen/effective-artifact";
 
 export const runtime = "nodejs";
 
@@ -25,44 +25,35 @@ export async function GET(
       title: string;
       idea: string;
       final_report: string | null;
+      spec_override: unknown;
       status: string;
-    }>(projectId, "id, title, idea, final_report, status");
+    }>(projectId, "id, title, idea, final_report, spec_override, status");
     if (!access.ok) {
       return access.response;
     }
     const project = access.project;
 
-    const cached = await tryReadLatestCompletedArtifact({
+    const built = await resolveSpecForCodegen(project);
+    const user = await getApiUser();
+    const result = await ensureEffectiveCodegenArtifact({
       projectId,
-      target: "harmony"
+      target: "harmony",
+      built,
+      userId: user?.id,
     });
-    if (cached) {
-      const encoded = encodeURIComponent(cached.fileName);
-      return new NextResponse(new Uint8Array(cached.buffer), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/zip",
-          "Content-Disposition": `attachment; filename="${safeZipBaseName(cached.fileName)}"; filename*=UTF-8''${encoded}`,
-          ...(cached.displayName
-            ? {
-                "X-App-Display-Name": encodeURIComponent(cached.displayName)
-              }
-            : {}),
-          "X-App-Artifact-Cache": "hit"
-        }
-      });
+    if (result.status === "active") {
+      return NextResponse.json(
+        {
+          error: "已有同平台生成任务进行中，请完成后重试下载",
+          code: "CODEGEN_ACTIVE",
+          runId: result.run.id,
+          status: result.run.status,
+        },
+        { status: 202 },
+      );
     }
 
-    const built = await buildSpecForProject({
-      id: project.id,
-      title: project.title ?? "未命名",
-      idea: project.idea,
-      final_report: project.final_report
-    });
-
-    const { buffer, fileName, displayName } = await generateHarmonyZip(
-      built.spec
-    );
+    const { buffer, fileName, displayName } = result.artifact;
     const encoded = encodeURIComponent(fileName);
 
     return new NextResponse(new Uint8Array(buffer), {
@@ -70,7 +61,11 @@ export async function GET(
       headers: {
         "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="${safeZipBaseName(fileName)}"; filename*=UTF-8''${encoded}`,
-        "X-App-Display-Name": encodeURIComponent(displayName)
+        ...(displayName
+          ? { "X-App-Display-Name": encodeURIComponent(displayName) }
+          : {}),
+        "X-App-Artifact-Cache": result.cache,
+        "X-App-Spec-Source": built.source,
       }
     });
   } catch (err: unknown) {

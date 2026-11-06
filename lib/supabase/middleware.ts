@@ -7,12 +7,20 @@ import {
   isAuthEnabled
 } from "@/lib/auth-config";
 
-export async function updateSession(request: NextRequest) {
+export async function updateSession(
+  request: NextRequest,
+  requestHeaders: Headers = new Headers(request.headers)
+) {
   if (!isAuthEnabled()) {
-    return { response: NextResponse.next(), user: null };
+    return {
+      response: NextResponse.next({ request: { headers: requestHeaders } }),
+      user: null
+    };
   }
 
-  let supabaseResponse = NextResponse.next({ request });
+  let supabaseResponse = NextResponse.next({
+    request: { headers: requestHeaders }
+  });
 
   const supabase = createServerClient(getSupabaseUrl(), getSupabaseAnonKey(), {
     cookies: {
@@ -23,7 +31,9 @@ export async function updateSession(request: NextRequest) {
         cookiesToSet.forEach(({ name, value }) =>
           request.cookies.set(name, value)
         );
-        supabaseResponse = NextResponse.next({ request });
+        supabaseResponse = NextResponse.next({
+          request: { headers: requestHeaders }
+        });
         cookiesToSet.forEach(({ name, value, options }) =>
           supabaseResponse.cookies.set(name, value, options)
         );

@@ -5,19 +5,30 @@ import addFormats from "ajv-formats";
 
 import type { AppSpec } from "./types";
 
-let cachedValidate: ValidateFunction | null = null;
+const cachedValidators = new Map<string, ValidateFunction>();
 
-function getValidator(): ValidateFunction {
-  if (cachedValidate) return cachedValidate;
+function resolveSchemaVersion(data: unknown): "v0.1" | "v0.2" | null {
+  if (!data || typeof data !== "object") return null;
+  const version = (data as Record<string, unknown>).specVersion;
+  if (typeof version !== "string") return null;
+  if (/^0\.1\.\d+$/.test(version)) return "v0.1";
+  if (/^0\.2\.\d+$/.test(version)) return "v0.2";
+  return null;
+}
+
+function getValidator(version: "v0.1" | "v0.2"): ValidateFunction {
+  const cached = cachedValidators.get(version);
+  if (cached) return cached;
   const schemaPath = path.join(
     process.cwd(),
-    "docs/schemas/app-spec-v0.1.schema.json"
+    `docs/schemas/app-spec-${version}.schema.json`
   );
   const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8"));
   const ajv = new Ajv({ allErrors: true, strict: false });
   addFormats(ajv);
-  cachedValidate = ajv.compile(schema);
-  return cachedValidate;
+  const validate = ajv.compile(schema);
+  cachedValidators.set(version, validate);
+  return validate;
 }
 
 export type AppSpecValidationResult =
@@ -27,6 +38,7 @@ export type AppSpecValidationResult =
 /** P2: JSON Schema 之外的语义校验（页面 ID 唯一、导航引用有效等） */
 export function validateAppSpecSemantics(spec: AppSpec): string[] {
   const errors: string[] = [];
+  const identifierPattern = /^[a-z_][a-z0-9_]*$/i;
 
   if (!spec.appName?.trim()) {
     errors.push("appName 不能为空");
@@ -71,11 +83,58 @@ export function validateAppSpecSemantics(spec: AppSpec): string[] {
     }
   }
 
+  for (const [entityIndex, rawEntity] of (spec.entities ?? []).entries()) {
+    if (!rawEntity || typeof rawEntity !== "object") continue;
+    const entity = rawEntity as Record<string, unknown>;
+    const entityName = typeof entity.name === "string" ? entity.name.trim() : "";
+    if (entityName && !identifierPattern.test(entityName)) {
+      errors.push(`entities[${entityIndex}].name 须为安全标识符（字母或下划线开头，仅字母数字下划线）`);
+    }
+
+    if (Array.isArray(entity.fields)) {
+      for (const [fieldIndex, rawField] of entity.fields.entries()) {
+        if (!rawField || typeof rawField !== "object") continue;
+        const field = rawField as Record<string, unknown>;
+        const fieldName = typeof field.name === "string" ? field.name.trim() : "";
+        if (fieldName && !identifierPattern.test(fieldName)) {
+          errors.push(`entities[${entityIndex}].fields[${fieldIndex}].name 须为安全标识符`);
+        }
+      }
+    }
+
+    if (Array.isArray(entity.relations)) {
+      for (const [relationIndex, rawRelation] of entity.relations.entries()) {
+        if (!rawRelation || typeof rawRelation !== "object") continue;
+        const relation = rawRelation as Record<string, unknown>;
+        const target = typeof relation.target === "string" ? relation.target.trim() : "";
+        if (target && !identifierPattern.test(target)) {
+          errors.push(`entities[${entityIndex}].relations[${relationIndex}].target 须为安全标识符`);
+        }
+      }
+    }
+  }
+
   return errors;
 }
 
 export function validateAppSpec(data: unknown): AppSpecValidationResult {
-  const validate = getValidator();
+  const version = resolveSchemaVersion(data);
+  if (!version) {
+    const rawVersion =
+      data && typeof data === "object"
+        ? (data as Record<string, unknown>).specVersion
+        : undefined;
+    return {
+      ok: false,
+      errors: [
+        rawVersion == null
+          ? "/specVersion must be present"
+          : `/specVersion 不支持的版本：${String(rawVersion)}`,
+      ],
+    };
+  }
+
+  const validate = getValidator(version);
   if (!validate(data)) {
     const errors = (validate.errors ?? []).map(
       (e) => `${e.instancePath || "/"} ${e.message ?? "invalid"}`,

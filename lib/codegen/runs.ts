@@ -6,15 +6,20 @@ import type { CodegenTarget, CodegenRunStatus, CodegenRunRow } from "./types";
 // Re-export types for backward compatibility
 export type { CodegenTarget, CodegenRunStatus, CodegenRunRow };
 
+export type ClaimedCodegenRun = CodegenRunRow & {
+  /** true 仅表示当前调用成功插入并取得了 executor 执行权 */
+  executionClaimed: boolean;
+};
+
 export async function createCodegenRun(input: {
   projectId: string;
   target: CodegenTarget;
-}): Promise<CodegenRunRow> {
+}): Promise<ClaimedCodegenRun> {
   const { cleanupStaleCodegenRuns } = await import("@/lib/codegen/stale-runs");
   await cleanupStaleCodegenRuns({ projectId: input.projectId });
 
   // 幂等性检查：如果已有 queued/running 的 run，直接返回（防重复点击）
-  const { data: existing } = await getSupabaseAdmin()
+  const { data: existing, error: existingError } = await getSupabaseAdmin()
     .from("codegen_runs")
     .select("*")
     .eq("project_id", input.projectId)
@@ -24,8 +29,11 @@ export async function createCodegenRun(input: {
     .limit(1)
     .maybeSingle();
 
+  if (existingError) {
+    throw new Error(`查询 active codegen_run 失败：${existingError.message}`);
+  }
   if (existing) {
-    return existing as CodegenRunRow;
+    return { ...(existing as CodegenRunRow), executionClaimed: false };
   }
 
   const { data, error } = await getSupabaseAdmin()
@@ -38,10 +46,28 @@ export async function createCodegenRun(input: {
     .select("*")
     .single();
 
+  if (error?.code === "23505") {
+    const { data: active, error: activeError } = await getSupabaseAdmin()
+      .from("codegen_runs")
+      .select("*")
+      .eq("project_id", input.projectId)
+      .eq("target", input.target)
+      .in("status", ["queued", "running"])
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (activeError || !active) {
+      throw new Error(
+        `并发创建 codegen_run 后读取 active run 失败：${activeError?.message ?? "not found"}`,
+      );
+    }
+    return { ...(active as CodegenRunRow), executionClaimed: false };
+  }
+
   if (error || !data) {
     throw new Error(`创建 codegen_runs 失败：${error?.message ?? "unknown"}`);
   }
-  return data as CodegenRunRow;
+  return { ...(data as CodegenRunRow), executionClaimed: true };
 }
 
 export async function getCodegenRun(

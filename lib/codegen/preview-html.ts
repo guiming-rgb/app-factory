@@ -21,7 +21,7 @@ export function generateSpecPreviewHtml(spec: AppSpec): string {
 
   // Tab 按钮
   const tabButtons = tabs.map((s, i) =>
-    `<button class="tab${i === 0 ? " active" : ""}" onclick="switchTab('${esc(s.id)}')">${esc(s.title)}</button>`
+    `<button class="tab${i === 0 ? " active" : ""}" data-tab="${esc(s.id)}">${esc(s.title)}</button>`
   ).join("");
 
   // Tab 面板
@@ -35,7 +35,7 @@ export function generateSpecPreviewHtml(spec: AppSpec): string {
     let body = "";
     if (isList && mockItems.length > 0) {
       body = mockItems.map((item) =>
-        `<div class="card list-item" onclick="alert('详情: ${esc(item.title)}')">
+        `<div class="card list-item" data-detail-title="${esc(item.title)}">
           <div class="list-title">${esc(item.title)}</div>
           <div class="list-sub">${esc(item.subtitle)}</div>
         </div>`
@@ -43,7 +43,7 @@ export function generateSpecPreviewHtml(spec: AppSpec): string {
     } else if (isForm && entity) {
       body = entity.fields.filter((f) => f.name !== "id" || !(f as Record<string, unknown>).primary).map((f) =>
         `<div class="form-row"><label>${esc(f.name)}</label><input placeholder="请输入${esc(f.name)}" /></div>`
-      ).join("") + '<button class="submit-btn" onclick="alert(\'提交成功！（演示）\')">提交</button>';
+      ).join("") + '<button class="submit-btn" data-demo-submit>提交</button>';
     } else if (isDetail && entity) {
       body = entity.fields.map((f) =>
         `<div class="detail-row"><span class="label">${esc(f.name)}</span><span class="value">${f.type === "uuid" ? "a1b2c3d4-..." : "示例数据"}</span></div>`
@@ -58,7 +58,7 @@ export function generateSpecPreviewHtml(spec: AppSpec): string {
   }).join("");
 
   const entityInfo = entities.map((e) =>
-    `<span class="tag">${esc(e.name)}: ${e.fields.map((f) => f.name).join(", ")}</span>`
+    `<span class="tag">${esc(e.name)}: ${e.fields.map((f) => esc(f.name)).join(", ")}</span>`
   ).join("");
 
   return `<!DOCTYPE html>
@@ -108,6 +108,15 @@ function switchTab(id){
   document.querySelector('[data-tab="'+id+'"]')?.classList.add("active");
   document.getElementById("panel-"+id)?.classList.add("active");
 }
+document.querySelectorAll("[data-tab]").forEach((button) => {
+  button.addEventListener("click", () => switchTab(button.getAttribute("data-tab") || ""));
+});
+document.querySelectorAll("[data-detail-title]").forEach((item) => {
+  item.addEventListener("click", () => alert("详情: " + (item.getAttribute("data-detail-title") || "")));
+});
+document.querySelectorAll("[data-demo-submit]").forEach((button) => {
+  button.addEventListener("click", () => alert("提交成功！（演示）"));
+});
 </script>
 </body>
 </html>`;

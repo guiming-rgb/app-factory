@@ -16,7 +16,7 @@
 3. `appid` 可使用测试号 / 游客模式（`project.config.json` 默认 `touristappid`）
 4. 编译后模拟器应能打开 Tab 首页
 
-## Supabase（可选）
+## Supabase
 
 在 `app.js` 的 `globalData` 填入（与工厂 `.env.local` 一致），并在微信公众平台配置 **request 合法域名**：
 
@@ -28,6 +28,12 @@ globalData: {
 ```
 
 未配置时页面仍可编译运行，REST 调用会提示未配置。
+
+还必须在 Supabase Dashboard 的 **Authentication → Providers** 开启
+**Anonymous Sign-Ins**。模板首次请求前会匿名登录并缓存 session，PostgREST
+使用 access token；所有表应使用生成 SQL 中基于 `auth.uid()` 的 owner RLS，
+不要简单开放 anon 角色。生产环境建议开启 CAPTCHA、Auth rate limits 和用量告警，
+防止匿名账号被批量创建。未开启匿名登录时请求会返回明确的配置错误。
 
 ## 终端验收（维护者少动手）
 

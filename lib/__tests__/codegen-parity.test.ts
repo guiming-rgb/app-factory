@@ -46,9 +46,14 @@ describe("三栈 Codegen Parity", () => {
 
   it("鸿蒙 codegen 产出包含必要文件", async () => {
     const { generateHarmonyProject } = await import("@/lib/harmony-codegen/generate");
+    const { runHarmonyStructureValidate } = await import("@/lib/sandbox/harmony-structure");
     const result = await generateHarmonyProject(testSpec);
     expect(result.appName).toBe("parity_test");
     expect(result.outputDir).toContain("parity_test");
+    expect(runHarmonyStructureValidate({ appDir: result.outputDir })).toMatchObject({
+      status: "passed",
+      filesChecked: expect.any(Number),
+    });
   });
 
   it("App Spec 校验与三栈口径一致", async () => {

@@ -3,6 +3,7 @@ import path from "path";
 import os from "os";
 
 import type { AppSpec } from "@/lib/app-spec/types";
+import { renderGeneratedSupabaseReadme } from "@/lib/app-spec/supabase-readme";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import {
   formatBackendTargetMarkdown,
@@ -170,7 +171,7 @@ export async function generateFlutterProject(
   );
   await fs.writeFile(
     path.join(appDir, "supabase", "README.md"),
-    `# Supabase 后端配置\n\n本目录包含 App 生产工厂自动生成的数据库迁移脚本。\n\n## 使用方法\n\n1. 登录 [Supabase](https://supabase.com) 控制台\n2. 进入项目 → SQL Editor\n3. 粘贴 \`migrations/001_create_tables.sql\` 内容并执行\n4. 或在本地使用 Supabase CLI: \`supabase db push\`\n\n## 表结构\n\n${ddl.tableNames.length ? ddl.tableNames.map((t) => `- **${t}**`).join("\n") : "（无）"}\n\n## 注意\n\n- 生成代码中引用的 Supabase URL 和 Anon Key 需要在各平台的环境变量中配置\n- RLS 策略默认配置为用户级隔离，可根据需求修改\n`,
+    renderGeneratedSupabaseReadme(ddl.tableNames, { includeCli: true }),
     "utf8"
   );
 
@@ -188,6 +189,29 @@ export async function generateFlutterProject(
   );
 
   const backendTarget = resolveBackendTarget(spec);
+  if (backendTarget.connection) {
+    const envPath = path.join(appDir, "lib/core/config/env.dart");
+    await fs.writeFile(
+      envPath,
+      `/// 项目级 Supabase 配置；仍可用 --dart-define 覆盖。
+class Env {
+  static const supabaseUrl = String.fromEnvironment(
+    "SUPABASE_URL",
+    defaultValue: ${JSON.stringify(backendTarget.connection.url)},
+  );
+
+  static const supabaseAnonKey = String.fromEnvironment(
+    "SUPABASE_ANON_KEY",
+    defaultValue: ${JSON.stringify(backendTarget.connection.anonKey)},
+  );
+
+  static bool get hasSupabase =>
+      supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
+}
+`,
+      "utf8",
+    );
+  }
   await fs.writeFile(
     path.join(appDir, "BACKEND.md"),
     formatBackendTargetMarkdown(spec, backendTarget),

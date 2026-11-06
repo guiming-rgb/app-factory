@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { readArtifactFile } from "@/lib/codegen/artifacts";
+import { getCodegenRun } from "@/lib/codegen/runs";
 
 export const runtime = "nodejs";
 
@@ -26,6 +27,11 @@ export async function GET(
     }>(projectId, "id");
     if (!access.ok) {
       return access.response;
+    }
+
+    const run = await getCodegenRun(runId);
+    if (!run || run.project_id !== projectId) {
+      return NextResponse.json({ error: "codegen 记录不存在" }, { status: 404 });
     }
 
     const relativePath = `${runId}/supabase_migration.sql`;

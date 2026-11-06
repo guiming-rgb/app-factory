@@ -5,10 +5,6 @@ import {
   primaryKeyField,
   supabaseSelectColumns
 } from "@/lib/app-spec/entity-scaffold";
-import {
-  escapeHarmonyStringLiteral,
-  resolveHarmonySupabaseForCodegen
-} from "./supabase-env";
 
 export const HARMONY_ENTITY_DETAIL_ROUTE = "pages/EntityDetail";
 export const HARMONY_ENTITY_DETAIL_COMPONENT = "EntityDetail";
@@ -30,15 +26,8 @@ export function emitHarmonyEntityDetailEts(entity: AppSpecEntity): string {
     )
     .join(",\n");
 
-  const supabase = resolveHarmonySupabaseForCodegen();
-  const supabaseUrl = escapeHarmonyStringLiteral(supabase.url);
-  const supabaseKey = escapeHarmonyStringLiteral(supabase.anonKey);
-
-  return `import http from '@ohos.net.http';
+  return `import { SupabaseConfig } from '../utils/SupabaseConfig';
 import router from '@ohos.router';
-
-const SUPABASE_URL: string = '${supabaseUrl}'
-const SUPABASE_ANON_KEY: string = '${supabaseKey}'
 
 @Entry
 @Component
@@ -71,7 +60,7 @@ ${fieldLines}
   }
 
   private supabaseReady(): boolean {
-    return SUPABASE_URL.length > 0 && SUPABASE_ANON_KEY.length > 0
+    return SupabaseConfig.isConfigured()
   }
 
   async loadRecord(recordId: string): Promise<void> {
@@ -81,32 +70,17 @@ ${fieldLines}
     }
     this.loading = true
     this.loadError = ''
-    const httpRequest = http.createHttp()
     const filter = encodeURIComponent(this.pkField + '=eq.' + recordId)
-    const url =
-      SUPABASE_URL.replace(/\\/$/, '') +
-      '/rest/v1/' +
+    const path =
       this.tableName +
       '?select=' +
       encodeURIComponent(this.selectCols) +
       '&' +
       filter
     try {
-      const res = await httpRequest.request(url, {
-        method: http.RequestMethod.GET,
-        header: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: 'Bearer ' + SUPABASE_ANON_KEY,
-          'Content-Type': 'application/json',
-          Accept: 'application/json'
-        },
-        expectDataType: http.HttpDataType.STRING,
-        connectTimeout: 15000,
-        readTimeout: 15000
-      })
-      if (res.responseCode === 200 && res.result) {
-        const raw = res.result as string
-        const rows = JSON.parse(raw) as Array<Record<string, Object>>
+      const result = await SupabaseConfig.request(path)
+      const rows = result as Array<Record<string, Object>>
+      if (Array.isArray(rows)) {
         const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null
         if (row) {
           const titleVal =
@@ -127,12 +101,11 @@ ${fieldLines}
           this.loadError = '未找到记录'
         }
       } else {
-        this.loadError = 'HTTP ' + res.responseCode
+        this.loadError = 'Supabase 返回格式错误'
       }
-    } catch (_e) {
-      this.loadError = '加载失败'
+    } catch (e) {
+      this.loadError = String(e)
     } finally {
-      httpRequest.destroy()
       this.loading = false
     }
   }

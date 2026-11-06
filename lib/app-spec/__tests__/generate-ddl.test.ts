@@ -35,8 +35,13 @@ describe("generateCreateTableDDL", () => {
     expect(ddl.createTables).toContain("id uuid default gen_random_uuid() primary key");
     expect(ddl.createTables).toContain("title text");
     expect(ddl.createTables).toContain("score integer");
+    expect(ddl.createTables).toContain(
+      "owner_id uuid not null default auth.uid() references auth.users(id)"
+    );
     expect(ddl.createTables).toContain("created_at timestamptz default now()");
     expect(ddl.rlsPolicies).toContain("enable row level security");
+    expect(ddl.rlsPolicies).toContain("auth.uid() = owner_id");
+    expect(ddl.rlsPolicies).not.toContain("auth.role() = 'authenticated'");
   });
 
   it("应生成带 user_id 的 CRUD 四策略", () => {
@@ -52,6 +57,9 @@ describe("generateCreateTableDDL", () => {
     expect(ddl.rlsPolicies).toContain("用户可插入自己的item");
     expect(ddl.rlsPolicies).toContain("用户可更新自己的item");
     expect(ddl.rlsPolicies).toContain("用户可删除自己的item");
+    expect(ddl.createTables).toContain(
+      "user_id uuid not null default auth.uid() references auth.users(id)"
+    );
   });
 
   it("应生成 owner_id 作为用户字段", () => {
@@ -62,6 +70,22 @@ describe("generateCreateTableDDL", () => {
       ]}]
     }));
     expect(ddl.rlsPolicies).toContain("auth.uid() = owner_id");
+    expect(ddl.createTables).toContain(
+      "owner_id uuid not null default auth.uid() references auth.users(id)"
+    );
+  });
+
+  it("已有系统时间字段时不应重复生成", () => {
+    const ddl = generateCreateTableDDL(makeSpec({
+      entities: [{ name: "note", fields: [
+        { name: "id", type: "uuid", primary: true },
+        { name: "created_at", type: "datetime" },
+        { name: "updated_at", type: "datetime" }
+      ]}]
+    }));
+
+    expect(ddl.createTables.match(/\bcreated_at\b/g)).toHaveLength(1);
+    expect(ddl.createTables.match(/\bupdated_at\b/g)).toHaveLength(1);
   });
 
   it("应生成外键关系", () => {
@@ -88,6 +112,7 @@ describe("generateCreateTableDDL", () => {
     expect(ddl.createTables).toContain("create table if not exists chat_rooms");
     expect(ddl.createTables).toContain("create table if not exists chat_messages");
     expect(ddl.rlsPolicies).toContain("Realtime");
+    expect(ddl.rlsPolicies).not.toContain("公开可查看");
   });
 
   it("map screen 应自动生成点位表", () => {
@@ -98,6 +123,10 @@ describe("generateCreateTableDDL", () => {
     expect(ddl.tableNames).toContain("places");
     expect(ddl.createTables).toContain("latitude double precision");
     expect(ddl.createTables).toContain("longitude double precision");
+    expect(ddl.createTables).toContain(
+      "owner_id uuid not null default auth.uid() references auth.users(id)"
+    );
+    expect(ddl.rlsPolicies).not.toContain("using (true)");
   });
 
   it("banking/insurance screen 应自动生成金融表", () => {

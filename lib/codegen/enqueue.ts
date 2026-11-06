@@ -36,6 +36,9 @@ export async function enqueueCodegenJob(input: {
       projectId: input.projectId,
       target: input.target
     });
+    if (!run.executionClaimed) {
+      return run;
+    }
     const msg = `${preflight.message}${preflight.hint ? ` · ${preflight.hint}` : ""}`;
     await markCodegenRunFailed(run.id, msg.slice(0, 4000));
     throw new Error(msg);
@@ -45,6 +48,9 @@ export async function enqueueCodegenJob(input: {
     projectId: input.projectId,
     target: input.target
   });
+  if (!run.executionClaimed) {
+    return run;
+  }
 
   try {
     await inngest.send({

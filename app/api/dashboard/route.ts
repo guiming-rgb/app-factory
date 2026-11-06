@@ -1,17 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getGlobalUsageStats } from "@/lib/usage-dashboard";
-import { requireAuth } from "@/lib/auth/require-auth";
+import { requireAdmin } from "@/lib/auth/require-admin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * GET: 全局用量仪表盘数据（需要登录）
+ * GET: 全局用量仪表盘数据（仅管理员）
  */
 export async function GET(req: NextRequest) {
-  const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  const auth = await requireAdmin();
+  if (!auth.ok) return auth.response;
 
   try {
     const daysParam = req.nextUrl.searchParams.get("days");

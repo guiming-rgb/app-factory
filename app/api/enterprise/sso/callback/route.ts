@@ -6,7 +6,7 @@
  * Handles the IdP callback after a SAML or OIDC authentication flow.
  * Expects:
  *   - workspaceId: the workspace the user is authenticating for
- *   - code: authorization code (OIDC) or SAML response
+ *   - id_token: cryptographically verified OIDC identity token
  *   - RelayState (optional): base64-encoded JSON with workspace info
  *
  * Returns a JWT token and user info on success.
@@ -25,10 +25,10 @@ export const dynamic = "force-dynamic";
  * Accepts both JSON body and form-encoded POST (standard OIDC callback).
  *
  * JSON body:
- *   { workspaceId: string, code: string, email?: string, name?: string }
+ *   { workspaceId: string, id_token: string }
  *
  * Form-encoded (OIDC standard):
- *   code: string
+ *   id_token: string
  *   state: string (JSON-encoded workspace info)
  */
 export async function POST(req: NextRequest) {
@@ -36,14 +36,13 @@ export async function POST(req: NextRequest) {
     const contentType = req.headers.get("content-type") || "";
 
     let workspaceId: string;
-    let code: string;
-    let email: string | undefined;
-    let name: string | undefined;
+    let idToken: string;
 
     if (contentType.includes("application/x-www-form-urlencoded")) {
-      // OIDC / SAML HTTP-POST binding
+      // OIDC form_post response. SAML remains fail-closed until assertion
+      // signature validation is implemented.
       const formData = await req.formData();
-      code = String(formData.get("code") || formData.get("SAMLResponse") || "");
+      idToken = String(formData.get("id_token") || "");
 
       // Extract state/RelayState
       const stateRaw = String(
@@ -62,22 +61,17 @@ export async function POST(req: NextRequest) {
       // JSON body
       const body = (await req.json()) as Record<string, unknown>;
       workspaceId = String(body.workspaceId || "");
-      code = String(body.code || "");
-      email = body.email ? String(body.email) : undefined;
-      name = body.name ? String(body.name) : undefined;
+      idToken = String(body.id_token || "");
     }
 
-    if (!workspaceId || !code) {
+    if (!workspaceId || !idToken) {
       return NextResponse.json(
-        { error: "缺少必要参数: workspaceId, code" },
+        { error: "缺少必要参数: workspaceId, id_token" },
         { status: 400 }
       );
     }
 
-    const result = await handleSSOCallback(workspaceId, code, {
-      email,
-      name,
-    });
+    const result = await handleSSOCallback(workspaceId, idToken);
 
     const wantsRedirect = req.headers.get("accept")?.includes("text/html");
     if (wantsRedirect) {
@@ -102,13 +96,12 @@ export async function POST(req: NextRequest) {
  *
  * Query params:
  *   workspaceId: string (from state)
- *   code or SAMLResponse: string
+ *   id_token: string
  */
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
-    const code =
-      searchParams.get("code") || searchParams.get("SAMLResponse") || "";
+    const idToken = searchParams.get("id_token") || "";
     const stateRaw = searchParams.get("state") || searchParams.get("RelayState") || "";
 
     let workspaceId: string;
@@ -122,14 +115,14 @@ export async function GET(req: NextRequest) {
       workspaceId = stateRaw;
     }
 
-    if (!workspaceId || !code) {
+    if (!workspaceId || !idToken) {
       return NextResponse.json(
-        { error: "Invalid callback: missing workspaceId or code" },
+        { error: "Invalid callback: missing workspaceId or id_token" },
         { status: 400 }
       );
     }
 
-    const result = await handleSSOCallback(workspaceId, code);
+    const result = await handleSSOCallback(workspaceId, idToken);
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
     return buildSsoRedirectResponse(result.token, appUrl);

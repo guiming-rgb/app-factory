@@ -117,7 +117,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const auth = await requireWorkspaceMember(body.workspaceId);
+    const auth = await requireWorkspaceMember(body.workspaceId, {
+      requireAdminRole: true,
+    });
     if (!auth.ok) return auth.response;
 
     // ── 记录用量 ──

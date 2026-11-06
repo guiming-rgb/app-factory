@@ -13,6 +13,8 @@
     "research:phase0": "npx tsx lib/research/cli.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "eval:spec:golden": "vitest run lib/app-spec/__tests__/golden-eval.test.ts --reporter=verbose",
+    "eval:spec:candidates": "tsx scripts/evaluate-app-spec-golden.ts",
     "test:e2e": "playwright test",
     "test:e2e:audit": "playwright test e2e/admin-onboarding.spec.ts",
     "docs:dev": "vitepress dev docs-site",

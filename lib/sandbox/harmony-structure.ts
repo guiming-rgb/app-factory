@@ -11,9 +11,19 @@ export type HarmonyStructureResult = {
 
 const REQUIRED = [
   "AppScope/app.json5",
+  "AppScope/resources/base/element/string.json",
+  "AppScope/resources/base/media/app_icon.svg",
+  "hvigor/hvigor-config.json5",
+  "hvigorfile.ts",
+  "entry/build-profile.json5",
+  "entry/hvigorfile.ts",
+  "entry/oh-package.json5",
   "entry/src/main/module.json5",
   "entry/src/main/ets/pages/Index.ets",
   "entry/src/main/ets/entryability/EntryAbility.ets",
+  "entry/src/main/resources/base/element/color.json",
+  "entry/src/main/resources/base/element/string.json",
+  "entry/src/main/resources/base/media/icon.svg",
   "oh-package.json5",
   "build-profile.json5"
 ];

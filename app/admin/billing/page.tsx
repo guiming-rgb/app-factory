@@ -10,7 +10,7 @@ interface Subscription {
   workspace_id?: string;
   plan_id: string;
   status: string;
-  amount: number;
+  amount?: number;
   currency?: string;
   current_period_start?: string;
   current_period_end?: string;
@@ -22,7 +22,8 @@ interface PricingPlan {
   id: string;
   name: string;
   tier: string;
-  price: number;
+  priceMonthly: number;
+  priceYearly: number;
   limits: Record<string, number>;
   features: string[];
 }
@@ -67,14 +68,16 @@ export default function AdminBillingPage() {
 
   // Calculate revenue stats
   const activeSubs = subscriptions.filter((s) => s.status === 'active');
-  const totalMRR = activeSubs.reduce((sum, s) => sum + (s.amount ?? 0), 0);
+  const planPrice = (planId: string) =>
+    plans.find((plan) => plan.id === planId)?.priceMonthly ?? 0;
+  const totalMRR = activeSubs.reduce((sum, s) => sum + planPrice(s.plan_id), 0);
   const totalARR = totalMRR * 12;
 
   const churnRate =
     subscriptions.length > 0
       ? (
           (subscriptions.filter(
-            (s) => s.status === 'cancelled' || s.status === 'incomplete'
+            (s) => s.status === 'canceled' || s.status === 'incomplete'
           ).length /
             subscriptions.length) *
           100
@@ -102,7 +105,7 @@ export default function AdminBillingPage() {
       sortable: true,
       render: (item) => (
         <span className="text-sm font-medium text-gray-900">
-          ¥{(item.amount ?? 0).toLocaleString()}
+          ¥{(planPrice(item.plan_id) / 100).toLocaleString()}
         </span>
       ),
     },
@@ -134,7 +137,7 @@ export default function AdminBillingPage() {
       <div className="mb-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
         <StatsCard
           title="月经常性收入 (MRR)"
-          value={`¥${totalMRR.toLocaleString()}`}
+          value={`¥${(totalMRR / 100).toLocaleString()}`}
           loading={loading}
           icon={
             <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor">
@@ -144,7 +147,7 @@ export default function AdminBillingPage() {
         />
         <StatsCard
           title="年经常性收入 (ARR)"
-          value={`¥${totalARR.toLocaleString()}`}
+          value={`¥${(totalARR / 100).toLocaleString()}`}
           loading={loading}
         />
         <StatsCard
@@ -191,7 +194,7 @@ export default function AdminBillingPage() {
               >
                 <h3 className="text-lg font-bold text-gray-950">{plan.name}</h3>
                 <p className="mt-1 text-3xl font-bold text-gray-950">
-                  ¥{plan.price}
+                  ¥{plan.priceMonthly / 100}
                   <span className="text-base font-normal text-gray-400">
                     /月
                   </span>
@@ -219,7 +222,7 @@ export default function AdminBillingPage() {
             订阅列表 ({subscriptions.length})
           </h2>
           <div className="flex items-center gap-2">
-            {(['all', 'active', 'trialing', 'cancelled'] as const).map((s) => (
+            {(['all', 'active', 'trialing', 'canceled'] as const).map((s) => (
               <button
                 key={s}
                 onClick={() => setActiveFilter(s)}

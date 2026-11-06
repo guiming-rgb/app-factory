@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
     }
     if (type === "subscriptions") {
       const { data, error } = await supabase
-        .from("subscriptions")
+        .from("workspace_subscriptions")
         .select("*")
         .order("created_at", { ascending: false })
         .limit(50);
@@ -59,9 +59,10 @@ export async function GET(req: NextRequest) {
       }
 
       const { count: subs, error: subsError } = await supabase
-        .from("subscriptions")
+        .from("workspace_subscriptions")
         .select("*", { count: "exact", head: true })
-        .eq("tier", "pro");
+        .eq("plan_id", "pro")
+        .in("status", ["active", "trialing"]);
       if (subsError) {
         return NextResponse.json({ error: subsError.message }, { status: 500 });
       }
@@ -101,7 +102,12 @@ export async function PATCH(req: NextRequest) {
     if (patch.tier && !["free", "pro", "enterprise"].includes(String(patch.tier))) {
       return NextResponse.json({ error: "无效的 tier 值" }, { status: 400 });
     }
-    await getSupabaseAdmin().from("user_quotas").upsert({ user_id: userId, ...patch });
+    const { error } = await getSupabaseAdmin()
+      .from("user_quotas")
+      .upsert({ user_id: userId, ...patch });
+    if (error) {
+      throw new Error(`写入用户配额失败：${error.message}`);
+    }
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("[PATCH /api/admin]", err);

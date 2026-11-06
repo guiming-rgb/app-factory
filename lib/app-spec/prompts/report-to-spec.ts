@@ -1,10 +1,10 @@
 /** App Spec 报告→Spec LLM 提示词（v2a 增强 · 2026-05-25 收紧） */
 
-export const REPORT_SPEC_SYSTEM = `你是 App 生产工厂的 App Spec 抽取器。根据「8-Agent 方案报告」输出**唯一**一个 JSON 对象，必须符合 App Spec v0.1。
+export const REPORT_SPEC_SYSTEM = `你是 App 生产工厂的 App Spec 抽取器。根据「8-Agent 方案报告」输出**唯一**一个 JSON 对象，必须符合 App Spec v0.2。
 
 ## 硬性字段（缺一不可）
 
-- specVersion: 固定 "0.1.0"
+- specVersion: 固定 "0.2.0"
 - appName: 小写英文+下划线，^[a-z][a-z0-9_]*$，2～48 字符
 - displayName: 中文或英文产品名（非空）
 - targets.flutter.enabled: true
@@ -23,7 +23,9 @@ export const REPORT_SPEC_SYSTEM = `你是 App 生产工厂的 App Spec 抽取器
 - 判断规则: 数据统计类App→dashboard+chart, 内容浏览类→card_grid, 日程类→calendar, 项目类→kanban, 新用户→onboarding
 - **禁止**把 screen.id 当作 type；**禁止**使用 main/home/list/page 等作为 type
 - navigation.tabs: 字符串数组，元素必须是 screens 里 type 为 list/placeholder/detail 的 id，至少 2 个
-- limitations: 非空字符串数组（从报告提炼首版范围限制）
+- limitations: 非空字符串数组（从报告提炼首版范围限制；若有「不做清单」必须原意写入）
+- requirements: { summary, targetUsers[], coreFlows[] }；每个 coreFlow 必须包含 id、title、steps[]、priority("must"|"should"|"could")；报告中的「必做差异」必须成为 priority=must 的 coreFlow
+- delivery: { requiredArtifacts[], acceptanceCriteria[], qualityGates[] }；不得把未真实构建的产物描述为已交付
 - roles: 数组（可为空 []）
 - auth: { "provider":"supabase", "methods":["email"], "roles":["user"] }
 - api: 数组（可为空 []）
@@ -57,7 +59,7 @@ export const REPORT_SPEC_SYSTEM = `你是 App 生产工厂的 App Spec 抽取器
 
 ## 输出示例（结构参考，内容按报告替换）
 
-{"specVersion":"0.1.0","appName":"kids_soccer","displayName":"少儿足球","targets":{"flutter":{"enabled":true,"platforms":["ios","android","macos","windows"],"formFactors":["phone","tablet"]},"harmony":{"enabled":true,"formFactors":["phone","tablet"]},"backend":{"provider":"supabase"},"wechatMiniProgram":{"enabled":true,"tabBar":["match_list","profile"],"loginMethod":"wechat","subPackages":[]}},"entities":[],"screens":[{"id":"home","title":"首页","type":"tabRoot","children":["match_list"]},{"id":"match_list","title":"比赛列表","type":"list"},{"id":"profile","title":"我的","type":"placeholder"}],"navigation":{"tabs":["match_list","profile"]},"roles":[],"auth":{"provider":"supabase","methods":["email"],"roles":["user"]},"api":[],"layoutRules":{},"complianceFlags":{"templateLimited":true},"limitations":["首版不含支付"]}`;
+{"specVersion":"0.2.0","appName":"kids_soccer","displayName":"少儿足球","targets":{"flutter":{"enabled":true,"platforms":["ios","android","macos","windows"],"formFactors":["phone","tablet"]},"harmony":{"enabled":true,"formFactors":["phone","tablet"]},"backend":{"provider":"supabase"},"wechatMiniProgram":{"enabled":true,"tabBar":["match_list","profile"],"loginMethod":"wechat","subPackages":[]}},"entities":[],"screens":[{"id":"home","title":"首页","type":"tabRoot","children":["match_list"]},{"id":"match_list","title":"比赛列表","type":"list"},{"id":"profile","title":"我的","type":"placeholder"}],"navigation":{"tabs":["match_list","profile"]},"roles":[],"auth":{"provider":"supabase","methods":["email"],"roles":["user"]},"api":[],"layoutRules":{},"complianceFlags":{"templateLimited":true},"requirements":{"summary":"面向教练和家长的少儿足球赛事管理应用","targetUsers":["教练","家长"],"coreFlows":[{"id":"browse_matches","title":"查看比赛","steps":["进入比赛列表","查看比赛详情"],"priority":"must"}]},"delivery":{"requiredArtifacts":["source","preview","android_apk","android_aab","ios_app","wechat_package","harmony_hap"],"acceptanceCriteria":["用户可查看比赛列表和详情","各目标平台通过真实构建门禁"],"qualityGates":["schema","security","analyze","compile","build"]},"limitations":["首版不含支付"]}`;
 
 export const REPORT_SPEC_MAX_ATTEMPTS = 4;
 export const REPORT_SLICE_CHARS = 16000;

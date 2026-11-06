@@ -73,6 +73,10 @@ export async function middleware(request: NextRequest) {
 
   // 生成 per-request nonce（CSP）
   const nonce = generateNonce();
+  const csp = buildCSPHeader(nonce);
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", csp);
 
   // API 限流（Supabase 持久化，按 IP 分桶 — P2-H6）
   if (pathname.startsWith("/api")) {
@@ -98,28 +102,31 @@ export async function middleware(request: NextRequest) {
       });
   }
 
-  let response: NextResponse = NextResponse.next();
+  let response: NextResponse = NextResponse.next({
+    request: { headers: requestHeaders }
+  });
 
   // 安全头
   for (const [header, value] of Object.entries(SECURITY_HEADERS)) {
     response.headers.set(header, value);
   }
   // CSP with per-request nonce
-  response.headers.set("Content-Security-Policy", buildCSPHeader(nonce));
+  response.headers.set("Content-Security-Policy", csp);
   response.headers.set("x-nonce", nonce);
 
   if (!isAuthEnabled()) {
     return response;
   }
 
-  const session = await updateSession(request);
+  const session = await updateSession(request, requestHeaders);
   response = session.response ?? response;
 
   // 重新设置安全头（updateSession 可能覆盖了）
   for (const [header, value] of Object.entries(SECURITY_HEADERS)) {
     response.headers.set(header, value);
   }
-  response.headers.set("Content-Security-Policy", buildCSPHeader(nonce));
+  response.headers.set("Content-Security-Policy", csp);
+  response.headers.set("x-nonce", nonce);
 
   const user = session.user;
 
@@ -136,7 +143,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  if (user && (pathname === "/login" || pathname === "/signup")) {
+  if (user && (pathname === "/login" || pathname === "/signup" || pathname === "/register")) {
     const rawNext = request.nextUrl.searchParams.get("next") || "";
     // ✅ 安全的重定向路径验证
     const destPath = safeRedirectPath(rawNext, "/projects");
@@ -152,17 +159,12 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/api/:path*",
-    "/projects/:path*",
-    "/admin/:path*",
-    "/onboarding",
-    "/login",
-    "/signup",
-    "/register",
-    "/auth/:path*",
-    "/dashboard",
-    "/health",
-    "/privacy",
-    "/terms",
+    {
+      source: "/((?!_next/static|_next/image|favicon.ico).*)",
+      missing: [
+        { type: "header", key: "next-router-prefetch" },
+        { type: "header", key: "purpose", value: "prefetch" }
+      ]
+    }
   ],
 };

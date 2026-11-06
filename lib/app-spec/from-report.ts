@@ -11,9 +11,13 @@ import {
   REPORT_SPEC_SYSTEM
 } from "./prompts/report-to-spec";
 import type { AppSpec } from "./types";
+import { absorbResearchFromIdea } from "@/lib/research/inject-spec";
 import { validateAppSpec } from "./validate";
 
-export type SpecBuildSource = "report-llm" | "title-heuristic";
+export type SpecBuildSource =
+  | "report-llm"
+  | "title-heuristic"
+  | "user-edited";
 
 export type SpecBuildResult = {
   spec: AppSpec;
@@ -86,7 +90,7 @@ async function extractSpecFromReportOnce(
     throw new Error(`App Spec 校验失败：${validation.errors.join("; ")}`);
   }
 
-  const spec: AppSpec = {
+  const spec: AppSpec = absorbResearchFromIdea({
     ...validation.spec,
     sourceProjectId: project.id,
     metadata: {
@@ -94,7 +98,7 @@ async function extractSpecFromReportOnce(
       generatedBy: "app-factory-report-to-spec",
       locale: "zh-CN"
     }
-  };
+  }, project.idea, project.title);
 
   return { spec, source: "report-llm" };
 }
@@ -166,7 +170,7 @@ export async function buildSpecForProject(
       const message = err instanceof Error ? err.message : String(err);
       const fallback = buildMinimalSpecFromProject(project);
       return {
-        spec: fallback,
+        spec: absorbResearchFromIdea(fallback, project.idea, project.title),
         source: "title-heuristic",
         warning: `报告→Spec 失败，已回退标题启发式：${message}`
       };

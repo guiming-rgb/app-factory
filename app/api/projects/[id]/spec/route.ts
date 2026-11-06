@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { buildSpecForProject } from "@/lib/app-spec/from-report";
+import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { assessSpecQuality } from "@/lib/app-spec/spec-quality";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
@@ -9,13 +9,11 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 export const runtime = "nodejs";
 
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   try {
     const projectId = params.id;
-    const sourceParam = req.nextUrl.searchParams.get("source");
-    const preferReport = sourceParam !== "title";
 
     const access = await fetchProjectWithAccess<{
       id: string;
@@ -30,30 +28,13 @@ export async function GET(
     }
     const project = access.project;
 
-    if (sourceParam === "title") {
-      const { buildMinimalSpecFromProject } = await import(
-        "@/lib/app-spec/from-project"
-      );
-      return NextResponse.json({
-        spec: buildMinimalSpecFromProject({
-          id: project.id,
-          title: project.title ?? "未命名",
-          idea: project.idea
-        }),
-        source: "title-heuristic",
-        specOverride: project.spec_override ?? null
-      });
-    }
-
-    const result = await buildSpecForProject(
-      {
-        id: project.id,
-        title: project.title ?? "未命名",
-        idea: project.idea,
-        final_report: project.final_report
-      },
-      { preferReport }
-    );
+    const result = await resolveSpecForCodegen({
+      id: project.id,
+      title: project.title ?? "未命名",
+      idea: project.idea,
+      final_report: project.final_report,
+      spec_override: project.spec_override
+    });
 
     return NextResponse.json({
       spec: result.spec,

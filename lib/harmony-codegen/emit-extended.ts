@@ -34,7 +34,7 @@ export function emitHarmonyDashboard(screen: AppSpecScreen, spec: AppSpec): stri
     ? numericFields.map((f: { name: string }) => `      Row() { StatCard({ label: '${escapeString(f.name)}', value: (this.summary['${escapeString(f.name)}'] ?? 0).toString() }) }`).join("\n")
     : `      Row() { StatCard({ label: '总记录', value: (this.summary['total'] ?? 0).toString() }) }`;
 
-  return `import { http } from '@kit.NetworkKit';
+  return `import { SupabaseConfig } from '../utils/SupabaseConfig';
 import { promptAction } from '@kit.ArkUI';
 
 @Component
@@ -68,12 +68,7 @@ struct DashboardPage {
   async loadSummary() {
     this.loading = true;
     try {
-      const BASE = 'https://your-project.supabase.co';
-      const ANON = 'your-anon-key';
-      const resp = await http.createHttp().request(
-        BASE + '/rest/v1/${table}?select=count',
-        { method: http.RequestMethod.GET, header: { apikey: ANON, Authorization: 'Bearer ' + ANON } }
-      );
+      await SupabaseConfig.request('${table}?select=count');
       this.loading = false;
     } catch (e) {
       this.error = '加载失败';
@@ -129,7 +124,7 @@ export function emitHarmonyCardGrid(screen: AppSpecScreen, spec: AppSpec): strin
     f.type === "image" || f.name.includes("image") || f.name.includes("thumb")
   );
 
-  return `import { http } from '@kit.NetworkKit';
+  return `import { SupabaseConfig } from '../utils/SupabaseConfig';
 
 @Component
 struct GridCard {
@@ -174,13 +169,8 @@ struct CardGridPage {
   async loadItems() {
     this.loading = true;
     try {
-      const BASE = 'https://your-project.supabase.co';
-      const ANON = 'your-anon-key';
-      const resp = await http.createHttp().request(
-        BASE + '/rest/v1/${table}?select=*&order=created_at.desc&limit=50',
-        { method: http.RequestMethod.GET, header: { apikey: ANON, Authorization: 'Bearer ' + ANON } }
-      );
-      this.items = JSON.parse((resp.result as string) || '[]');
+      const result = await SupabaseConfig.request('${table}?select=*&order=created_at.desc&limit=50');
+      this.items = (result as Array<Record<string, Object>>) || [];
     } catch (e) { console.error('load failed', e); }
     this.loading = false;
   }
@@ -230,7 +220,9 @@ export function emitHarmonyCalendar(screen: AppSpecScreen, spec: AppSpec): strin
   )?.name ?? "created_at";
   const tf = titleField(entity);
 
-  return `@Entry
+  return `import { SupabaseConfig } from '../utils/SupabaseConfig';
+
+@Entry
 @Component
 struct CalendarPage {
   @State currentYear: number = new Date().getFullYear();
@@ -243,13 +235,8 @@ struct CalendarPage {
 
   async loadEvents() {
     try {
-      const BASE = 'https://your-project.supabase.co';
-      const ANON = 'your-anon-key';
-      const resp = await http.createHttp().request(
-        BASE + '/rest/v1/${table}?select=*&order=${dateField}.asc&limit=200',
-        { method: http.RequestMethod.GET, header: { apikey: ANON, Authorization: 'Bearer ' + ANON } }
-      );
-      this.allEvents = JSON.parse((resp.result as string) || '[]');
+      const result = await SupabaseConfig.request('${table}?select=*&order=${dateField}.asc&limit=200');
+      this.allEvents = (result as Array<Record<string, Object>>) || [];
     } catch (e) { console.error('load failed', e); }
   }
 
@@ -349,17 +336,15 @@ struct CalendarPage {
 export function emitHarmonyChart(screen: AppSpecScreen): string {
   const t = escapeString(screen.title);
   return [
-    'import { http } from "@kit.NetworkKit";',
+    'import { SupabaseConfig } from "../utils/SupabaseConfig";',
     '',
     '@Entry @Component struct ChartPage {',
     '  @State data: Array<{label:string,value:number}> = [];',
     '  aboutToAppear() { this.loadData(); }',
     '  async loadData() {',
     '    try {',
-    '      const BASE="https://your-project.supabase.co"; const ANON="your-anon-key";',
-    '      const resp = await http.createHttp().request(BASE+"/rest/v1/items?limit=100",',
-    '        {method:http.RequestMethod.GET,header:{apikey:ANON,Authorization:"Bearer "+ANON}});',
-    '      const rows = JSON.parse((resp.result as string)||"[]");',
+    '      const result = await SupabaseConfig.request("items?limit=100");',
+    '      const rows = (result as Array<Record<string,Object>>) || [];',
     '      const map:Record<string,number>={};',
     '      for(const r of rows){const k=r["category"]||"其他";map[k]=(map[k]||0)+1}',
     '      this.data = Object.entries(map).map(([k,v])=>({label:k,value:v}));',
@@ -385,7 +370,7 @@ export function emitHarmonyChart(screen: AppSpecScreen): string {
 export function emitHarmonyKanban(screen: AppSpecScreen): string {
   const t = escapeString(screen.title);
   return [
-    'import { http } from "@kit.NetworkKit";',
+    'import { SupabaseConfig } from "../utils/SupabaseConfig";',
     '',
     'const COLS=[{key:"todo",label:"待办",color:"#3B82F6"},{key:"in_progress",label:"进行中",color:"#F59E0B"},{key:"done",label:"已完成",color:"#10B981"}];',
     '',
@@ -394,12 +379,10 @@ export function emitHarmonyKanban(screen: AppSpecScreen): string {
     '  aboutToAppear() { this.load(); }',
     '  async load() {',
     '    try {',
-    '      const BASE="https://your-project.supabase.co"; const ANON="your-anon-key";',
-    '      const resp = await http.createHttp().request(BASE+"/rest/v1/items?select=*&limit=50",',
-    '        {method:http.RequestMethod.GET,header:{apikey:ANON,Authorization:"Bearer "+ANON}});',
-    '      const items = JSON.parse((resp.result as string)||"[]");',
+    '      const result = await SupabaseConfig.request("items?select=*&limit=50");',
+    '      const items = (result as Array<Record<string,Object>>) || [];',
     '      this.cols = COLS.map(c=>({...c,items:items.filter((i:Record<string,Object>)=>(i["status"]||"todo")===c.key)}));',
-    '    } catch(e) {}',
+    '    } catch(e) { console.error("Kanban Supabase failed", String(e)); }',
     '  }',
     '  build() {',
     '    Column() {',
@@ -504,11 +487,13 @@ export function emitHarmonyPayment(): string {
   @State amount: string = "";
   @State method: string = "stripe";
   @State paying: boolean = false;
+  @State paymentMessage: string = "";
 
   async onPay() {
     const amt = parseFloat(this.amount);
     if (!amt || amt <= 0) return;
     this.paying = true;
+    this.paymentMessage = "";
     try {
       await paymentService.create({
         amount: amt,
@@ -519,8 +504,10 @@ export function emitHarmonyPayment(): string {
       });
       this.amount = "";
       this.paying = false;
+      this.paymentMessage = "订单已创建，待支付通道确认";
     } catch (_e) {
       this.paying = false;
+      this.paymentMessage = "订单创建失败";
     }
   }
 
@@ -547,6 +534,9 @@ export function emitHarmonyPayment(): string {
         .type(ButtonType.Capsule).width("100%")
         .enabled(!this.paying && this.amount.length > 0)
         .onClick(() => { this.onPay(); })
+      if (this.paymentMessage.length > 0) {
+        Text(this.paymentMessage).fontSize(14).fontColor("#6B7280").margin({ top: 12 })
+      }
     }.width("100%").height("100%")
   }
 }`;

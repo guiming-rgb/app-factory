@@ -29,7 +29,7 @@ test.describe("Admin Onboarding", () => {
 
     // 应存在 CTA 按钮（匹配常见 CTA 文本：创建 / 开始 / 注册 / Get Started 等）
     const ctaButton = page.locator(
-      'a[href="/register"], a[href="/login"], a[href="/projects"], ' +
+      'a[href="/signup"], a[href="/login"], a[href="/projects"], ' +
       'button:has-text("创建"), button:has-text("开始"), ' +
       'a:has-text("创建"), a:has-text("开始"), a:has-text("Get Started")'
     );
@@ -74,8 +74,8 @@ test.describe("Admin Onboarding", () => {
   // 注册页
   // ===============================================================
 
-  test("Test 3: Navigate to /register, check form renders", async ({ page }) => {
-    await page.goto(`${BASE_URL}/register`, { waitUntil: "networkidle" });
+  test("Test 3: Navigate to /signup, check canonical form renders", async ({ page }) => {
+    await page.goto(`${BASE_URL}/signup`, { waitUntil: "networkidle" });
 
     await expect(page.locator("main")).toBeVisible({ timeout: 10000 });
 

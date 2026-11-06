@@ -9,7 +9,9 @@ describe("buildMinimalSpecFromProject", () => {
       idea: "记录比赛和查看球员"
     });
 
-    expect(spec.specVersion).toBe("0.1.0");
+    expect(spec.specVersion).toBe("0.2.0");
+    expect(spec.requirements?.coreFlows.length).toBeGreaterThan(0);
+    expect(spec.delivery?.qualityGates).toContain("build");
     expect(spec.displayName).toBe("少儿足球");
     expect(spec.appName).toMatch(/^[a-z][a-z0-9_]*$/);
     expect(spec.screens.length).toBeGreaterThanOrEqual(3);
@@ -31,6 +33,35 @@ describe("buildMinimalSpecFromProject", () => {
     expect(platforms).toContain("ios");
     expect(platforms).toContain("android");
     expect(platforms).toContain("web");
+  });
+
+  it("应把小白澄清答案转换为页面和核心流程", () => {
+    const spec = buildMinimalSpecFromProject({
+      id: "00000000-0000-0000-0000-000000000010",
+      title: "健身管理",
+      idea: [
+        "行业：健身运动",
+        "应用想法：帮助教练管理会员训练",
+        "目标用户：健身教练、会员",
+        "必须实现：课程安排、训练打卡、身体数据趋势",
+        "主要使用场景：手机日常使用",
+      ].join("\n"),
+    });
+
+    expect(spec.requirements?.targetUsers).toEqual(["健身教练", "会员"]);
+    expect(spec.requirements?.coreFlows.map((flow) => flow.title)).toEqual(
+      expect.arrayContaining([
+        "完成课程安排",
+        "完成训练打卡",
+        "完成身体数据趋势",
+      ]),
+    );
+    expect(spec.limitations?.some((item) => item.includes("不做："))).toBe(true);
+    expect((spec.metadata?.research as { doNotList?: string[] } | undefined)?.doNotList?.length).toBeGreaterThan(0);
+    expect(spec.screens.map((screen) => screen.type)).toEqual(
+      expect.arrayContaining(["calendar", "form", "dashboard"]),
+    );
+    expect(spec.delivery?.acceptanceCriteria).toContain("用户可以完成「训练打卡」");
   });
 
   it("应生成 navigation.tabs", () => {

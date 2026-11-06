@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
 
     let query = supabase
       .from('workspaces')
-      .select('*, workspace_members!inner(count), subscriptions!left(plan_id, status, amount)')
+      .select('*, workspace_members!inner(count), workspace_subscriptions!left(plan_id, status)')
       .order('created_at', { ascending: false });
 
     if (search) {
@@ -33,7 +33,7 @@ export async function GET(req: NextRequest) {
     const mapped = (workspaces ?? []).map((ws) => {
       const w = ws as Record<string, unknown>;
       const members = w['workspace_members'] as { count?: number }[];
-      const subscriptions = w['subscriptions'] as { plan_id?: string; status?: string; amount?: number }[] | null;
+      const subscriptions = w['workspace_subscriptions'] as { plan_id?: string; status?: string }[] | null;
       const sub = Array.isArray(subscriptions) ? subscriptions[0] : null;
       return {
         id: w.id as string,
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
         logoUrl: (w.logo_url as string) ?? null,
         subscriptionTier: sub?.plan_id ?? 'free',
         subscriptionStatus: sub?.status ?? 'inactive',
-        subscriptionAmount: sub?.amount ?? 0,
+        subscriptionAmount: 0,
         createdAt: w.created_at as string,
         updatedAt: w.updated_at as string,
       };
@@ -95,25 +95,27 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'change-plan' && typeof tier === 'string') {
-      const { data: existing } = await supabase
-        .from('subscriptions')
-        .select('id')
-        .eq('workspace_id', workspaceId)
-        .single();
-
-      if (existing) {
-        await supabase
-          .from('subscriptions')
-          .update({ plan_id: tier })
-          .eq('workspace_id', workspaceId);
-      } else {
-        await supabase.from('subscriptions').insert({
-          workspace_id: workspaceId,
-          plan_id: tier,
-          status: 'active',
-          amount: 0,
-        });
+      if (!['free', 'pro', 'enterprise'].includes(tier)) {
+        return NextResponse.json({ error: '无效套餐' }, { status: 400 });
       }
+      const { data: existing } = await supabase
+        .from('workspace_subscriptions')
+        .select('id, stripe_subscription_id, plan_id')
+        .eq('workspace_id', workspaceId)
+        .maybeSingle();
+      if (tier !== 'free' || existing?.stripe_subscription_id) {
+        return NextResponse.json(
+          { error: '付费套餐必须通过 Stripe Checkout/Portal 变更，管理员不能绕过账单系统' },
+          { status: 409 },
+        );
+      }
+      const { error } = await supabase
+        .from('workspace_subscriptions')
+        .upsert(
+          { workspace_id: workspaceId, plan_id: 'free', status: 'active' },
+          { onConflict: 'workspace_id' },
+        );
+      if (error) throw error;
       return NextResponse.json({ ok: true, action: 'plan_changed', tier });
     }
 

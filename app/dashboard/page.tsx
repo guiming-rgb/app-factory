@@ -4,6 +4,8 @@ import { getGlobalUsageStats } from "@/lib/usage-dashboard";
 import { getGlobalQualityStats } from "@/lib/codegen/quality-score";
 import { UsageChart } from "@/components/UsageChart";
 import { UsageSummaryCards } from "@/components/UsageSummaryCards";
+import { AppShell } from "@/components/ui/app-shell";
+import { PageHeader } from "@/components/ui/page-header";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -14,6 +16,7 @@ const AGENT_NAMES: Record<string, string> = {
   product_manager: "产品经理",
   project_manager: "项目经理",
   architect: "系统架构师",
+  security_compliance: "安全与合规顾问",
   ui_designer: "UI/UX 设计师",
   dev_lead: "开发负责人",
   qa_lead: "测试负责人",
@@ -25,14 +28,11 @@ export default async function DashboardPage() {
 
   if (!stats) {
     return (
-      <main className="min-h-screen bg-gray-50 px-6 py-10">
+      <AppShell title="用量">
         <div className="mx-auto max-w-5xl">
-          <Link href="/" className="text-sm text-gray-500 hover:text-black">
-            ← 返回首页
-          </Link>
-          <p className="mt-6 text-gray-600">无法加载用量统计，请确认 usage_logs 表已迁移。</p>
+          <p className="rounded-lg border border-line bg-surface-raised p-6 text-ink-secondary">无法加载用量统计，请确认 usage_logs 表已迁移。</p>
         </div>
-      </main>
+      </AppShell>
     );
   }
 
@@ -52,21 +52,13 @@ export default async function DashboardPage() {
   }));
 
   return (
-    <main className="min-h-screen bg-gray-50 px-6 py-10">
-      <div className="mx-auto max-w-5xl">
-        <div className="mb-6 flex flex-wrap items-center gap-4">
-          <Link href="/" className="text-sm text-gray-500 hover:text-black">
-            ← 返回首页
-          </Link>
-          <Link
-            href="/projects"
-            className="text-sm text-gray-500 hover:text-black"
-          >
-            历史项目
-          </Link>
-        </div>
-
-        <h1 className="mb-8 text-3xl font-bold text-gray-950">用量仪表盘</h1>
+    <AppShell title="用量">
+      <div className="mx-auto max-w-6xl">
+        <PageHeader
+          eyebrow="可观测"
+          title="用量仪表盘"
+          description="查看近 30 天生产消耗与质量概况。"
+        />
 
         {/* 摘要卡片 */}
         <UsageSummaryCards
@@ -77,22 +69,23 @@ export default async function DashboardPage() {
         />
 
         {/* 趋势图 */}
-        <div className="mt-8 rounded-2xl border border-gray-200 bg-white p-6">
-          <h2 className="mb-4 text-lg font-semibold text-gray-900">
+        <div className="mt-8 rounded-lg border border-line bg-surface-raised p-6">
+          <h2 className="mb-4 text-lg font-semibold text-ink">
             近 30 天 Token 消耗趋势
           </h2>
-          <UsageChart data={trendData} height={180} color="#7c3aed" />
+          <UsageChart data={trendData} height={180} color="var(--brand)" />
         </div>
 
         <div className="mt-8 grid gap-8 md:grid-cols-2">
           {/* Agent 分布 */}
-          <div className="rounded-2xl border border-gray-200 bg-white p-6">
-            <h2 className="mb-4 text-lg font-semibold text-gray-900">
+          <div className="rounded-lg border border-line bg-surface-raised p-6">
+            <h2 className="mb-4 text-lg font-semibold text-ink">
               按 Agent 分布
             </h2>
-            <table className="w-full text-xs">
+            <div className="overflow-x-auto">
+            <table className="min-w-[560px] w-full text-xs">
               <thead>
-                <tr className="border-b border-gray-100 text-left text-gray-500">
+                <tr className="border-b border-line text-left text-ink-muted">
                   <th className="py-2 pr-2 font-medium">Agent</th>
                   <th className="py-2 pr-2 font-medium">调用次数</th>
                   <th className="py-2 pr-2 font-medium">Token 合计</th>
@@ -101,40 +94,42 @@ export default async function DashboardPage() {
               </thead>
               <tbody>
                 {stats.byAgent.map((a) => (
-                  <tr key={a.agentCode} className="border-b border-gray-50">
-                    <td className="py-2 pr-2 text-gray-800">
+                  <tr key={a.agentCode} className="border-b border-line">
+                    <td className="py-2 pr-2 text-ink">
                       {AGENT_NAMES[a.agentCode] ?? a.agentCode}
                     </td>
-                    <td className="py-2 pr-2 text-gray-600">{a.count}</td>
-                    <td className="py-2 pr-2 text-gray-800">
+                    <td className="py-2 pr-2 text-ink-secondary">{a.count}</td>
+                    <td className="py-2 pr-2 text-ink">
                       {a.totalTokens.toLocaleString()}
                     </td>
-                    <td className="py-2 text-gray-500">
+                    <td className="py-2 text-ink-muted">
                       {formatMs(a.avgDurationMs)}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
             {stats.byAgent.length > 0 && (
               <div className="mt-4">
                 <UsageChart
                   data={agentData}
                   height={120}
-                  color="#8b5cf6"
+                  color="var(--brand)"
                 />
               </div>
             )}
           </div>
 
           {/* Top 项目 */}
-          <div className="rounded-2xl border border-gray-200 bg-white p-6">
-            <h2 className="mb-4 text-lg font-semibold text-gray-900">
+          <div className="rounded-lg border border-line bg-surface-raised p-6">
+            <h2 className="mb-4 text-lg font-semibold text-ink">
               Top 10 项目（按 Token）
             </h2>
-            <table className="w-full text-xs">
+            <div className="overflow-x-auto">
+            <table className="min-w-[560px] w-full text-xs">
               <thead>
-                <tr className="border-b border-gray-100 text-left text-gray-500">
+                <tr className="border-b border-line text-left text-ink-muted">
                   <th className="py-2 pr-2 font-medium">项目</th>
                   <th className="py-2 pr-2 font-medium">调用次数</th>
                   <th className="py-2 font-medium">Token</th>
@@ -142,31 +137,32 @@ export default async function DashboardPage() {
               </thead>
               <tbody>
                 {stats.byProject.map((p) => (
-                  <tr key={p.projectId} className="border-b border-gray-50">
+                  <tr key={p.projectId} className="border-b border-line">
                     <td className="py-2 pr-2">
                       <Link
                         href={`/projects/${p.projectId}`}
-                        className="text-violet-700 hover:underline"
+                        className="text-brand hover:underline"
                       >
                         {p.title.length > 20
                           ? p.title.slice(0, 19) + "…"
                           : p.title}
                       </Link>
                     </td>
-                    <td className="py-2 pr-2 text-gray-600">{p.callCount}</td>
-                    <td className="py-2 text-gray-800">
+                    <td className="py-2 pr-2 text-ink-secondary">{p.callCount}</td>
+                    <td className="py-2 text-ink">
                       {p.totalTokens.toLocaleString()}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
 
         {/* 模型分布 */}
-        <div className="mt-8 rounded-2xl border border-gray-200 bg-white p-6">
-          <h2 className="mb-4 text-lg font-semibold text-gray-900">
+        <div className="mt-8 rounded-lg border border-line bg-surface-raised p-6">
+          <h2 className="mb-4 text-lg font-semibold text-ink">
             模型使用分布
           </h2>
           {stats.modelDistribution.length > 0 ? (
@@ -174,39 +170,39 @@ export default async function DashboardPage() {
               {stats.modelDistribution.map((m) => (
                 <div
                   key={m.modelName}
-                  className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-2 text-xs"
+                  className="rounded-lg border border-line bg-surface-subtle px-4 py-2 text-xs"
                 >
-                  <span className="font-medium text-gray-800">{m.modelName}</span>
-                  <span className="ml-2 text-gray-500">
+                  <span className="font-medium text-ink">{m.modelName}</span>
+                  <span className="ml-2 text-ink-muted">
                     {m.count} 次 · {m.totalTokens.toLocaleString()} Token
                   </span>
                 </div>
               ))}
             </div>
           ) : (
-            <p className="text-xs text-gray-400">暂无数据</p>
+            <p className="text-xs text-ink-muted">暂无数据</p>
           )}
         </div>
 
         {/* P2: codegen 失败原因分布 */}
         {stats.codegenFailures.length > 0 ? (
-          <div className="mt-8 rounded-2xl border border-gray-200 bg-white p-6">
-            <h2 className="mb-4 text-lg font-semibold text-gray-900">Codegen 失败原因分布</h2>
+          <div className="mt-8 rounded-lg border border-line bg-surface-raised p-6">
+            <h2 className="mb-4 text-lg font-semibold text-ink">Codegen 失败原因分布</h2>
             <div className="space-y-2">
               {stats.codegenFailures.map((f) => (
                 <div key={f.category} className="flex items-center gap-3">
-                  <span className="w-20 text-xs text-gray-600">{f.category}</span>
-                  <div className="flex-1 h-5 bg-gray-100 rounded-full overflow-hidden">
+                  <span className="w-20 text-xs text-ink-secondary">{f.category}</span>
+                  <div className="flex-1 h-5 bg-surface-subtle rounded-full overflow-hidden">
                     <div className="h-full bg-red-400 rounded-full transition-all" style={{ width: `${f.percentage}%` }} />
                   </div>
-                  <span className="w-16 text-xs text-right text-gray-800">{f.count} 次 ({f.percentage}%)</span>
+                  <span className="w-16 text-xs text-right text-ink">{f.count} 次 ({f.percentage}%)</span>
                 </div>
               ))}
             </div>
           </div>
         ) : null}
       </div>
-    </main>
+    </AppShell>
   );
 }
 

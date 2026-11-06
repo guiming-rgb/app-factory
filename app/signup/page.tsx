@@ -3,49 +3,30 @@ import Link from "next/link";
 import { SignupForm } from "@/components/SignupForm";
 import { isAuthEnabled } from "@/lib/auth-config";
 
-export default function SignupPage({
-  searchParams
-}: {
-  searchParams: { next?: string };
-}) {
-  const nextPath =
-    searchParams.next?.startsWith("/") ? searchParams.next : "/projects";
-
-  if (!isAuthEnabled()) {
-    return (
-      <AuthShell title="注册不可用">
-        <p className="text-sm text-gray-600">
-          请先配置 <code className="rounded bg-gray-100 px-1">NEXT_PUBLIC_SUPABASE_ANON_KEY</code>。
-        </p>
-        <Link href="/" className="mt-4 inline-block text-violet-700 underline">
-          返回首页
-        </Link>
-      </AuthShell>
-    );
-  }
+export default function SignupPage({ searchParams }: { searchParams: { next?: string } }) {
+  const nextPath = searchParams.next?.startsWith("/") ? searchParams.next : "/onboarding";
 
   return (
-    <AuthShell title="注册 App 生产工厂">
-      <SignupForm nextPath={nextPath} />
-    </AuthShell>
-  );
-}
-
-function AuthShell({
-  title,
-  children
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <main className="min-h-screen bg-gray-50 px-6 py-16">
-      <div className="mx-auto max-w-md rounded-2xl border border-gray-200 bg-white p-8 shadow-sm">
-        <Link href="/" className="text-sm text-gray-500 hover:text-black">
-          ← 首页
+    <main className="min-h-screen bg-surface-canvas px-5 py-12 text-ink sm:py-16">
+      <div className="mx-auto max-w-md">
+        <Link href="/" className="mx-auto flex w-fit items-center gap-3" aria-label="返回 App 生产工厂首页">
+          <span className="flex h-10 w-10 items-center justify-center rounded-md bg-brand text-sm font-bold text-white">A</span>
+          <span className="text-sm font-semibold">App 生产工厂</span>
         </Link>
-        <h1 className="mt-4 text-2xl font-bold text-gray-950">{title}</h1>
-        <div className="mt-6">{children}</div>
+        <div className="mt-8 rounded-lg border border-line bg-surface-raised p-6 shadow-panel sm:p-8">
+          <h1 className="text-2xl font-semibold tracking-tight">创建账号</h1>
+          <p className="mt-2 text-sm text-ink-secondary">注册后继续完善需求并生成应用。</p>
+          <div className="mt-7">
+            {isAuthEnabled() ? (
+              <SignupForm nextPath={nextPath} />
+            ) : (
+              <div className="rounded-md border border-line bg-surface-subtle p-4 text-sm text-ink-secondary">
+                注册暂不可用，请配置认证环境后重试。
+              </div>
+            )}
+          </div>
+        </div>
+        <p className="mt-6 text-center text-xs text-ink-muted">© {new Date().getFullYear()} App 生产工厂</p>
       </div>
     </main>
   );

@@ -68,9 +68,9 @@ class _HotelFormPageState extends State<HotelFormPage> {
       if (client == null) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('✅ 演示模式 — 数据本地保存成功')),
+            const SnackBar(content: Text('演示模式：未配置 Supabase，本次数据未保存')),
           );
-          Navigator.pop(context, true);
+
         }
         return;
       }

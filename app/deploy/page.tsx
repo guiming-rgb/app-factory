@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { AppShell } from "@/components/ui/app-shell";
 import { useEffect, useState } from "react";
 
 type DeployCheck = {
@@ -29,13 +29,10 @@ export default function DeployPage() {
   }, []);
 
   return (
-    <main className="min-h-screen bg-gray-50 px-6 py-10">
-      <div className="mx-auto max-w-2xl">
-        <Link href="/" className="text-sm text-gray-500 hover:text-black">
-          ← 返回首页
-        </Link>
-        <h1 className="mt-4 text-2xl font-bold text-gray-950">部署与预览状态</h1>
-        <p className="mt-2 text-sm text-gray-600">
+    <AppShell title="部署">
+      <div className="mx-auto max-w-3xl">
+        <h1 className="text-2xl font-semibold tracking-tight text-ink">部署与预览状态</h1>
+        <p className="mt-2 text-sm text-ink-secondary">
           v3 PoC：检查工厂运行环境；codegen 完成后可在项目详情打开 HTML 预览（非 Flutter Web）。
         </p>
 
@@ -46,9 +43,9 @@ export default function DeployPage() {
         )}
 
         {status && (
-          <div className="mt-6 rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
+          <div className="mt-6 rounded-lg border border-line bg-surface-raised p-6 shadow-panel">
             <div className="flex items-center justify-between">
-              <span className="text-sm text-gray-600">
+              <span className="text-sm text-ink-secondary">
                 模式：{status.mode === "local" ? "本地联调" : "生产"}
               </span>
               <span
@@ -67,7 +64,7 @@ export default function DeployPage() {
                 App URL：{" "}
                 <a
                   href={status.appUrl}
-                  className="text-violet-700 underline"
+                  className="text-brand underline"
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -80,25 +77,25 @@ export default function DeployPage() {
               {status.checks.map((c) => (
                 <li
                   key={c.id}
-                  className="flex items-start justify-between gap-4 rounded-lg bg-gray-50 px-3 py-2 text-sm"
+                  className="flex flex-col gap-1 rounded-md bg-surface-subtle px-3 py-2 text-sm sm:flex-row sm:items-start sm:justify-between sm:gap-4"
                 >
                   <span>
                     {c.ok ? "✅" : "⚠️"} {c.label}
                   </span>
-                  <span className="text-right text-xs text-gray-500">{c.detail}</span>
+                  <span className="text-xs text-ink-muted sm:text-right">{c.detail}</span>
                 </li>
               ))}
             </ul>
 
-            <p className="mt-4 text-xs text-gray-500">
+            <p className="mt-4 text-xs text-ink-muted">
               完整上云步骤见{" "}
-              <code className="rounded bg-gray-100 px-1">docs/v3-部署指南.md</code>
+              <code className="rounded bg-surface-subtle px-1">docs/v3-部署指南.md</code>
               ；本地可运行{" "}
-              <code className="rounded bg-gray-100 px-1">npm run check:deploy</code>
+              <code className="rounded bg-surface-subtle px-1">npm run check:deploy</code>
             </p>
           </div>
         )}
       </div>
-    </main>
+    </AppShell>
   );
 }

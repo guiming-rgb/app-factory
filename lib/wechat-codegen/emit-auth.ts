@@ -40,7 +40,7 @@ export function emitWechatLoginPage(displayName: string): {
   </view>
 </view>`;
 
-  const js = `const { request, isSupabaseConfigured } = require("../../utils/supabase");
+  const js = `const { authRequest, saveSession, isSupabaseConfigured } = require("../../utils/supabase");
 
 Page({
   data: {
@@ -73,13 +73,13 @@ Page({
       return;
     }
     this.setData({ loading: true, error: "" });
-    request("auth/v1/token?grant_type=password", {
+    authRequest("auth/v1/token?grant_type=password", {
       method: "POST",
-      body: { email: email.trim(), password, gotrue_meta_security: {} }
+      data: { email: email.trim(), password, gotrue_meta_security: {} }
     })
       .then((res) => {
         if (res.access_token) {
-          wx.setStorageSync("supabase_token", res.access_token);
+          saveSession(res);
           wx.switchTab({ url: "/pages/index/index" });
         } else {
           this.setData({ error: "登录失败", loading: false });
@@ -142,7 +142,7 @@ export function emitWechatRegisterPage(displayName: string): {
   </view>
 </view>`;
 
-  const js = `const { request, isSupabaseConfigured } = require("../../utils/supabase");
+  const js = `const { authRequest, saveSession, isSupabaseConfigured } = require("../../utils/supabase");
 
 Page({
   data: { showPrivacy: false, email: "", password: "", confirm: "", loading: false, error: "" },
@@ -172,11 +172,12 @@ Page({
       return;
     }
     this.setData({ loading: true, error: "" });
-    request("auth/v1/signup", {
+    authRequest("auth/v1/signup", {
       method: "POST",
-      body: { email: email.trim(), password }
+      data: { email: email.trim(), password }
     })
-      .then(() => {
+      .then((res) => {
+        saveSession(res);
         wx.showToast({ title: "注册成功！", icon: "success" });
         wx.navigateBack();
       })

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
+import { mergeCodegenRunMetadata } from "@/lib/codegen/merge-run-metadata";
 import { getCodegenRun, markCodegenRunFailed } from "@/lib/codegen/runs";
 
 export const runtime = "nodejs";
@@ -34,12 +35,23 @@ export async function POST(
       );
     }
 
-    await markCodegenRunFailed(
-      run.id,
-      "用户手动取消（或卡住后标记失败，可重新生成）"
-    );
+    if (run.status === "queued") {
+      await markCodegenRunFailed(run.id, "用户在任务启动前取消");
+      return NextResponse.json({ ok: true, runId: run.id, status: "failed" });
+    }
 
-    return NextResponse.json({ ok: true, runId: run.id, status: "failed" });
+    await mergeCodegenRunMetadata(run.id, {
+      cancelRequested: true,
+      cancelRequestedAt: new Date().toISOString(),
+      cancelRequestedBy: user.id,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      runId: run.id,
+      status: "running",
+      cancelRequested: true,
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "取消失败";
     return NextResponse.json({ error: message }, { status: 500 });

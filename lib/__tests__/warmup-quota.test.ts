@@ -34,6 +34,33 @@ describe("自动评分", () => {
     expect(result.total).toBeLessThan(30);
     expect(result.level).toBe("poor");
   });
+
+  it("跳过真实构建不得获得 good 或 excellent", async () => {
+    const { scoreCodegenOutput } = await import("@/lib/codegen/quality-score");
+    const result = scoreCodegenOutput({
+      specQualityScore: 100,
+      analyzeStatus: "passed",
+      buildStatus: "skipped",
+      screenCount: 8,
+      storageUploaded: true,
+    });
+    expect(result.buildResult).toBe(0);
+    expect(result.level).toBe("acceptable");
+    expect(result.details).toContain("build 跳过 +0");
+  });
+
+  it("跳过 analyze 不再获得奖励分", async () => {
+    const { scoreCodegenOutput } = await import("@/lib/codegen/quality-score");
+    const result = scoreCodegenOutput({
+      specQualityScore: 100,
+      analyzeStatus: "skipped",
+      buildStatus: "passed",
+      screenCount: 8,
+      storageUploaded: true,
+    });
+    expect(result.analyzeResult).toBe(0);
+    expect(result.details).toContain("analyze 跳过 +0");
+  });
 });
 
 describe("模板库", () => {

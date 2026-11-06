@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "App Factory generated Harmony entry module",
+  "main": "",
+  "author": "App Factory",
+  "license": "MIT",
+  "dependencies": {}
+}

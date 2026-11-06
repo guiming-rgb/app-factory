@@ -30,12 +30,23 @@ function generateEntityRoutes(entity: AppSpecEntity): string {
   const titleField = listTitleField(entity);
   const select = supabaseSelectColumns(entity);
   const name = entity.name;
+  const allowedFields = entity.fields
+    .map((field) => field.name)
+    .filter((field) => /^[a-z_][a-z0-9_]*$/i.test(field));
+  const writableFields = allowedFields.filter((field) => field !== pk);
+  const allowedFieldsJson = JSON.stringify(allowedFields);
+  const writableFieldsJson = JSON.stringify(writableFields);
 
   return `// ─── ${name} CRUD ───
 router.get("/${name.toLowerCase()}s", async (req, res) => {
   try {
     const { search, limit = 20, offset = 0, order = "created_at" } = req.query;
-    let query = supabase.from("${table}").select("${select}").order(order as string, { ascending: false }).range(Number(offset), Number(offset) + Number(limit) - 1);
+    const supabase = createRequestClient(req);
+    const allowedFields = ${allowedFieldsJson};
+    const safeOrder = allowedFields.includes(String(order)) ? String(order) : "${pk}";
+    const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+    const safeOffset = Math.max(Number(offset) || 0, 0);
+    let query = supabase.from("${table}").select("${select}").order(safeOrder, { ascending: false }).range(safeOffset, safeOffset + safeLimit - 1);
     if (search) query = query.ilike("${titleField}", \`%\${search}%\`);
     const { data, error } = await query;
     if (error) throw error;
@@ -45,6 +56,7 @@ router.get("/${name.toLowerCase()}s", async (req, res) => {
 
 router.get("/${name.toLowerCase()}s/:id", async (req, res) => {
   try {
+    const supabase = createRequestClient(req);
     const { data, error } = await supabase.from("${table}").select("${select}").eq("${pk}", req.params.id).maybeSingle();
     if (error) throw error;
     if (!data) return res.status(404).json({ error: "${name} 不存在" });
@@ -54,7 +66,9 @@ router.get("/${name.toLowerCase()}s/:id", async (req, res) => {
 
 router.post("/${name.toLowerCase()}s", async (req, res) => {
   try {
-    const { data, error } = await supabase.from("${table}").insert(req.body).select("${select}").single();
+    const supabase = createRequestClient(req);
+    const body = pickAllowedFields(req.body, ${writableFieldsJson});
+    const { data, error } = await supabase.from("${table}").insert(body).select("${select}").single();
     if (error) throw error;
     res.status(201).json({ data });
   } catch (e) { res.status(500).json({ error: String(e) }); }
@@ -62,7 +76,9 @@ router.post("/${name.toLowerCase()}s", async (req, res) => {
 
 router.put("/${name.toLowerCase()}s/:id", async (req, res) => {
   try {
-    const { data, error } = await supabase.from("${table}").update(req.body).eq("${pk}", req.params.id).select("${select}").single();
+    const supabase = createRequestClient(req);
+    const body = pickAllowedFields(req.body, ${writableFieldsJson});
+    const { data, error } = await supabase.from("${table}").update(body).eq("${pk}", req.params.id).select("${select}").single();
     if (error) throw error;
     if (!data) return res.status(404).json({ error: "${name} 不存在" });
     res.json({ data });
@@ -71,6 +87,7 @@ router.put("/${name.toLowerCase()}s/:id", async (req, res) => {
 
 router.delete("/${name.toLowerCase()}s/:id", async (req, res) => {
   try {
+    const supabase = createRequestClient(req);
     const { error } = await supabase.from("${table}").delete().eq("${pk}", req.params.id);
     if (error) throw error;
     res.json({ ok: true });
@@ -107,20 +124,48 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const app = express();
-app.use(cors());
-app.use(express.json());
-
-const supabase = createClient(
-  process.env.SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
+const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error("Origin not allowed"));
+  }
+}));
+app.use(express.json({ limit: "1mb" }));
 
 // Health check
 app.get("/health", (_, res) => res.json({ ok: true, timestamp: new Date().toISOString() }));
 
+function requireBearerToken(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const authorization = req.header("authorization");
+  if (!authorization?.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Missing bearer token" });
+  }
+  next();
+}
+
+function createRequestClient(req: express.Request) {
+  return createClient(
+    process.env.SUPABASE_URL!,
+    process.env.SUPABASE_ANON_KEY!,
+    { global: { headers: { Authorization: req.header("authorization")! } } }
+  );
+}
+
+function pickAllowedFields(body: unknown, allowedFields: string[]): Record<string, unknown> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return {};
+  return Object.fromEntries(
+    Object.entries(body as Record<string, unknown>)
+      .filter(([key]) => allowedFields.includes(key))
+  );
+}
+
 const router = express.Router();
 ${apiRoutes}
-app.use("/api", router);
+app.use("/api", requireBearerToken, router);
 
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => console.log(\`API server running on port \${PORT}\`));
@@ -129,7 +174,8 @@ app.listen(PORT, () => console.log(\`API server running on port \${PORT}\`));
   const types = generateTypes(entities);
 
   const envTemplate = `SUPABASE_URL=
-SUPABASE_SERVICE_ROLE_KEY=
+SUPABASE_ANON_KEY=
+ALLOWED_ORIGINS=http://localhost:3000
 PORT=4000
 `;
 
@@ -163,9 +209,13 @@ PORT=4000
 
 \`\`\`bash
 npm install
-cp .env.example .env  # 填入 Supabase URL 和 Service Role Key
+cp .env.example .env  # 填入 Supabase URL、Anon Key 与允许的前端域名
 npm run dev           # 启动在 http://localhost:4000
 \`\`\`
+
+所有 \`/api\` 请求都必须携带 Supabase 用户会话的
+\`Authorization: Bearer <access_token>\`。数据访问使用 Anon Key 并由 RLS 授权，
+不要在应用 API 中使用 Service Role Key。
 
 ## API 端点
 

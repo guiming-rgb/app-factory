@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "App Factory generated Harmony application"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Main application ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "App Factory"
+    }
+  ]
+}

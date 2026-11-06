@@ -4,8 +4,8 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 /** queued 长时间未消费（与 CodegenPanel「排队超过 90 秒」提示一致） */
 export const CODEGEN_QUEUED_STALE_MS = 90 * 1000;
 
-/** running 执行超时（10 分钟，同步 codegen 通常 10-30 秒） */
-export const CODEGEN_RUNNING_STALE_MS = 10 * 60 * 1000;
+/** running 心跳超时；覆盖最慢的多轮 analyze / desktop build 正常窗口 */
+export const CODEGEN_RUNNING_STALE_MS = 45 * 60 * 1000;
 
 /** @deprecated 使用 QUEUED/RUNNING 分项阈值 */
 export const CODEGEN_STALE_RUN_MAX_AGE_MS = CODEGEN_RUNNING_STALE_MS;
@@ -20,6 +20,7 @@ async function cleanupByStatus(options: {
   projectId?: string;
   status: "queued" | "running";
   maxAgeMs: number;
+  staleColumn: "created_at" | "updated_at";
   log: string;
 }): Promise<string[]> {
   const cutoff = new Date(Date.now() - options.maxAgeMs).toISOString();
@@ -28,7 +29,7 @@ async function cleanupByStatus(options: {
     .from("codegen_runs")
     .select("id")
     .eq("status", options.status)
-    .lt("created_at", cutoff);
+    .lt(options.staleColumn, cutoff);
 
   if (options.projectId) {
     query = query.eq("project_id", options.projectId);
@@ -75,12 +76,14 @@ export async function cleanupStaleCodegenRuns(options?: {
     projectId: options?.projectId,
     status: "queued",
     maxAgeMs: queuedMs,
+    staleColumn: "created_at",
     log: STALE_QUEUED_LOG
   });
   const running = await cleanupByStatus({
     projectId: options?.projectId,
     status: "running",
     maxAgeMs: runningMs,
+    staleColumn: "updated_at",
     log: STALE_RUNNING_LOG
   });
 

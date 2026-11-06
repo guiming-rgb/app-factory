@@ -22,6 +22,7 @@ export interface WechatGateResult extends CodegenGateResult {
   };
   reason?: string;
   output?: string;
+  autoRepair?: { repairedFiles: number };
 }
 
 // ============================================================
@@ -56,6 +57,25 @@ export class WechatExecutor extends BaseCodegenExecutor<WechatGateResult> {
     return runWechatFullBuildValidate({ appDir: output.outputDir });
   }
 
+  async beforeGate(
+    output: CodegenOutput,
+    gate: WechatGateResult,
+  ): Promise<WechatGateResult> {
+    if (gate.status !== "failed" && gate.compile.status !== "failed") return gate;
+    const { repairWechatProject } = await import(
+      "@/lib/codegen/repair-platform-project"
+    );
+    let repairedFiles = 0;
+    try {
+      repairedFiles = await repairWechatProject(output.outputDir);
+    } catch {
+      return gate;
+    }
+    if (repairedFiles === 0) return gate;
+    const retried = await this.runGate(output);
+    return { ...retried, autoRepair: { repairedFiles } };
+  }
+
   async isGateFailed(gate: WechatGateResult): Promise<boolean> {
     const { shouldFailCodegenOnWechatBuild } = await import(
       "@/lib/sandbox/wechat-build"
@@ -69,17 +89,27 @@ export class WechatExecutor extends BaseCodegenExecutor<WechatGateResult> {
     ctx: GateMetadataContext & { gate: WechatGateResult },
   ): Record<string, unknown> {
     const g = ctx.gate;
+    const compileSkipped = g.compile.status === "skipped";
     return {
-      buildStatus: g.status,
+      buildStatus: compileSkipped ? "skipped" : g.status,
       structureStatus: g.structure.status,
       compileStatus: g.compile.status,
-      ...(g.reason ? { buildReason: g.reason.slice(0, 200) } : {}),
+      ...(g.reason || compileSkipped
+        ? {
+            buildReason: (
+              g.reason ?? "compile skipped; structure-only validation"
+            ).slice(0, 200),
+          }
+        : {}),
       ...(g.output ? { buildOutput: g.output.slice(0, 1500) } : {}),
       ...(g.compile.wxmlFiles != null
         ? { compileWxmlFiles: g.compile.wxmlFiles }
         : {}),
       ...(g.compile.wxssFiles != null
         ? { compileWxssFiles: g.compile.wxssFiles }
+        : {}),
+      ...(g.autoRepair
+        ? { autoRepairFiles: g.autoRepair.repairedFiles }
         : {}),
     };
   }

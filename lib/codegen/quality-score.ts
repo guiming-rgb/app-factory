@@ -24,16 +24,16 @@ export function scoreCodegenOutput(metadata: Record<string, unknown>): CodegenQu
   const specQuality = (typeof metadata.specQualityScore === "number" ? metadata.specQualityScore : 0) * 0.35;
   details.push(`Spec 质量: ${Math.round(specQuality)}/35`);
 
-  // 2. Analyze 结果（30 分）
+  // 2. Analyze 结果（30 分）。未执行不代表通过，不奖励 skipped。
   let analyzeResult = 0;
   if (metadata.analyzeStatus === "passed") { analyzeResult = 30; details.push("analyze ✅ +30"); }
-  else if (metadata.analyzeStatus === "skipped") { analyzeResult = 15; details.push("analyze 跳过 +15"); }
+  else if (metadata.analyzeStatus === "skipped") { details.push("analyze 跳过 +0"); }
   else { details.push("analyze ❌ +0"); }
 
-  // 3. 构建结果（15 分）
+  // 3. 构建结果（15 分）。仅真实构建通过才计分。
   let buildResult = 0;
   if (metadata.buildStatus === "passed") { buildResult = 15; details.push("build ✅ +15"); }
-  else if (metadata.buildStatus === "skipped") { buildResult = 8; details.push("build 跳过 +8"); }
+  else if (metadata.buildStatus === "skipped") { details.push("build 跳过 +0"); }
   else { details.push("build ❌ +0"); }
 
   // 4. 文件产出（10 分）
@@ -54,6 +54,12 @@ export function scoreCodegenOutput(metadata: Record<string, unknown>): CodegenQu
   if (total >= 85) level = "excellent";
   else if (total >= 65) level = "good";
   else if (total >= 45) level = "acceptable";
+
+  // 没有真实构建证据的产物只能作为预览，禁止进入 good/excellent。
+  if (metadata.buildStatus !== "passed" && (level === "excellent" || level === "good")) {
+    level = "acceptable";
+    details.push("未通过真实构建，质量等级上限为 acceptable");
+  }
 
   return { total, specQuality: Math.round(specQuality), analyzeResult, buildResult, fileCount, storageStatus, level, details };
 }

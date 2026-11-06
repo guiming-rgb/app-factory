@@ -95,6 +95,7 @@ vi.mock("@/lib/codegen/preview-html", () => ({
 }));
 
 vi.mock("@/lib/codegen/runs", () => ({
+  getCodegenRun: vi.fn(() => Promise.resolve({ metadata: {} })),
   markCodegenRunRunning: vi.fn(() => Promise.resolve()),
   markCodegenRunCompleted: vi.fn(() => Promise.resolve()),
   markCodegenRunFailed: vi.fn(() => Promise.resolve()),

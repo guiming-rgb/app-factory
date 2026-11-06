@@ -17,6 +17,7 @@
 | **industry parity** | 同一 Spec 三栈能力对齐（脚手架 ~90%） | `scripts/verify-industry-parity.mjs` |
 | **BaseCodegenExecutor** | 三栈 codegen 编排抽象 | `lib/codegen/base-executor.ts` |
 | **9 Agent 工作流** | CEO→…→商业顾问 串行方案生产 | `lib/workflow.ts` · `lib/agents.ts` |
+| **Phase 0 研究** | 机会/战略/一线比对，规则+行业模板，先于 9 Agent | `lib/research/` · [docs/2026-08-23_研究战略一线比对.md](docs/2026-08-23_研究战略一线比对.md) |
 | **codegen_runs** | 异步 codegen 状态表 | `lib/codegen/runs.ts` · Supabase |
 | **GHA 桌面包** | Mac .app / Win 桌面构建 | `.github/workflows/flutter-desktop-dual-build.yml` |
 | **R1 发行层** | 签名/公证/提审（非工厂本身上架） | [R1-发行路线图.md](docs/R1-发行路线图.md) |
@@ -205,6 +206,20 @@ npm run verify:c6:harmony
 ## 十一、审计追踪（2026-07-05 深度审计 v3）
 
 ### mitigations_ledger
+
+#### 2026-07-11 产品真实性收尾（本地 WIP，未 commit）
+
+| 项目 | 状态 | 代码证据 | 诚实边界 |
+|------|------|----------|----------|
+| Onboarding 创建与启动生成 | DONE | `app/onboarding/page.tsx`：先检查创建项目响应，再调用 `/generate`；两步成功后才跳转 | 真实运行仍依赖 Auth、Supabase、Inngest 与模型配置 |
+| App Spec 真源统一 | DONE | `lib/app-spec/resolve-spec.ts`；Spec API、provision 与 codegen 统一走 effective spec resolver | `spec_override` 校验失败会明确回退并附 warning |
+| SSO 身份声明验证 | DONE | `lib/enterprise/sso-service.ts`：OIDC `id_token` 验签、`email_verified` 与域名校验；callback 不再接受直传 email | SAML 未实现；SSO state/nonce 的完整闭环仍按已有 OPEN 项跟踪 |
+| Workflow 并发与幂等 | DONE | `lib/workflow.ts`：条件 UPDATE + exact count；已完成/非 running 任务明确 skipped；Agent 分步串行 | 生产执行仍依赖 Inngest 与数据库可用性 |
+| CSP | DONE | `middleware.ts` + `app/layout.tsx`：每请求 nonce 写入请求/响应 CSP，框架脚本读取同一 nonce | `style-src 'unsafe-inline'` 仍为兼容边界，不宣称严格 CSP 全部收口 |
+| RLS / Auth 代码侧守卫 | DONE | `middleware.ts` 精确保护路径；项目/计费/管理 API 使用用户、owner 或 admin 校验；相关测试覆盖拒绝路径 | 生产库 migration/策略是否已应用必须在目标 Supabase 环境单独核验 |
+| 质量 gate 语义 | DONE | `lib/codegen/execute-wechat.ts`、`execute-harmony.ts`、`format-run-quality.ts`：compile skipped / structure-only 均记为 build skipped | `skipped` 不等于 passed；鸿蒙当前仅结构验证 |
+| 真实支付端到端 | **OPEN** | Flutter 仅在后端轮询到 `paid`、微信仅在 `requestPayment:ok` 时显示成功；pending 分支明确待确认 | 尚需真实 Stripe/微信商户、客户端 SDK、回调/Webhook 与真机验收 |
+| 鸿蒙 hvigor 编译 | **OPEN** | `lib/codegen/execute-harmony.ts` 当前 `harmony-structure-only` | 未接通 DevEco/hvigor 编译门禁，不可宣称鸿蒙编译通过 |
 
 ### emit_refactor_roadmap（2026-07-06 · P0 基线）
 

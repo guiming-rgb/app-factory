@@ -304,6 +304,32 @@ describe("BaseCodegenExecutor", () => {
       ).rejects.toThrow(/代码生成失败/);
     });
 
+    it("收到取消请求后应停止后续管线", async () => {
+      const { getCodegenRun, markCodegenRunFailed } = await import("@/lib/codegen/runs");
+      vi.mocked(markCodegenRunFailed).mockClear();
+      vi.mocked(getCodegenRun).mockResolvedValueOnce({
+        id: "run-1",
+        project_id: "proj-1",
+        target: "flutter",
+        status: "running",
+        artifact_path: null,
+        log: null,
+        spec_source: null,
+        metadata: { cancelRequested: true },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+
+      await expect(
+        executor.execute({ projectId: "proj-1", runId: "run-1" }),
+      ).rejects.toThrow("用户已取消代码生成任务");
+      expect(markCodegenRunFailed).toHaveBeenCalledWith(
+        "run-1",
+        "用户已取消代码生成任务",
+      );
+      expect(executor.specPassed).toBeNull();
+    });
+
     it("门禁失败时不应调用 afterPackaging", async () => {
       executor.setGateShouldFail(true);
       try {
@@ -334,12 +360,19 @@ describe("BaseCodegenExecutor", () => {
     });
 
     it("应支持 userId 可选参数", async () => {
+      const { markCodegenRunCompleted } = await import("@/lib/codegen/runs");
       const result = await executor.execute({
         projectId: "proj-1",
         runId: "run-1",
         userId: "user-1",
       }) as { runId: string };
       expect(result.runId).toBe("run-1");
+      expect(markCodegenRunCompleted).toHaveBeenCalledWith(
+        "run-1",
+        expect.objectContaining({
+          metadata: expect.objectContaining({ requestedByUserId: "user-1" }),
+        }),
+      );
     });
 
     it("并发执行应互不干扰", async () => {
@@ -370,7 +403,7 @@ describe("BaseCodegenExecutor", () => {
 
     it("完成但有 null artifact_path 时应抛出错误", async () => {
       const { getCodegenRun } = await import("@/lib/codegen/runs");
-      vi.mocked(getCodegenRun).mockResolvedValueOnce({
+      vi.mocked(getCodegenRun).mockResolvedValue({
         id: "run-1",
         status: "completed",
         artifact_path: null,
@@ -380,6 +413,37 @@ describe("BaseCodegenExecutor", () => {
       await expect(
         runCodegenSync("flutter", executor, { projectId: "proj-1" }),
       ).rejects.toThrow(/生成未完成/);
+      vi.mocked(getCodegenRun).mockResolvedValue({
+        id: "run-1",
+        status: "completed",
+        artifact_path: "/artifacts/test.zip",
+        metadata: {},
+      } as Awaited<ReturnType<typeof getCodegenRun>>);
+    });
+
+    it("命中已有 active run 时不重复进入 executor", async () => {
+      const { createCodegenRun } = await import("@/lib/codegen/runs");
+      vi.mocked(createCodegenRun).mockResolvedValueOnce({
+        id: "active-run",
+        project_id: "proj-1",
+        target: "flutter",
+        status: "running",
+        artifact_path: null,
+        log: null,
+        spec_source: null,
+        metadata: null,
+        created_at: "2026-07-11T00:00:00.000Z",
+        updated_at: "2026-07-11T00:00:00.000Z",
+        executionClaimed: false,
+      });
+      const execute = vi.spyOn(executor, "execute");
+
+      const result = await runCodegenSync("flutter", executor, {
+        projectId: "proj-1",
+      });
+
+      expect(result).toMatchObject({ id: "active-run", status: "running" });
+      expect(execute).not.toHaveBeenCalled();
     });
   });
 });

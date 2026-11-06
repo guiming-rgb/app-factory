@@ -7,6 +7,11 @@ export type BackendTarget = {
   regionHint?: string;
   authProvider: string;
   authMethods: string[];
+  connection?: {
+    projectRef?: string;
+    url: string;
+    anonKey: string;
+  };
   /** 生成器写入产物时的环境变量占位说明 */
   envPlaceholders: {
     flutter: string[];
@@ -56,6 +61,13 @@ export function resolveBackendTarget(spec: AppSpec): BackendTarget {
     typeof backend.regionHint === "string" && backend.regionHint.trim()
       ? backend.regionHint.trim()
       : undefined;
+  const url = typeof backend.url === "string" ? backend.url.trim() : "";
+  const anonKey =
+    typeof backend.anonKey === "string" ? backend.anonKey.trim() : "";
+  const projectRef =
+    typeof backend.projectRef === "string" ? backend.projectRef.trim() : undefined;
+  const connection =
+    url && anonKey ? { projectRef, url, anonKey } : undefined;
 
   if (provider === "supabase") {
     return {
@@ -63,6 +75,7 @@ export function resolveBackendTarget(spec: AppSpec): BackendTarget {
       regionHint,
       authProvider,
       authMethods,
+      connection,
       envPlaceholders: {
         flutter: ["SUPABASE_URL", "SUPABASE_ANON_KEY"],
         wechat: ["SUPABASE_URL", "SUPABASE_ANON_KEY"]

@@ -26,6 +26,8 @@ import {
   insertSkillInjectionLog,
   insertUsageLog
 } from "./usage-logs";
+import { runPhase0Research } from "./research/pipeline";
+import { buildPhase0AgentSection } from "./research/format-markdown";
 
 /** 与 API 层对齐：重复启动 running 项目时返回 409 */
 export const WORKFLOW_ERROR_ALREADY_RUNNING =
@@ -38,6 +40,11 @@ export const WORKFLOW_ERROR_COMPLETED_SKIP =
 export type RunWorkflowOptions = {
   forceRegenerate?: boolean;
 };
+
+
+function phase0Section(idea: string): string {
+  return buildPhase0AgentSection(runPhase0Research({ idea }));
+}
 
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "未知错误";
@@ -110,11 +117,14 @@ export async function prepareProjectWorkflow(
   // 如果没有行被更新，说明状态被并发请求改变了
   if (updatedCount === 0) {
     // 重读状态，看是被谁抢了
-    const { data: recheck } = await getSupabaseAdmin()
+    const { data: recheck, error: recheckError } = await getSupabaseAdmin()
       .from("projects")
       .select("status")
       .eq("id", projectId)
       .single();
+    if (recheckError) {
+      throw new Error(`重读项目状态失败：${recheckError.message}`);
+    }
     if (recheck?.status === "running") {
       throw new Error(WORKFLOW_ERROR_ALREADY_RUNNING);
     }
@@ -174,31 +184,42 @@ export async function markProjectFailed(projectId: string, message: string) {
 
 /** 断点续传：从失败项目的最后一个成功 Agent 继续 */
 export async function resumeProjectWorkflow(projectId: string) {
-  const { data: project } = await getSupabaseAdmin()
+  const { data: project, error: projectError } = await getSupabaseAdmin()
     .from("projects")
     .select("*")
     .eq("id", projectId)
     .single();
 
-  if (!project) throw new Error("项目不存在");
+  if (projectError || !project) {
+    throw new Error(`读取项目失败：${projectError?.message ?? "项目不存在"}`);
+  }
   if (project.status !== "failed") throw new Error("仅失败项目可续传");
 
   // 获取已完成的 Agent
-  const { data: completedRuns } = await getSupabaseAdmin()
+  const { data: completedRuns, error: completedRunsError } = await getSupabaseAdmin()
     .from("agent_runs")
     .select("agent_code, output")
     .eq("project_id", projectId)
     .eq("status", "completed")
     .order("created_at", { ascending: true });
+  if (completedRunsError) {
+    throw new Error(`读取已完成 Agent 失败：${completedRunsError.message}`);
+  }
 
   const completedCodes = new Set((completedRuns ?? []).map((r: Record<string, unknown>) => r.agent_code as string));
-  const contextOutputs = (completedRuns ?? []).map((r: Record<string, unknown>) => `## ${r.agent_code}\n\n${r.output}`).filter(Boolean);
+  const contextOutputs = [phase0Section(project.idea ?? ""), ...(completedRuns ?? []).map((r: Record<string, unknown>) => `## ${r.agent_code}\n\n${r.output}`).filter(Boolean)];
 
   const agents = filterAgentsForApp(project.idea);
   const remainingAgents = agents.filter((a) => !completedCodes.has(a.code));
 
   // 更新状态为 running
-  await getSupabaseAdmin().from("projects").update({ status: "running", error_message: null, updated_at: new Date().toISOString() }).eq("id", projectId);
+  const { error: resumeUpdateError } = await getSupabaseAdmin()
+    .from("projects")
+    .update({ status: "running", error_message: null, updated_at: new Date().toISOString() })
+    .eq("id", projectId);
+  if (resumeUpdateError) {
+    throw new Error(`恢复项目状态失败：${resumeUpdateError.message}`);
+  }
 
   // 获取记忆和技能
   const workflowMemories = await listProjectMemoriesForWorkflow(projectId);
@@ -222,15 +243,23 @@ export async function resumeProjectWorkflow(projectId: string) {
         userProfileBlock: undefined,
       });
 
-      const { data: run } = await getSupabaseAdmin().from("agent_runs").insert({
+      const { data: run, error: runCreateError } = await getSupabaseAdmin().from("agent_runs").insert({
         project_id: projectId, agent_code: agent.code, agent_name: agent.name, input: runInput, status: "running", started_at: new Date().toISOString()
       }).select("*").single();
 
-      if (!run) throw new Error(`创建 Agent 运行记录失败：${agent.name}`);
+      if (runCreateError || !run) {
+        throw new Error(`创建 Agent 运行记录失败：${runCreateError?.message ?? agent.name}`);
+      }
 
       try {
         const result = await callLLM({ systemPrompt, userPrompt: runInput, temperature: 0.35 });
-        await getSupabaseAdmin().from("agent_runs").update({ output: result.content, status: "completed", finished_at: new Date().toISOString() }).eq("id", run.id);
+        const { error: completeRunError } = await getSupabaseAdmin()
+          .from("agent_runs")
+          .update({ output: result.content, status: "completed", finished_at: new Date().toISOString() })
+          .eq("id", run.id);
+        if (completeRunError) {
+          throw new Error(`更新 Agent 完成状态失败：${completeRunError.message}`);
+        }
         contextOutputs.push(`## ${agent.name}\n\n${result.content}`);
       } catch (agentError) {
         await getSupabaseAdmin().from("agent_runs").update({ status: "failed", error_message: getErrorMessage(agentError), finished_at: new Date().toISOString() }).eq("id", run.id);
@@ -239,7 +268,13 @@ export async function resumeProjectWorkflow(projectId: string) {
     }
 
     const finalReport = buildFinalMarkdownReport({ title: project.title, idea: project.idea, sections: contextOutputs });
-    await getSupabaseAdmin().from("projects").update({ status: "completed", final_report: finalReport, error_message: null, updated_at: new Date().toISOString() }).eq("id", projectId);
+    const { error: finalUpdateError } = await getSupabaseAdmin()
+      .from("projects")
+      .update({ status: "completed", final_report: finalReport, error_message: null, updated_at: new Date().toISOString() })
+      .eq("id", projectId);
+    if (finalUpdateError) {
+      throw new Error(`更新最终报告失败：${finalUpdateError.message}`);
+    }
 
     return { projectId, status: "completed" as const, resumed: true, skippedAgents: completedCodes.size };
   } catch (error) {
@@ -316,6 +351,7 @@ type WorkflowSkip = {
 type WorkflowRunPlan = {
   action: "run";
   agentCodes: string[];
+  phase0: "research";
 };
 
 /** Inngest W-03: 解析工作流计划（跳过已完成 / 非 running） */
@@ -348,6 +384,7 @@ export async function getProjectWorkflowPlan(
 
   return {
     action: "run",
+    phase0: "research",
     agentCodes: filterAgentsForApp(project.idea ?? "").map((a) => a.code),
   };
 }
@@ -359,7 +396,7 @@ async function loadPriorAgentOutputs(
   const outputs: string[] = [];
   for (const code of agentCodes) {
     const agent = getAgentConfig(code);
-    const { data: run } = await getSupabaseAdmin()
+    const { data: run, error } = await getSupabaseAdmin()
       .from("agent_runs")
       .select("output, agent_name")
       .eq("project_id", projectId)
@@ -368,6 +405,9 @@ async function loadPriorAgentOutputs(
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (error) {
+      throw new Error(`读取 Agent ${code} 输出失败：${error.message}`);
+    }
 
     if (run?.output) {
       outputs.push(
@@ -388,20 +428,22 @@ export async function runProjectWorkflowAgent(
     return { agentCode, status: "skipped", reason: plan.reason };
   }
 
-  const { data: project } = await getSupabaseAdmin()
+  const { data: project, error: projectError } = await getSupabaseAdmin()
     .from("projects")
     .select("*")
     .eq("id", projectId)
     .single();
 
-  if (!project) throw new Error("项目不存在");
+  if (projectError || !project) {
+    throw new Error(`读取项目失败：${projectError?.message ?? "项目不存在"}`);
+  }
 
   const agents = filterAgentsForApp(project.idea);
   const agentIndex = agents.findIndex((a) => a.code === agentCode);
   if (agentIndex < 0) throw new Error(`未知 Agent: ${agentCode}`);
   const agent = agents[agentIndex];
 
-  const { data: latestDone } = await getSupabaseAdmin()
+  const { data: latestDone, error: latestDoneError } = await getSupabaseAdmin()
     .from("agent_runs")
     .select("id, output")
     .eq("project_id", projectId)
@@ -410,13 +452,16 @@ export async function runProjectWorkflowAgent(
     .order("created_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  if (latestDoneError) {
+    throw new Error(`读取 Agent ${agentCode} 状态失败：${latestDoneError.message}`);
+  }
 
   if (latestDone?.output) {
     return { agentCode, status: "skipped", reason: "Agent 已完成" };
   }
 
   const priorCodes = agents.slice(0, agentIndex).map((a) => a.code);
-  const contextOutputs = await loadPriorAgentOutputs(projectId, priorCodes);
+  const contextOutputs = [phase0Section(project.idea ?? ""), ...await loadPriorAgentOutputs(projectId, priorCodes)];
 
   const workflowMemories = await listProjectMemoriesForWorkflow(projectId);
   const memoryBlock = formatMemoriesForPrompt(workflowMemories);
@@ -511,7 +556,7 @@ ${skillsBlock}`
       modelName: llmResult.model,
     });
 
-    await getSupabaseAdmin()
+    const { error: completeRunError } = await getSupabaseAdmin()
       .from("agent_runs")
       .update({
         output: llmResult.content,
@@ -519,6 +564,9 @@ ${skillsBlock}`
         finished_at: new Date().toISOString(),
       })
       .eq("id", run.id);
+    if (completeRunError) {
+      throw new Error(`更新 Agent 完成状态失败：${completeRunError.message}`);
+    }
 
     return { agentCode, status: "completed" };
   } catch (agentError: unknown) {
@@ -542,13 +590,15 @@ export async function finalizeProjectWorkflow(projectId: string) {
     return { status: "skipped" as const, reason: plan.reason };
   }
 
-  const { data: project } = await getSupabaseAdmin()
+  const { data: project, error: projectError } = await getSupabaseAdmin()
     .from("projects")
     .select("title, idea, status")
     .eq("id", projectId)
     .single();
 
-  if (!project) throw new Error("项目不存在");
+  if (projectError || !project) {
+    throw new Error(`读取项目失败：${projectError?.message ?? "项目不存在"}`);
+  }
   if (project.status !== "running") {
     return {
       status: "skipped" as const,
@@ -558,10 +608,15 @@ export async function finalizeProjectWorkflow(projectId: string) {
 
   const agentCodes = filterAgentsForApp(project.idea ?? "").map((a) => a.code);
   const sections = await loadPriorAgentOutputs(projectId, agentCodes);
+  if (sections.length !== agentCodes.length) {
+    throw new Error(
+      `Agent 输出不完整：预期 ${agentCodes.length} 个，实际 ${sections.length} 个`,
+    );
+  }
   const finalReport = buildFinalMarkdownReport({
     title: project.title,
     idea: project.idea,
-    sections,
+    sections: [phase0Section(project.idea ?? ""), ...sections],
   });
 
   const { data: updated, error: completeError } = await getSupabaseAdmin()

@@ -53,6 +53,13 @@ export function getPlanById(planId: string): PricingPlan | undefined {
   return HARDCODED_PLANS.find((p) => p.id === planId);
 }
 
+export function calculateMrrCents(planIds: string[]): number {
+  return planIds.reduce(
+    (sum, planId) => sum + (getPlanById(planId)?.priceMonthly ?? 0),
+    0,
+  );
+}
+
 export function getStripePriceId(planId: string, interval: BillingInterval): string | null {
   const key = `STRIPE_PRICE_${planId.toUpperCase()}_${interval.toUpperCase()}`;
   return process.env[key]?.trim() ?? null;

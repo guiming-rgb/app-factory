@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { buildSpecForProject } from "@/lib/app-spec/from-report";
+import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
+import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 import { validateAppSpec } from "@/lib/app-spec/validate";
+import { getApiUser } from "@/lib/auth/api-user";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
-import { tryReadLatestCompletedArtifact } from "@/lib/codegen/latest-artifact";
-import { generateFlutterZip } from "@/lib/flutter-codegen/generate";
+import { ensureEffectiveCodegenArtifact } from "@/lib/codegen/effective-artifact";
 
 export const runtime = "nodejs";
 
@@ -26,45 +27,35 @@ export async function GET(
       title: string;
       idea: string;
       final_report: string | null;
+      spec_override: unknown;
       status: string;
-    }>(projectId, "id, title, idea, final_report, status");
+    }>(projectId, "id, title, idea, final_report, spec_override, status");
     if (!access.ok) {
       return access.response;
     }
     const project = access.project;
 
-    const cached = await tryReadLatestCompletedArtifact({
+    const built = await resolveSpecForCodegen(project);
+    const user = await getApiUser();
+    const result = await ensureEffectiveCodegenArtifact({
       projectId,
       target: "flutter",
-      requireTodoMvp: true
+      built,
+      userId: user?.id,
     });
-    if (cached) {
-      const encoded = encodeURIComponent(cached.fileName);
-      return new NextResponse(new Uint8Array(cached.buffer), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/zip",
-          "Content-Disposition": `attachment; filename="${safeZipBaseName(cached.fileName)}"; filename*=UTF-8''${encoded}`,
-          ...(cached.displayName
-            ? {
-                "X-App-Display-Name": encodeURIComponent(cached.displayName)
-              }
-            : {}),
-          "X-App-Artifact-Cache": "hit"
-        }
-      });
+    if (result.status === "active") {
+      return NextResponse.json(
+        {
+          error: "已有 Flutter 生成任务进行中，请完成后重试下载",
+          code: "CODEGEN_ACTIVE",
+          runId: result.run.id,
+          status: result.run.status,
+        },
+        { status: 202 },
+      );
     }
 
-    const built = await buildSpecForProject({
-      id: project.id,
-      title: project.title ?? "未命名",
-      idea: project.idea,
-      final_report: project.final_report
-    });
-
-    const { buffer, fileName, displayName } = await generateFlutterZip(
-      built.spec
-    );
+    const { buffer, fileName, displayName } = result.artifact;
     const encoded = encodeURIComponent(fileName);
 
     return new NextResponse(new Uint8Array(buffer), {
@@ -72,8 +63,10 @@ export async function GET(
       headers: {
         "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="${safeZipBaseName(fileName)}"; filename*=UTF-8''${encoded}`,
-        "X-App-Display-Name": encodeURIComponent(displayName),
-        "X-App-Artifact-Cache": "fresh",
+        ...(displayName
+          ? { "X-App-Display-Name": encodeURIComponent(displayName) }
+          : {}),
+        "X-App-Artifact-Cache": result.cache,
         "X-App-Spec-Source": built.source,
         ...(built.warning
           ? { "X-App-Spec-Warning": encodeURIComponent(built.warning.slice(0, 200)) }
@@ -93,12 +86,16 @@ export async function POST(
 ) {
   try {
     const projectId = params.id;
-    const access = await fetchProjectWithAccess<{ id: string }>(projectId, "id");
+    const access = await fetchProjectWithAccess<{
+      id: string;
+      title: string;
+      idea: string | null;
+      final_report: string | null;
+      spec_override: unknown;
+    }>(projectId, "id, title, idea, final_report, spec_override");
     if (!access.ok) {
       return access.response;
     }
-    const project = access.project;
-
     const body = (await req.json().catch(() => ({}))) as {
       spec?: unknown;
     };
@@ -117,21 +114,19 @@ export async function POST(
       );
     }
 
-    const spec = {
-      ...validation.spec,
-      sourceProjectId: validation.spec.sourceProjectId ?? projectId
-    };
-
-    const { buffer, fileName } = await generateFlutterZip(spec);
-    const encoded = encodeURIComponent(fileName);
-
-    return new NextResponse(new Uint8Array(buffer), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${safeZipBaseName(fileName)}"; filename*=UTF-8''${encoded}`
-      }
-    });
+    const effective = await resolveSpecForCodegen(access.project);
+    if (
+      fingerprintAppSpec(validation.spec) !== fingerprintAppSpec(effective.spec)
+    ) {
+      return NextResponse.json(
+        {
+          error: "body.spec 不是当前 effective spec；请先保存为 spec_override，再重新生成",
+          code: "SPEC_NOT_EFFECTIVE",
+        },
+        { status: 409 },
+      );
+    }
+    return GET(req, { params });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Flutter 导出失败";
     return NextResponse.json({ error: message }, { status: 500 });

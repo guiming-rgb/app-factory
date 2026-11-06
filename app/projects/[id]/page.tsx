@@ -3,12 +3,10 @@ import { AgentResultCard } from "@/components/AgentResultCard";
 import { AutoRefreshWhenRunning } from "@/components/AutoRefreshWhenRunning";
 import { CodegenPanel } from "@/components/CodegenPanel";
 import { CopyReportButton } from "@/components/CopyReportButton";
-import { DownloadFlutterButton } from "@/components/DownloadFlutterButton";
-import { DownloadHarmonyButton } from "@/components/DownloadHarmonyButton";
-import { DownloadWechatButton } from "@/components/DownloadWechatButton";
 import { DownloadReportButton } from "@/components/DownloadReportButton";
 import { GenerateProjectButton } from "@/components/GenerateProjectButton";
 import { ProjectMemoriesPanel } from "@/components/ProjectMemoriesPanel";
+import { ProjectWorkspaceTabs } from "@/components/ProjectWorkspaceTabs";
 import { RefreshProjectButton } from "@/components/RefreshProjectButton";
 import { RegenerateCompletedButton } from "@/components/RegenerateCompletedButton";
 import { SpecEditorPanel } from "@/components/SpecEditorPanel";
@@ -16,315 +14,174 @@ import { filterAgentsForApp } from "@/lib/agents";
 import { APP_FEATURES } from "@/lib/app-features";
 import { getProjectDetailForPage } from "@/lib/projects-server";
 import { getServerUser } from "@/lib/supabase/server";
+import { AppShell } from "@/components/ui/app-shell";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export default async function ProjectPage({
-  params
-}: {
-  params: { id: string };
-}) {
+export default async function ProjectPage({ params }: { params: { id: string } }) {
   const user = await getServerUser();
   const data = await getProjectDetailForPage(params.id, user?.id ?? null);
 
   if (!data) {
     return (
-      <main className="min-h-screen bg-gray-50 p-10">
-        <div className="mx-auto max-w-3xl rounded-2xl bg-white p-8 shadow-sm">
-          <p className="text-gray-700">项目不存在或加载失败。</p>
-          <Link href="/" className="mt-4 inline-block text-blue-600">
-            返回首页
-          </Link>
+      <AppShell title="项目">
+        <div className="mx-auto max-w-3xl rounded-lg border border-line bg-surface-raised p-8 shadow-panel">
+          <p className="text-ink-secondary">项目不存在或加载失败。</p>
+          <Link href="/projects" className="mt-4 inline-block font-medium text-brand hover:underline">返回项目列表</Link>
         </div>
-      </main>
+      </AppShell>
     );
   }
 
   const { project, runs, usage, codegenRuns } = data;
-
   const expectedAgentCount = filterAgentsForApp(project.idea ?? "").length;
-  const completedAgentCount = runs.filter((r) => r.status === "completed")
-    .length;
-  const progressPercent = Math.min(
-    Math.round((completedAgentCount / Math.max(expectedAgentCount, 1)) * 100),
-    100
+  const completedAgentCount = runs.filter((run) => run.status === "completed").length;
+  const progressPercent = Math.min(Math.round((completedAgentCount / Math.max(expectedAgentCount, 1)) * 100), 100);
+  const skillInjectionByRunId = new Map(
+    (usage?.skillInjections ?? []).filter((row) => row.agentRunId).map((row) => [row.agentRunId as string, row])
+  );
+  const isDevelopment = process.env.NODE_ENV === "development";
+
+  const overview = (
+    <div className="rounded-lg border border-line bg-surface-raised p-5 shadow-panel sm:p-6">
+      <div className="flex flex-col gap-5 md:flex-row md:items-start md:justify-between">
+        <div className="min-w-0 flex-1">
+          <span className={`inline-flex rounded-full px-3 py-1 text-xs font-medium ${statusClass(project.status)}`}>
+            {formatProjectStatus(project.status)}
+          </span>
+          <h1 className="mt-3 text-2xl font-semibold tracking-tight text-ink sm:text-3xl">{project.title}</h1>
+          <div className="mt-5 rounded-md border border-line bg-surface-subtle p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-ink-muted">下一步</p>
+            <p className="mt-1 text-sm leading-6 text-ink-secondary">{nextStep(project.status)}</p>
+          </div>
+
+          {(project.status === "running" || runs.length > 0 || project.status === "completed") && (
+            <div className="mt-5">
+              <div className="mb-1.5 flex items-center justify-between text-xs text-ink-secondary">
+                <span>Agent 进度</span>
+                <span>{completedAgentCount}/{expectedAgentCount} 已完成</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-surface-subtle" role="progressbar" aria-label="Agent 完成进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent}>
+                <div className="h-full rounded-full bg-brand transition-all" style={{ width: `${progressPercent}%` }} />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-2 md:max-w-52 md:flex-col md:items-stretch">
+          {project.status === "pending" && <GenerateProjectButton projectId={project.id} confirmMessage="请确认你已检查“应用蓝图”中的页面预览和计划交付清单。现在启动 AI 生产吗？" />}
+          {project.status === "failed" && <GenerateProjectButton projectId={project.id} confirmMessage="将清空本次失败的运行记录并重新开始全流程，确定吗？" />}
+          {project.status === "completed" && <RegenerateCompletedButton projectId={project.id} />}
+          {(project.status === "running" || project.status === "completed") && <RefreshProjectButton />}
+        </div>
+      </div>
+
+      <div className="mt-6 border-t border-line pt-5">
+        <h2 className="text-sm font-semibold text-ink">原始想法</h2>
+        <p className="mt-2 whitespace-pre-wrap text-sm leading-7 text-ink-secondary">{project.idea}</p>
+      </div>
+
+      {project.error_message && <div className="mt-5 rounded-md bg-red-50 p-4 text-sm text-red-700">{project.error_message}</div>}
+      {project.status === "running" && <div className="mt-5 rounded-md bg-blue-50 p-4 text-sm text-blue-700">AI 正在后台生产中，页面会自动刷新状态。</div>}
+      {project.status === "pending" && <div className="mt-5 rounded-md border border-violet-200 bg-violet-50 p-4 text-sm leading-6 text-violet-800">项目蓝图已准备好。请先在“应用蓝图”中检查页面预览和交付清单，确认无误后再启动 AI 后台生产。</div>}
+
+      {isDevelopment && (
+        <details className="mt-6 border-t border-line pt-5 text-xs text-ink-muted">
+          <summary className="cursor-pointer font-medium text-ink-secondary">开发信息</summary>
+          <div className="mt-3 space-y-3">
+            <p>项目 ID：{project.id} · 当前构建：{APP_FEATURES.displayLabel}</p>
+            {usage && usage.llmCallCount > 0 && <p>LLM {usage.llmCallCount} 次 · {formatDurationMs(usage.totalDurationMs)} · {usage.totalTokens.toLocaleString()} Token</p>}
+            {usage && usage.skillInjections.length > 0 && <p>技能注入记录：{usage.skillInjections.length} 条</p>}
+            <ProjectMemoriesPanel projectId={project.id} />
+          </div>
+        </details>
+      )}
+    </div>
   );
 
-  const skillInjectionByRunId = new Map(
-    (usage?.skillInjections ?? [])
-      .filter((row) => row.agentRunId)
-      .map((row) => [row.agentRunId as string, row])
+  const spec = (project.status === "pending" || project.status === "completed")
+    ? <SpecEditorPanel projectId={project.id} />
+    : undefined;
+  const code = project.status === "completed" ? (
+    <div className="rounded-lg border border-line bg-surface-raised p-5 shadow-panel sm:p-6">
+      <h2 className="text-lg font-semibold text-ink">源码与构建</h2>
+      <p className="mt-1 text-sm leading-6 text-ink-secondary">生成 Flutter、微信小程序与鸿蒙源码；发行包需要对应平台构建环境。</p>
+      <div className="mt-5">
+        <CodegenPanel
+          projectId={project.id}
+          embedded
+          initialRuns={codegenRuns.map((run) => ({
+            id: run.id,
+            target: run.target,
+            status: run.status as "queued" | "running" | "completed" | "failed",
+            spec_source: run.spec_source,
+            log: run.log,
+            metadata: run.metadata,
+            created_at: run.created_at,
+            downloadUrl: run.downloadUrl,
+            previewUrl: run.previewUrl
+          }))}
+        />
+      </div>
+    </div>
+  ) : undefined;
+
+  const agents = (
+    <div>
+      <div className="mb-4">
+        <h2 className="text-xl font-semibold text-ink">AI 团队生产过程</h2>
+        <p className="mt-1 text-sm text-ink-secondary">查看各 Agent 的执行状态与输出。</p>
+      </div>
+      <div className="space-y-4">
+        {runs.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-line-strong bg-surface-raised p-8 text-center text-ink-muted">还没有生成结果，请先在概览开始 AI 生产。</div>
+        ) : runs.map((run) => (
+          <AgentResultCard key={run.id} run={run} skillInjection={skillInjectionByRunId.get(run.id) ?? null} />
+        ))}
+      </div>
+    </div>
   );
+
+  const report = project.final_report ? (
+    <div className="rounded-lg border border-line bg-surface-raised p-5 shadow-panel sm:p-6">
+      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h2 className="text-xl font-semibold text-ink">最终完整报告</h2>
+        <div className="flex flex-wrap gap-2">
+          <DownloadReportButton projectId={project.id} />
+          <CopyReportButton text={project.final_report} />
+        </div>
+      </div>
+      <pre className="overflow-x-auto whitespace-pre-wrap break-words text-sm leading-7 text-ink-secondary">{project.final_report}</pre>
+    </div>
+  ) : undefined;
 
   return (
-    <main className="min-h-screen bg-gray-50 px-6 py-10">
+    <AppShell title="项目工作台" projectTitle={project.title}>
       <AutoRefreshWhenRunning enabled={project.status === "running"} />
-
       <div className="mx-auto max-w-5xl">
-        <div className="mb-6 flex flex-wrap items-center gap-4">
-          <Link href="/" className="text-sm text-gray-500 hover:text-black">
-            ← 返回首页
-          </Link>
-          <span className="text-gray-300">|</span>
-          <Link href="/projects" className="text-sm text-gray-500 hover:text-black">
-            历史项目
-          </Link>
-        </div>
-
-        <div className="mb-8 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-          <div className="mb-5 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-            <div className="min-w-0 flex-1">
-              <div className="mb-2 inline-flex rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-700">
-                状态：{formatProjectStatus(project.status)}
-              </div>
-
-              <h1 className="text-3xl font-bold text-gray-950">
-                {project.title}
-              </h1>
-
-              <p className="mt-2 text-xs text-gray-500">
-                项目 ID：{project.id}
-              </p>
-              <p className="mt-1 text-xs text-gray-400">
-                当前构建：{APP_FEATURES.displayLabel}
-                {APP_FEATURES.usageV13
-                  ? " · 验收自检：/api/projects/" + project.id + "/usage"
-                  : null}
-              </p>
-
-              {usage && usage.llmCallCount > 0 && (
-                <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
-                  <p className="font-medium text-slate-900">生成用量（v1.3）</p>
-                  <p className="mt-1 text-xs text-slate-600">
-                    LLM 调用 {usage.llmCallCount} 次 · 总耗时{" "}
-                    {formatDurationMs(usage.totalDurationMs)} · Token 合计{" "}
-                    {usage.totalTokens.toLocaleString()}
-                  </p>
-                </div>
-              )}
-
-              {usage && usage.skillInjections.length > 0 && (
-                <div className="mt-4 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900">
-                  <p className="font-medium">技能注入记录（v5-9）</p>
-                  <p className="mt-1 text-xs text-violet-800">
-                    共 {usage.skillInjections.length} 条 · 已写入 usage_logs（event_type=skill_injection）
-                  </p>
-                  <ul className="mt-2 space-y-1 text-xs text-violet-900">
-                    {usage.skillInjections.map((row) => (
-                      <li key={row.id}>
-                        <span className="font-mono">{row.agentCode}</span>
-                        {row.injectedCodes.length > 0 ? (
-                          <>
-                            {" "}
-                            →{" "}
-                            {row.skillNames.length > 0
-                              ? row.skillNames
-                                  .map((s) => `${s.name} (${s.code})`)
-                                  .join("、")
-                              : row.injectedCodes.join("、")}
-                          </>
-                        ) : (
-                          <span className="text-violet-700">（本轮未注入已发布技能）</span>
-                        )}
-                        {row.missingCodes.length > 0 && (
-                          <span className="text-amber-800">
-                            {" "}
-                            · 未发布/缺失：{row.missingCodes.join("、")}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {project.status === "completed" &&
-                (!usage || usage.llmCallCount === 0) && (
-                  <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-                    未记录生成用量：请先在 Supabase 执行{" "}
-                    <code className="rounded bg-amber-100 px-1">
-                      sql/migrations/20260519_usage_logs.sql
-                    </code>
-                    ，在本机执行{" "}
-                    <code className="rounded bg-amber-100 px-1">npm run build</code>{" "}
-                    并重启 3001 + Inngest 后，对本项目点「重新生成报告」再验收 v1.3。
-                  </p>
-                )}
-
-              {(project.status === "running" ||
-                runs.length > 0 ||
-                project.status === "completed") && (
-                <div className="mt-4">
-                  <div className="mb-1 flex items-center justify-between text-xs text-gray-600">
-                    <span>Agent 进度</span>
-                    <span>
-                      {completedAgentCount}/{expectedAgentCount} 已完成
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-gray-100">
-                    <div
-                      className="h-full rounded-full bg-black transition-all"
-                      style={{ width: `${progressPercent}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex flex-col items-stretch gap-2 md:items-end">
-              {project.status === "pending" && (
-                <GenerateProjectButton projectId={project.id} />
-              )}
-
-              {project.status === "failed" && (
-                <GenerateProjectButton
-                  projectId={project.id}
-                  confirmMessage="将清空本次失败的运行记录并重新开始全流程，确定吗？"
-                />
-              )}
-
-              {project.status === "completed" && (
-                <RegenerateCompletedButton projectId={project.id} />
-              )}
-
-              {(project.status === "running" ||
-                project.status === "completed") && (
-                <RefreshProjectButton />
-              )}
-            </div>
-          </div>
-
-          {project.status === "completed" && (
-            <>
-              {/* P0: Spec 编辑面板 */}
-              <div className="mt-6">
-                <SpecEditorPanel projectId={project.id} />
-              </div>
-
-              <div className="mt-6 rounded-xl border border-gray-200 bg-gray-50/80 p-5">
-                <h2 className="text-lg font-semibold text-gray-900">代码生成</h2>
-                <p className="mt-1 text-xs text-gray-600">
-                  「快速下载」为即时导出 Spec 工程 ZIP。下方<strong>同步生成</strong>约
-                  10–30 秒/栈。Flutter 另可产出
-                  <strong> Mac 可双击 .app、Windows 可双击 .exe 包</strong>
-                  （须在 Mac/Win11 构建机或仓库 GitHub Actions 工作流生成；生产网页端默认可下源码，内含「双击运行-Desktop」说明）。
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <DownloadFlutterButton projectId={project.id} />
-                  <DownloadWechatButton projectId={project.id} />
-                  <DownloadHarmonyButton projectId={project.id} />
-                </div>
-                <CodegenPanel
-                  projectId={project.id}
-                  embedded
-                  initialRuns={codegenRuns.map((run) => ({
-                    id: run.id,
-                    target: run.target,
-                    status: run.status as
-                      | "queued"
-                      | "running"
-                      | "completed"
-                      | "failed",
-                    spec_source: run.spec_source,
-                    log: run.log,
-                    metadata: run.metadata,
-                    created_at: run.created_at,
-                    downloadUrl: run.downloadUrl,
-                    previewUrl: run.previewUrl
-                  }))}
-                />
-              </div>
-            </>
-          )}
-
-          <div>
-            <h2 className="mb-2 font-semibold text-gray-900">原始想法</h2>
-            <p className="whitespace-pre-wrap leading-7 text-gray-700">
-              {project.idea}
-            </p>
-          </div>
-
-          <ProjectMemoriesPanel projectId={project.id} />
-
-          {project.error_message && (
-            <div className="mt-4 rounded-xl bg-red-50 p-4 text-sm text-red-700">
-              {project.error_message}
-            </div>
-          )}
-
-          {project.status === "running" && (
-            <div className="mt-4 rounded-xl bg-blue-50 p-4 text-sm text-blue-700">
-              AI 正在后台生产中（Inngest）。页面每约 5 秒自动刷新；也可点「刷新状态」。本地请同时运行
-              Inngest Dev Server，否则任务不会执行。
-            </div>
-          )}
-        </div>
-
-        <div className="mb-8">
-          <h2 className="mb-4 text-2xl font-bold text-gray-950">
-            AI 团队生产过程
-          </h2>
-
-          <div className="space-y-5">
-            {runs.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-8 text-center text-gray-500">
-                还没有生成结果，请点击「开始 AI 生产」。
-              </div>
-            ) : (
-              runs.map((run) => (
-                <AgentResultCard
-                  key={run.id}
-                  run={run}
-                  skillInjection={skillInjectionByRunId.get(run.id) ?? null}
-                />
-              ))
-            )}
-          </div>
-        </div>
-
-        {project.final_report && (
-          <div className="mt-8 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-            <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <h2 className="text-2xl font-bold text-gray-950">
-                最终完整报告
-              </h2>
-
-              <div className="flex flex-wrap gap-2">
-                <DownloadReportButton projectId={project.id} />
-                <CopyReportButton text={project.final_report} />
-              </div>
-            </div>
-
-            <pre className="whitespace-pre-wrap break-words text-sm leading-7 text-gray-800">
-              {project.final_report}
-            </pre>
-          </div>
-        )}
+        <ProjectWorkspaceTabs overview={overview} spec={spec} code={code} agents={agents} report={report} />
       </div>
-    </main>
+    </AppShell>
   );
 }
 
 function formatProjectStatus(status: string) {
-  const map: Record<string, string> = {
-    pending: "等待生产",
-    running: "生产中",
-    completed: "已完成",
-    failed: "失败"
-  };
+  return ({ pending: "等待生产", running: "生产中", completed: "已完成", failed: "失败" } as Record<string, string>)[status] || status;
+}
 
-  return map[status] || status;
+function statusClass(status: string) {
+  return ({ pending: "bg-amber-50 text-amber-800", running: "bg-blue-50 text-blue-700", completed: "bg-emerald-50 text-emerald-700", failed: "bg-red-50 text-red-700" } as Record<string, string>)[status] || "bg-surface-subtle text-ink-secondary";
+}
+
+function nextStep(status: string) {
+  return ({ pending: "确认需求后开始 AI 生产。", running: "等待 Agent 完成；你可以离开页面，稍后回来查看。", completed: "先检查 Spec，再生成或下载目标平台源码。", failed: "查看失败信息后重新开始生产。" } as Record<string, string>)[status] || "查看项目状态并选择后续操作。";
 }
 
 function formatDurationMs(ms: number) {
-  if (ms < 1000) {
-    return `${ms} ms`;
-  }
+  if (ms < 1000) return `${ms} ms`;
   const seconds = Math.round(ms / 1000);
-  if (seconds < 60) {
-    return `${seconds} 秒`;
-  }
+  if (seconds < 60) return `${seconds} 秒`;
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;

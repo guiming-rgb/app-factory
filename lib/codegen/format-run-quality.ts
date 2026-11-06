@@ -82,10 +82,23 @@ export function qualityGateBadges(meta: RunQualityMeta): QualityGateBadge[] {
   else if (analyze === "skipped")
     badges.push({ label: "analyze 跳过", tone: "muted" });
 
-  const build = meta.buildStatus;
+  const structureOnly = meta.analyzeEnvironment === "harmony-structure-only";
+  const compileSkipped = meta.compileStatus === "skipped";
+  const build = structureOnly || compileSkipped
+    ? "skipped"
+    : meta.buildStatus;
   if (build === "passed") badges.push({ label: "build ✅", tone: "ok" });
   else if (build === "failed") badges.push({ label: "build ❌", tone: "fail" });
-  else if (build === "skipped") badges.push({ label: "build 跳过", tone: "muted" });
+  else if (build === "skipped") {
+    badges.push({
+      label: structureOnly
+        ? "build 跳过（仅结构校验）"
+        : compileSkipped
+          ? "build 跳过（compile skipped）"
+          : "build 跳过",
+      tone: "muted",
+    });
+  }
 
   const score = meta.specQualityScore;
   if (typeof score === "number") {

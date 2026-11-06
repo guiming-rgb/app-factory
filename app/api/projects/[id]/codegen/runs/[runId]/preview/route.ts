@@ -47,7 +47,10 @@ export async function GET(
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "X-Codegen-Run-Id": runId,
-        "Cache-Control": "private, max-age=300"
+        "Cache-Control": "private, max-age=300",
+        "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer"
       }
     });
   } catch (err: unknown) {

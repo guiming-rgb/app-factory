@@ -301,30 +301,19 @@ export const ${name}Service = {
  * App 生产工厂 — 鸿蒙 IndustryServices (P0-B-1: 19 行业差异化)
  * 对齐微信 services/industry.js — 每行业含基础 CRUD + 业务方法
  */
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from '../utils/SupabaseConfig';
+import { SupabaseConfig } from '../utils/SupabaseConfig';
 
 interface RequestInitExtended extends RequestInit {
   extraData?: Record<string, Object>;
 }
 
 async function restFetch(path: string, options?: RequestInitExtended): Promise<Array<Record<string, Object>> | null> {
-  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
-  const url = SUPABASE_URL.replace(/\\/$/, '') + '/rest/v1/' + path;
-  try {
-    const resp = await fetch(url, {
-      method: options?.method ?? 'GET',
-      headers: {
-        'apikey': SUPABASE_ANON_KEY,
-        'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
-        'Content-Type': 'application/json',
-        ...(options?.headers ?? {}),
-      },
-      body: options?.extraData ? JSON.stringify(options.extraData) : undefined,
-    });
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    return data as Array<Record<string, Object>>;
-  } catch (_e) { return null; }
+  const data = await SupabaseConfig.request(path, {
+    method: options?.method ?? 'GET',
+    body: options?.extraData,
+    headers: options?.headers as Record<string, string> | undefined
+  });
+  return data as Array<Record<string, Object>> | null;
 }
 
 ${serviceBlocks}

@@ -4,6 +4,10 @@ import { getApiUser } from "@/lib/auth/api-user";
 import { runFlutterCodegenSync } from "@/lib/codegen/run-flutter-sync";
 import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
+import {
+  checkProjectCodegenEntitlement,
+  recordProjectCodegenUsage,
+} from "@/lib/billing/project-codegen-entitlement";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,6 +30,10 @@ export async function POST(
     if (limited) {
       return limited;
     }
+    const entitlement = await checkProjectCodegenEntitlement(projectId);
+    if (!entitlement.allowed) {
+      return NextResponse.json({ error: entitlement.reason }, { status: 402 });
+    }
 
     const run = await runFlutterCodegenSync({
       projectId,
@@ -35,8 +43,12 @@ export async function POST(
     const gha = (
       run.metadata as { desktopGha?: { status?: string; message?: string } } | null
     )?.desktopGha;
+    const active = run.status === "queued" || run.status === "running";
+    if (!active) await recordProjectCodegenUsage(entitlement.workspaceId);
     const message =
-      gha?.status === "queued" || gha?.status === "running"
+      active
+        ? "已有 Flutter 生成任务进行中，本次请求未重复启动 executor"
+        : gha?.status === "queued" || gha?.status === "running"
         ? "Flutter 源码 ZIP 已就绪；Mac/Win 可双击包由 GitHub Actions 构建中（页面自动刷新）"
         : gha?.status === "completed"
           ? "Flutter 与 Mac/Win 可双击包均已就绪"
@@ -52,7 +64,7 @@ export async function POST(
       runId: run.id,
       status: run.status,
       message
-    });
+    }, { status: active ? 202 : 200 });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "启动 Flutter codegen 失败";
     return NextResponse.json({ success: false, error: message }, { status: 500 });

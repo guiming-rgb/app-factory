@@ -4,6 +4,7 @@ import os from "os";
 
 import { countCodegenScreens } from "@/lib/app-spec/resolve-codegen-screens";
 import type { AppSpec } from "@/lib/app-spec/types";
+import { renderGeneratedSupabaseReadme } from "@/lib/app-spec/supabase-readme";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { resolveCodegenScreens } from "@/lib/app-spec/resolve-codegen-screens";
 import { zipDirectory } from "@/lib/codegen/zip";
@@ -19,7 +20,7 @@ import {
   HARMONY_ENTITY_DETAIL_COMPONENT
 } from "./emit-entity-detail";
 import { resolveEntityForScreen } from "@/lib/app-spec/entity-scaffold";
-import { resolveHarmonySupabaseForCodegen } from "./supabase-env";
+import { resolveBackendTarget } from "@/lib/app-spec/backend-target";
 
 const TEMPLATE_DIR = path.join(process.cwd(), "templates", "harmony-minimal");
 
@@ -153,7 +154,7 @@ export async function generateHarmonyProject(
   );
   await fs.writeFile(
     path.join(appDir, "supabase", "README.md"),
-    `# Supabase 后端配置\n\n本目录包含 App 生产工厂自动生成的数据库迁移脚本。\n\n## 表结构\n\n${ddl.tableNames.length ? ddl.tableNames.map((t) => `- **${t}**`).join("\n") : "（无）"}\n`,
+    renderGeneratedSupabaseReadme(ddl.tableNames),
     "utf8"
   );
 
@@ -161,11 +162,13 @@ export async function generateHarmonyProject(
     ? spec.limitations.map((l) => `- ${l}`).join("\n")
     : "- （无）";
   const screenCount = countCodegenScreens(spec);
-  const { url: sbUrl, anonKey: sbKey } = resolveHarmonySupabaseForCodegen();
+  const backendTarget = resolveBackendTarget(spec);
+  const sbUrl = backendTarget.connection?.url || "";
+  const sbKey = backendTarget.connection?.anonKey || "";
   const supabaseNote =
     sbUrl && sbKey
-      ? "- Supabase：已从工厂环境注入 URL/anon key（DevEco 需网络与表 RLS）\n"
-      : "- Supabase：未注入（工厂缺 NEXT_PUBLIC_SUPABASE_* 时仅用列表示例行）\n";
+      ? "- Supabase：已注入项目级 URL/anon key（DevEco 需网络与表 RLS）\n"
+      : "- Supabase：项目尚未配置独立后端，生成物不会连接工厂数据库\n";
 
   await fs.writeFile(
     path.join(appDir, "LIMITATIONS.md"),
@@ -186,12 +189,11 @@ export async function generateHarmonyProject(
   await fs.writeFile(appScopePath, appScope, "utf8");
 
   // 注入 Supabase 配置
-  const { url: sbUrl2, anonKey: sbKey2 } = resolveHarmonySupabaseForCodegen();
   const supabaseConfigPath = path.join(appDir, "entry/src/main/ets/utils/SupabaseConfig.ets");
   let supabaseConfig = await fs.readFile(supabaseConfigPath, "utf8");
   supabaseConfig = supabaseConfig
-    .replace("__SUPABASE_URL__", sbUrl2 || "")
-    .replace("__SUPABASE_ANON_KEY__", sbKey2 || "");
+    .replace("__SUPABASE_URL__", sbUrl || "")
+    .replace("__SUPABASE_ANON_KEY__", sbKey || "");
   await fs.writeFile(supabaseConfigPath, supabaseConfig, "utf8");
 
   // 替换 Index.ets 模板占位符

@@ -51,6 +51,9 @@ function columnDef(field: {
   primary?: boolean;
   required?: boolean;
 }): string {
+  if (field.name === "owner_id" || field.name === "user_id") {
+    return `${field.name} uuid not null default auth.uid() references auth.users(id)`;
+  }
   const parts: string[] = [field.name, sqlType(field)];
   if (field.primary) {
     parts.push("primary key");
@@ -71,12 +74,23 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     const tableName = entityTableName(entity);
     tableNames.push(tableName);
 
-    // 添加通用系统字段
-    const allFields = [
-      ...entity.fields,
-      { name: "created_at", type: "datetime" },
-      { name: "updated_at", type: "datetime" }
-    ];
+    const fieldNames = new Set(entity.fields.map((field) => field.name));
+    const existingOwnerField = entity.fields.find(
+      (field) => field.name === "owner_id" || field.name === "user_id"
+    );
+    const userField = existingOwnerField?.name ?? "owner_id";
+
+    // 所有业务表都归属当前认证用户；已有系统字段时不重复生成。
+    const allFields = [...entity.fields];
+    if (!existingOwnerField) {
+      allFields.push({ name: "owner_id", type: "uuid" });
+    }
+    if (!fieldNames.has("created_at")) {
+      allFields.push({ name: "created_at", type: "datetime" });
+    }
+    if (!fieldNames.has("updated_at")) {
+      allFields.push({ name: "updated_at", type: "datetime" });
+    }
 
     const columns = allFields.map((f) => `  ${columnDef(f)}`).join(",\n");
 
@@ -109,35 +123,18 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     // RLS
     rlsBlocks.push(`alter table ${tableName} enable row level security;`);
 
-    // 基于 user_id 的查看策略（若有 user_id 字段）
-    const hasUserId = entity.fields.some(
-      (f) => f.name === "user_id" || f.name === "owner_id"
+    rlsBlocks.push(
+      `create policy "用户可查看自己的${entity.name}" on ${tableName} for select using (auth.uid() = ${userField});`
     );
-    const userField = hasUserId
-      ? entity.fields.find((f) => f.name === "user_id" || f.name === "owner_id")!
-          .name
-      : null;
-
-    if (userField) {
-      rlsBlocks.push(
-        `create policy "用户可查看自己的${entity.name}" on ${tableName} for select using (auth.uid() = ${userField});`
-      );
-      rlsBlocks.push(
-        `create policy "用户可插入自己的${entity.name}" on ${tableName} for insert with check (auth.uid() = ${userField});`
-      );
-      rlsBlocks.push(
-        `create policy "用户可更新自己的${entity.name}" on ${tableName} for update using (auth.uid() = ${userField});`
-      );
-      rlsBlocks.push(
-        `create policy "用户可删除自己的${entity.name}" on ${tableName} for delete using (auth.uid() = ${userField});`
-      );
-    } else {
-      rlsBlocks.push(`-- 无 user_id 字段：仅允许认证用户读写`);
-      rlsBlocks.push(`create policy "认证用户可读${entity.name}" on ${tableName} for select using (auth.role() = 'authenticated');`);
-      rlsBlocks.push(`create policy "认证用户可插入${entity.name}" on ${tableName} for insert with check (auth.role() = 'authenticated');`);
-      rlsBlocks.push(`create policy "认证用户可更新${entity.name}" on ${tableName} for update using (auth.role() = 'authenticated');`);
-      rlsBlocks.push(`create policy "认证用户可删除${entity.name}" on ${tableName} for delete using (auth.role() = 'authenticated');`);
-    }
+    rlsBlocks.push(
+      `create policy "用户可插入自己的${entity.name}" on ${tableName} for insert with check (auth.uid() = ${userField});`
+    );
+    rlsBlocks.push(
+      `create policy "用户可更新自己的${entity.name}" on ${tableName} for update using (auth.uid() = ${userField}) with check (auth.uid() = ${userField});`
+    );
+    rlsBlocks.push(
+      `create policy "用户可删除自己的${entity.name}" on ${tableName} for delete using (auth.uid() = ${userField});`
+    );
   }
 
   // 聊天功能表（如果 Spec 包含 chat screen type）
@@ -146,6 +143,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     const chatRooms = [
       "create table if not exists chat_rooms (",
       "  id uuid primary key default gen_random_uuid(),",
+      "  owner_id uuid not null default auth.uid() references auth.users(id),",
       "  name text not null,",
       "  last_message text,",
       "  created_at timestamptz default now(),",
@@ -156,7 +154,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
       "create table if not exists chat_messages (",
       "  id uuid primary key default gen_random_uuid(),",
       "  room_id uuid references chat_rooms(id) on delete cascade,",
-      "  user_id uuid references auth.users(id),",
+      "  user_id uuid not null default auth.uid() references auth.users(id),",
       "  content text not null,",
       "  created_at timestamptz default now()",
       ");"
@@ -167,9 +165,14 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     // Realtime 需要 publication
     rlsBlocks.push("alter table chat_rooms enable row level security;");
     rlsBlocks.push("alter table chat_messages enable row level security;");
-    rlsBlocks.push("create policy \"公开可查看聊天室\" on chat_rooms for select using (true);");
+    rlsBlocks.push("create policy \"用户可查看自己的聊天室\" on chat_rooms for select using (auth.uid() = owner_id);");
+    rlsBlocks.push("create policy \"用户可创建自己的聊天室\" on chat_rooms for insert with check (auth.uid() = owner_id);");
+    rlsBlocks.push("create policy \"用户可更新自己的聊天室\" on chat_rooms for update using (auth.uid() = owner_id) with check (auth.uid() = owner_id);");
+    rlsBlocks.push("create policy \"用户可删除自己的聊天室\" on chat_rooms for delete using (auth.uid() = owner_id);");
     rlsBlocks.push("create policy \"用户可发送消息\" on chat_messages for insert with check (auth.uid() = user_id);");
-    rlsBlocks.push("create policy \"公开可查看消息\" on chat_messages for select using (true);");
+    rlsBlocks.push("create policy \"用户可查看自己的消息\" on chat_messages for select using (auth.uid() = user_id);");
+    rlsBlocks.push("create policy \"用户可更新自己的消息\" on chat_messages for update using (auth.uid() = user_id) with check (auth.uid() = user_id);");
+    rlsBlocks.push("create policy \"用户可删除自己的消息\" on chat_messages for delete using (auth.uid() = user_id);");
     rlsBlocks.push("-- Supabase Realtime: 在 Dashboard → Database → Replication 中为 chat_messages 开启 Realtime");
   }
 
@@ -179,6 +182,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     const placesTable = [
       "create table if not exists places (",
       "  id uuid primary key default gen_random_uuid(),",
+      "  owner_id uuid not null default auth.uid() references auth.users(id),",
       "  name text not null,",
       "  latitude double precision not null,",
       "  longitude double precision not null,",
@@ -189,7 +193,10 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     tableBlocks.push(placesTable);
     tableNames.push("places");
     rlsBlocks.push("alter table places enable row level security;");
-    rlsBlocks.push("create policy \"公开可查看点位\" on places for select using (true);");
+    rlsBlocks.push("create policy \"用户可查看自己的点位\" on places for select using (auth.uid() = owner_id);");
+    rlsBlocks.push("create policy \"用户可插入自己的点位\" on places for insert with check (auth.uid() = owner_id);");
+    rlsBlocks.push("create policy \"用户可更新自己的点位\" on places for update using (auth.uid() = owner_id) with check (auth.uid() = owner_id);");
+    rlsBlocks.push("create policy \"用户可删除自己的点位\" on places for delete using (auth.uid() = owner_id);");
   }
 
   // 金融保险表（如果 Spec 包含 banking / insurance / kyc screen type）
@@ -200,7 +207,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     const fintechTables = [
       "create table if not exists insurance_policies (",
       "  id uuid primary key default gen_random_uuid(),",
-      "  user_id uuid references auth.users(id),",
+      "  user_id uuid not null default auth.uid() references auth.users(id),",
       "  type text not null,",
       "  name text not null,",
       "  coverage_amount numeric(12,2),",
@@ -212,16 +219,17 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
       "create table if not exists insurance_claims (",
       "  id uuid primary key default gen_random_uuid(),",
       "  policy_id uuid references insurance_policies(id),",
-      "  user_id uuid references auth.users(id),",
+      "  user_id uuid not null default auth.uid() references auth.users(id),",
       "  amount numeric(12,2),",
       "  description text,",
       "  status text default 'pending',",
-      "  filed_at timestamptz default now()",
+      "  filed_at timestamptz default now(),",
+      "  created_at timestamptz default now()",
       ");",
       "",
       "create table if not exists payment_transactions (",
       "  id uuid primary key default gen_random_uuid(),",
-      "  user_id uuid references auth.users(id),",
+      "  user_id uuid not null default auth.uid() references auth.users(id),",
       "  amount numeric(12,2),",
       "  currency text default 'USD',",
       "  method text,",
@@ -231,7 +239,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
       "",
       "create table if not exists kyc_verifications (",
       "  id uuid primary key default gen_random_uuid(),",
-      "  user_id uuid references auth.users(id) unique,",
+      "  user_id uuid not null default auth.uid() references auth.users(id) unique,",
       "  full_name text,",
       "  document_verified boolean default false,",
       "  face_verified boolean default false,",
@@ -247,10 +255,17 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     rlsBlocks.push("alter table insurance_claims enable row level security;");
     rlsBlocks.push("alter table payment_transactions enable row level security;");
     rlsBlocks.push("alter table kyc_verifications enable row level security;");
-    rlsBlocks.push("create policy \"用户可查看自己的保单\" on insurance_policies for select using (auth.uid() = user_id);");
-    rlsBlocks.push("create policy \"用户可查看自己的理赔\" on insurance_claims for select using (auth.uid() = user_id);");
-    rlsBlocks.push("create policy \"用户可查看自己的交易\" on payment_transactions for select using (auth.uid() = user_id);");
-    rlsBlocks.push("create policy \"用户可查看自己的KYC\" on kyc_verifications for select using (auth.uid() = user_id);");
+    for (const [table, label] of [
+      ["insurance_policies", "保单"],
+      ["insurance_claims", "理赔"],
+      ["payment_transactions", "交易"],
+      ["kyc_verifications", "KYC"]
+    ]) {
+      rlsBlocks.push(`create policy "用户可查看自己的${label}" on ${table} for select using (auth.uid() = user_id);`);
+      rlsBlocks.push(`create policy "用户可插入自己的${label}" on ${table} for insert with check (auth.uid() = user_id);`);
+      rlsBlocks.push(`create policy "用户可更新自己的${label}" on ${table} for update using (auth.uid() = user_id) with check (auth.uid() = user_id);`);
+      rlsBlocks.push(`create policy "用户可删除自己的${label}" on ${table} for delete using (auth.uid() = user_id);`);
+    }
   }
 
   const createTables = tableBlocks.join("\n\n");

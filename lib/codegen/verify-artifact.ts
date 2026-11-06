@@ -3,6 +3,8 @@ import path from "path";
 import os from "os";
 import { spawnSync } from "child_process";
 import type { CodegenTarget } from "@/lib/codegen/format-run-quality";
+import { assessGeneratedArtifactQuality } from "@/lib/research/artifact-quality";
+import type { ArtifactQualityReport } from "@/lib/research/artifact-quality";
 
 /**
  * P1: 三栈代码生成产物自动验证
@@ -26,6 +28,7 @@ export type ArtifactVerification = {
   dartAnalyze: "passed" | "failed" | "skipped";
   dartAnalyzeOutput?: string;
   errors: string[];
+  quality?: ArtifactQualityReport;
 };
 
 type ZipScan = {
@@ -143,6 +146,21 @@ export async function verifyCodegenArtifact(
 
     const { buffer, scan } = loaded;
     const { fileCount, names } = scan;
+    const contents: Record<string, string> = {};
+    try {
+      const AdmZip = (await import("adm-zip")).default;
+      const zip = new AdmZip(buffer);
+      for (const entry of zip.getEntries()) {
+        if (entry.isDirectory) continue;
+        const n = entry.entryName;
+        if (!/\.(ya?ml|json5?|gradle|kts|dart|js|ets|md)$/i.test(n)) continue;
+        if (entry.header.size > 200_000) continue;
+        contents[n] = entry.getData().toString("utf8").slice(0, 4000);
+      }
+    } catch {
+      /* 仅文件名质检 */
+    }
+    const quality = assessGeneratedArtifactQuality({ target, names, contents });
 
     if (target === "flutter") {
       const f = scanFlutter(names);
@@ -176,7 +194,7 @@ export async function verifyCodegenArtifact(
     const ok = fileCount >= minFiles && errors.length === 0 && base.dartAnalyze !== "failed";
     if (fileCount < minFiles) errors.push(`文件数过少（${fileCount} < ${minFiles}）`);
 
-    return { ok, target, fileCount, ...base, errors };
+    return { ok, target, fileCount, ...base, errors, quality };
   } catch (e) {
     errors.push(`验证异常: ${e instanceof Error ? e.message : String(e)}`);
     return { ok: false, target, fileCount: 0, ...base, errors };

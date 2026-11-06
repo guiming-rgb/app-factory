@@ -4,6 +4,7 @@ import os from "os";
 
 import type { AppSpec, AppSpecScreen } from "@/lib/app-spec/types";
 import { validateAppSpec } from "@/lib/app-spec/validate";
+import { renderGeneratedSupabaseReadme } from "@/lib/app-spec/supabase-readme";
 import {
   formatBackendTargetMarkdown,
   resolveBackendTarget
@@ -198,7 +199,7 @@ export async function generateWechatProject(
   );
   await fs.writeFile(
     path.join(appDir, "supabase", "README.md"),
-    `# Supabase 后端配置\n\n本目录包含 App 生产工厂自动生成的数据库迁移脚本。\n\n## 使用方法\n\n1. 登录 [Supabase](https://supabase.com) 控制台\n2. 进入项目 → SQL Editor\n3. 粘贴 \`migrations/001_create_tables.sql\` 内容并执行\n\n## 表结构\n\n${ddl.tableNames.length ? ddl.tableNames.map((t) => `- **${t}**`).join("\n") : "（无）"}\n`,
+    renderGeneratedSupabaseReadme(ddl.tableNames),
     "utf8"
   );
 
@@ -212,6 +213,20 @@ export async function generateWechatProject(
   );
 
   const backendTarget = resolveBackendTarget(spec);
+  if (backendTarget.connection) {
+    const appJsPath = path.join(appDir, "app.js");
+    let appJs = await fs.readFile(appJsPath, "utf8");
+    appJs = appJs
+      .replace(
+        /supabaseUrl:\s*"[^"]*"/,
+        `supabaseUrl: ${JSON.stringify(backendTarget.connection.url)}`,
+      )
+      .replace(
+        /supabaseAnonKey:\s*"[^"]*"/,
+        `supabaseAnonKey: ${JSON.stringify(backendTarget.connection.anonKey)}`,
+      );
+    await fs.writeFile(appJsPath, appJs, "utf8");
+  }
   await fs.writeFile(
     path.join(appDir, "BACKEND.md"),
     formatBackendTargetMarkdown(spec, backendTarget),

@@ -5,19 +5,23 @@ const BASE_URL = process.env.E2E_BASE_URL || "http://localhost:3000";
 test.describe("App 生产工厂 E2E", () => {
   test("首页加载正常", async ({ page }) => {
     await page.goto(BASE_URL);
-    await expect(page.locator("h1")).toContainText("App 想法");
+    await expect(page.locator("h1")).toContainText("描述想法");
+    await expect(page.getByText("9 Agent 串行协作")).toBeVisible();
+    await expect(page.getByText("19 个行业配置")).toBeVisible();
   });
 
   test("首页有导航链接", async ({ page }) => {
     await page.goto(BASE_URL);
     await expect(page.locator('a[href="/projects"]')).toBeVisible();
-    await expect(page.locator('a[href="/dashboard"]')).toBeVisible();
-    await expect(page.locator('a[href="/deploy"]')).toBeVisible();
+    await expect(page.locator('a[href="/login"]')).toBeVisible();
+    await expect(page.locator('a[href="/signup"]')).toBeVisible();
   });
 
   test("首页有创建项目表单", async ({ page }) => {
     await page.goto(BASE_URL);
     await expect(page.locator("form")).toBeVisible();
+    await expect(page.locator('textarea[name="idea"]')).toBeVisible();
+    await expect(page.getByRole("button", { name: "开始创建" })).toBeVisible();
   });
 
   test("项目列表页加载", async ({ page }) => {
@@ -33,13 +37,46 @@ test.describe("App 生产工厂 E2E", () => {
 
   test("创建项目表单输入", async ({ page }) => {
     await page.goto(BASE_URL);
-    const titleInput = page.locator('input[name="title"]');
     const ideaInput = page.locator('textarea[name="idea"]');
-    if (await titleInput.isVisible()) {
-      await titleInput.fill("E2E 测试项目");
-      await ideaInput.fill("这是一个端到端测试项目");
-      await expect(titleInput).toHaveValue("E2E 测试项目");
-    }
+    await ideaInput.fill("为门店创建会员积分和优惠券管理应用");
+    await expect(ideaInput).toHaveValue("为门店创建会员积分和优惠券管理应用");
+    await expect(page.getByText("17 / 5,000")).toBeVisible();
+  });
+
+  test("首次引导先创建蓝图，确认前不启动生成", async ({ page }) => {
+    let createBody: unknown;
+    let generateCalled = false;
+    await page.route("**/api/projects", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      createBody = route.request().postDataJSON();
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ project: { id: "e2e-project" } }) });
+    });
+    await page.route("**/api/projects/e2e-project/generate", async (route) => {
+      generateCalled = true;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, mode: "async" }) });
+    });
+
+    await page.goto(`${BASE_URL}/onboarding`);
+    await page.getByRole("button", { name: "健身运动" }).click();
+    await page.getByRole("button", { name: "继续" }).click();
+    await page.locator('textarea[name="idea"]').fill("为健身教练创建课程安排、训练打卡和身体数据管理应用");
+    await page.locator("#onboarding-users").fill("健身教练、会员");
+    await page.locator("#onboarding-must-have").fill("课程安排、训练打卡、身体数据趋势");
+    await page.locator("#onboarding-scene").fill("教练在手机上日常管理");
+    await page.getByRole("button", { name: "继续" }).click();
+    await page.getByRole("button", { name: "创建项目并查看蓝图" }).click();
+
+    await expect(page).toHaveURL(/\/projects\/e2e-project#spec$/);
+    expect(createBody).toEqual({
+      idea: [
+        "行业：健身运动",
+        "应用想法：为健身教练创建课程安排、训练打卡和身体数据管理应用",
+        "目标用户：健身教练、会员",
+        "必须实现：课程安排、训练打卡、身体数据趋势",
+        "主要使用场景：教练在手机上日常管理",
+      ].join("\n"),
+    });
+    expect(generateCalled).toBe(false);
   });
 
   test("API Spec 端点可访问", async ({ request }) => {
@@ -67,9 +104,14 @@ test.describe("App 生产工厂 E2E", () => {
     expect(res.ok()).toBeTruthy();
   });
 
-  test("落地页可访问", async ({ request }) => {
-    const res = await request.get(`${BASE_URL}/landing`);
-    expect(res.ok()).toBeTruthy();
+  test("旧营销页重定向到首页", async ({ page }) => {
+    await page.goto(`${BASE_URL}/landing`);
+    await expect(page).toHaveURL(`${BASE_URL}/`);
+  });
+
+  test("旧注册页保留 next 并重定向到 signup", async ({ page }) => {
+    await page.goto(`${BASE_URL}/register?next=%2Fprojects`);
+    await expect(page).toHaveURL(`${BASE_URL}/signup?next=%2Fprojects`);
   });
 
   test("404 页面正常", async ({ request }) => {

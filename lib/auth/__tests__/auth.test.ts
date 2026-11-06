@@ -1,12 +1,25 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 
 // 单元测试：auth 模块（纯逻辑，不依赖 Supabase 连接）
 
 describe("auth-config", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("isAuthEnabled returns false without anon key", async () => {
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "");
     const { isAuthEnabled } = await import("@/lib/auth-config");
-    // CI 环境无 NEXT_PUBLIC_SUPABASE_ANON_KEY
-    expect(typeof isAuthEnabled()).toBe("boolean");
+    expect(isAuthEnabled()).toBe(false);
+  });
+
+  it("生产环境缺少 anon key 时仍启用 Auth 并 fail-closed", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "");
+    const { isAuthEnabled, getSupabaseAnonKey } = await import("@/lib/auth-config");
+    expect(isAuthEnabled()).toBe(true);
+    expect(() => getSupabaseAnonKey()).toThrow("Missing NEXT_PUBLIC_SUPABASE_ANON_KEY");
   });
 
   it("getSupabaseUrl throws without URL", async () => {

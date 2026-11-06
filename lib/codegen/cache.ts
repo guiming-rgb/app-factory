@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 
 /**
  * P1: 代码生成缓存层
@@ -14,28 +15,7 @@ type CacheEntry = {
   createdAt: string;
 };
 
-/** 简单的字符串哈希（FNV-1a） */
-function hashString(str: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    hash ^= str.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16);
-}
-
-function specFingerprint(spec: Record<string, unknown>): string {
-  // 只对影响代码生成的关键字段做哈希
-  const key = JSON.stringify({
-    screens: spec.screens,
-    entities: spec.entities,
-    navigation: (spec as Record<string, unknown>).navigation,
-    layoutRules: (spec as Record<string, unknown>).layoutRules,
-    appName: (spec as Record<string, unknown>).appName,
-    displayName: (spec as Record<string, unknown>).displayName,
-  });
-  return hashString(key);
-}
+const specFingerprint = fingerprintAppSpec;
 
 export async function findCachedCodegenRun(
   spec: Record<string, unknown>,

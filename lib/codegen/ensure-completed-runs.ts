@@ -51,6 +51,11 @@ export async function ensureCompletedCodegenRun(input: {
     projectId: input.projectId,
     target: input.target
   });
+  if (!run.executionClaimed) {
+    throw new Error(
+      `${input.target} codegen 已在进行中（runId=${run.id}, status=${run.status}）`,
+    );
+  }
   await executeCodegen(input.target, input.projectId, run.id);
   const done = await getCodegenRun(run.id);
   if (!done || done.status !== "completed" || !done.artifact_path) {

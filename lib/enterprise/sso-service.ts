@@ -295,13 +295,11 @@ export async function initiateSSOLogin(
  * Handle SSO callback (called by the IdP after authentication).
  *
  * @param workspaceId - Workspace the user is authenticating for
- * @param code - Authorization code (OIDC) or SAML response
- * @param additionalClaims - Optional user info from IdP (email, name)
+ * @param idToken - OIDC ID token verified against the configured IdP
  */
 export async function handleSSOCallback(
   workspaceId: string,
-  code: string,
-  additionalClaims?: { email?: string; name?: string }
+  idToken: string,
 ): Promise<SSOCallbackResult> {
   const config = await getSSOConfig(workspaceId);
   if (!config) {
@@ -310,42 +308,24 @@ export async function handleSSOCallback(
   if (!config.enabled) {
     throw new Error("SSO is disabled for this workspace");
   }
-
-  // In production, this is where you would:
-  // For OIDC: exchange the authorization code for tokens at the token endpoint
-  //   const tokenResponse = await fetch(tokenEndpoint, {
-  //     method: "POST",
-  //     body: new URLSearchParams({
-  //       grant_type: "authorization_code",
-  //       code,
-  //       redirect_uri: callbackUrl,
-  //       client_id: config.clientId,
-  //       client_secret: config.clientSecret,
-  //     }),
-  //   });
-  //   const tokens = await tokenResponse.json();
-  //   const idToken = decodeJWT(tokens.id_token);
-  //
-  // For SAML: validate the SAML response, extract NameID / attributes.
-  //
-  // For the MVP we accept claims passed directly (validated by the
-  // caller) OR extract from the code as a JWT from trusted IdPs.
-  let email: string;
-  let name: string | null = null;
-
-  if (additionalClaims?.email) {
-    email = additionalClaims.email;
-    name = additionalClaims.name || null;
-  } else {
+  if (config.provider !== "oidc") {
     throw new Error(
-      "SSO callback: additionalClaims with verified email is required. " +
-      "The caller must exchange the authorization code for tokens and " +
-      "verify the ID token before calling handleSSOCallback."
+      "SAML callback verification is not implemented; refusing unverified response"
     );
   }
 
-  if (!email || !email.includes("@")) {
-    throw new Error("SSO callback: could not resolve user email");
+  const claims = await verifyAndDecodeIdToken(idToken, config);
+  const email = typeof claims.email === "string"
+    ? claims.email.toLowerCase().trim()
+    : "";
+  const name = typeof claims.name === "string" ? claims.name : null;
+
+  if (!email || !email.includes("@") || claims.email_verified !== true) {
+    throw new Error("SSO callback: verified email claim is required");
+  }
+  const emailDomain = email.slice(email.lastIndexOf("@") + 1);
+  if (emailDomain !== config.domain.toLowerCase().trim()) {
+    throw new Error("SSO callback: email domain does not match workspace SSO domain");
   }
 
   // Upsert a local user record
@@ -459,20 +439,24 @@ export async function verifyAndDecodeIdToken(
   token: string,
   config: SSOConfig
 ): Promise<Record<string, unknown>> {
-  if (config.provider === "oidc" && config.clientSecret) {
+  if (config.provider === "oidc") {
     // OIDC: try JWKS first, fall back to client_secret for HS256
     try {
       const jwksUrl = config.metadataUrl.replace(
         "/.well-known/openid-configuration",
         "/jwks"
       );
+      const issuer = config.metadataUrl
+        .replace("/.well-known/openid-configuration", "")
+        .replace(/\/$/, "");
       const JWKS = createRemoteJWKSet(new URL(jwksUrl));
       const { payload } = await jwtVerify(token, JWKS, {
-        issuer: config.metadataUrl,
+        issuer,
         audience: config.clientId || undefined,
       });
       return payload as Record<string, unknown>;
     } catch (jwksError) {
+      if (!config.clientSecret) throw jwksError;
       // Fallback: try HS256 with client_secret
       const secretBytes = new TextEncoder().encode(config.clientSecret);
       const { payload } = await jwtVerify(token, secretBytes, {

@@ -39,7 +39,7 @@ export default function LoginPage({
 
 function AuthShell({ children }: { children: React.ReactNode }) {
   return (
-    <main className="min-h-screen bg-gradient-to-br from-violet-50 via-white to-blue-50 px-6 py-16">
+    <main className="min-h-screen bg-surface-canvas px-6 py-16">
       <div className="mx-auto max-w-md">{children}</div>
     </main>
   );
@@ -134,7 +134,7 @@ function LoginFormShell({
   return (
     <AuthShell>
       <div className="mb-8 text-center">
-        <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-blue-600 text-sm font-bold text-white">
+        <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-md bg-brand text-sm font-bold text-white">
           A
         </div>
         <h1 className="mt-4 text-2xl font-bold text-gray-950">登录</h1>
@@ -241,7 +241,7 @@ function LoginFormShell({
           <button
             type="submit"
             disabled={isBusy}
-            className="w-full rounded-xl bg-violet-600 py-3 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-50 shadow-sm"
+            className="w-full rounded-md bg-brand py-3 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50 shadow-sm"
           >
             {loading ? '登录中…' : '登录'}
           </button>
@@ -250,7 +250,7 @@ function LoginFormShell({
         <p className="mt-6 text-center text-sm text-gray-500">
           还没有账号？{' '}
           <Link
-            href={`/register${nextPath !== '/projects' ? `?next=${encodeURIComponent(nextPath)}` : ''}`}
+            href={`/signup${nextPath !== '/projects' ? `?next=${encodeURIComponent(nextPath)}` : ''}`}
             className="text-violet-700 font-medium underline"
           >
             注册

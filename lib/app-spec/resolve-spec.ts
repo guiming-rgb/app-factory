@@ -1,5 +1,14 @@
 import { validateAppSpec } from "./validate";
 import { buildSpecForProject, type SpecBuildResult } from "./from-report";
+import { normalizeAppSpecToCurrent } from "./migrate";
+import { absorbResearchFromIdea } from "@/lib/research/inject-spec";
+
+function normalizeBuildResult(result: SpecBuildResult, idea?: string | null, title?: string): SpecBuildResult {
+  return {
+    ...result,
+    spec: absorbResearchFromIdea(normalizeAppSpecToCurrent(result.spec), idea, title),
+  };
+}
 
 /**
  * 统一 Spec 解析入口：优先使用用户编辑的 spec_override，
@@ -19,12 +28,12 @@ export async function resolveSpecForCodegen(project: {
     const validation = validateAppSpec(project.spec_override);
     if (validation.ok) {
       return {
-        spec: validation.spec,
-        source: "user-edited" as SpecBuildResult["source"]
+        spec: absorbResearchFromIdea(normalizeAppSpecToCurrent(validation.spec), project.idea, project.title),
+        source: "user-edited"
       };
     }
     // 用户 Spec 校验失败，回退到 LLM 提取并附带警告
-    const fallback = await buildSpecForProject(project);
+    const fallback = normalizeBuildResult(await buildSpecForProject(project), project.idea, project.title);
     return {
       ...fallback,
       warning: [
@@ -37,7 +46,7 @@ export async function resolveSpecForCodegen(project: {
   }
 
   // 无用户编辑，走原有 LLM 提取路径
-  return buildSpecForProject(project);
+  return normalizeBuildResult(await buildSpecForProject(project), project.idea, project.title);
 }
 
 export { type SpecBuildResult };

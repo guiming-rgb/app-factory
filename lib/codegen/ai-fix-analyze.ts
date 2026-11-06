@@ -1,4 +1,5 @@
 import fs from "fs/promises";
+import path from "path";
 import { callLLM } from "@/lib/llm";
 
 /**
@@ -38,8 +39,17 @@ export async function tryAiFixAnalyzeErrors(
 
   for (const [relPath, errors] of filesToFix) {
     try {
-      // 构建完整路径（相对路径可能来自 analyze 输出）
-      const fullPath = relPath.startsWith("/") ? relPath : `${appDir}/${relPath}`;
+      const appRoot = path.resolve(appDir);
+      const fullPath = path.resolve(appRoot, relPath);
+      const relative = path.relative(appRoot, fullPath);
+      if (
+        relative.startsWith("..")
+        || path.isAbsolute(relative)
+        || path.extname(fullPath) !== ".dart"
+      ) {
+        log.push(`  ❌ ${relPath} 超出生成工程，拒绝修复`);
+        continue;
+      }
       const source = await fs.readFile(fullPath, "utf8");
 
       const errorSummary = errors.slice(0, 5).map((e) =>
@@ -66,7 +76,9 @@ ${source.slice(0, 4000)}
       // 从 LLM 回复中提取代码
       const codeMatch = result.content.match(/```dart\n([\s\S]*?)\n```/);
       if (codeMatch) {
-        await fs.writeFile(fullPath, codeMatch[1], "utf8");
+        const tempPath = `${fullPath}.ai-fix.tmp`;
+        await fs.writeFile(tempPath, codeMatch[1], "utf8");
+        await fs.rename(tempPath, fullPath);
         repaired++;
         log.push(`  ✅ ${relPath} 已修复`);
       } else {

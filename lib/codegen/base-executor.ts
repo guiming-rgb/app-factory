@@ -30,12 +30,15 @@ import type { SpecBuildResult } from "@/lib/app-spec/from-report";
 import type { SpecQualityReport } from "@/lib/app-spec/spec-quality";
 
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
+import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { assessSpecQuality } from "@/lib/app-spec/spec-quality";
 import { isTodoAppSpec } from "@/lib/app-spec/detect-todo-app";
 import { writeArtifactFile, writePreviewHtml } from "@/lib/codegen/artifacts";
 import { generateSpecPreviewHtml } from "@/lib/codegen/preview-html";
 import {
+  createCodegenRun,
+  getCodegenRun,
   markCodegenRunRunning,
   markCodegenRunCompleted,
   markCodegenRunFailed,
@@ -142,6 +145,7 @@ interface PipelineState<TGate extends CodegenGateResult> {
   artifactPath: string;
   fileName: string;
   storageUploaded: boolean;
+  storageError?: string;
   outputRoot: string | null;
   artifactVerification?: { ok: boolean; errors: string[] };
 }
@@ -196,15 +200,18 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
 
     // Pre-flight: 清理过期运行 + 标记启动
     await this.preFlight(projectId, runId);
+    await this.throwIfCancellationRequested(runId);
 
     // Stage 1-2: 获取项目 + 解析 Spec
     const { project, built } = await this.fetchAndResolve(projectId, runId);
+    await this.throwIfCancellationRequested(runId);
 
     // Stage 3: 验证 Spec
     const { spec, quality } = this.validateAndAssess(built, runId);
 
     // Stage 4: 代码生成
     const codegen = await this.generateCode(spec);
+    await this.throwIfCancellationRequested(runId);
     const state: PipelineState<TGate> = {
       contract: this,
       projectId,
@@ -240,6 +247,7 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
       let gate = await this.runGate(codegen);
       gate = await this.beforeGate(codegen, gate);
       state.gate = gate;
+      await this.throwIfCancellationRequested(runId);
 
       if (await this.isGateFailed(gate)) {
         const msg = this.buildGateFailureMsg(gate);
@@ -255,6 +263,8 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
       state.fileName = pkg.fileName;
       state.artifactPath = pkg.artifactPath;
       state.storageUploaded = pkg.storageUploaded;
+      state.storageError = pkg.storageError;
+      await this.throwIfCancellationRequested(runId);
 
       // P1: 三栈产物结构校验（Flutter 含 dart analyze）
       if (state.artifactPath) {
@@ -269,6 +279,7 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
 
       // 钩子：平台特定后处理
       const extraMeta = await this.afterPackaging(state);
+      await this.throwIfCancellationRequested(runId);
 
       // Stage 9: 标记完成
       await this.completeRun(runId, state, extraMeta);
@@ -300,6 +311,16 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
     const { cleanupStaleCodegenRuns } = await import("@/lib/codegen/stale-runs");
     await cleanupStaleCodegenRuns({ projectId }).catch((err) => console.warn("[BaseExecutor] cleanupStaleCodegenRuns failed:", err));
     await markCodegenRunRunning(runId);
+  }
+
+  private async throwIfCancellationRequested(runId: string): Promise<void> {
+    const run = await getCodegenRun(runId);
+    const metadata = (run?.metadata ?? {}) as Record<string, unknown>;
+    if (metadata.cancelRequested !== true) return;
+
+    const message = "用户已取消代码生成任务";
+    await markCodegenRunFailed(runId, message);
+    throw new Error(message);
   }
 
   private async fetchAndResolve(
@@ -390,12 +411,13 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
     fileName: string;
     artifactPath: string;
     storageUploaded: boolean;
+    storageError?: string;
   }> {
     const buffer = await zipDirectory(codegen.outputDir);
     const fileName = this.getFileName(codegen, spec);
-    const { relativePath: artifactPath, storageUploaded } =
+    const { relativePath: artifactPath, storageUploaded, storageError } =
       await writeArtifactFile(runId, fileName, buffer);
-    return { fileName, artifactPath, storageUploaded };
+    return { fileName, artifactPath, storageUploaded, storageError };
   }
 
   private async completeRun(
@@ -418,6 +440,7 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
 
     const baseMeta: Record<string, unknown> = {
       codegenTarget: this.target,
+      ...(state.userId ? { requestedByUserId: state.userId } : {}),
       fileName: state.fileName,
       displayName: state.codegen.displayName,
       industryDetected: industryDetection.industry,
@@ -428,6 +451,8 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
         : {}),
       ...(isTodoAppSpec(spec) ? { codegenTodoMvp: true } : {}),
       storageUploaded: state.storageUploaded,
+      storageMode: state.storageUploaded ? "remote" : "local-fallback",
+      ...(state.storageError ? { storageError: state.storageError } : {}),
       previewPath: state.previewPath,
       ...(state.storageUploaded
         ? { storageBucket: getCodegenStorageBucket() }
@@ -436,6 +461,7 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
         ? { artifactVerified: state.artifactVerification.ok }
         : {}),
       specQualityScore: quality.score,
+      specFingerprint: fingerprintAppSpec(spec),
       ...(quality.warnings.length
         ? { specQualityWarnings: quality.warnings.join(" · ") }
         : {}),
@@ -475,7 +501,6 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
 // Sync Runner Factory — 所有平台共用
 // ============================================================
 
-import { createCodegenRun, getCodegenRun } from "@/lib/codegen/runs";
 import type { CodegenRunRow } from "@/lib/codegen/types";
 
 export async function runCodegenSync(
@@ -487,6 +512,10 @@ export async function runCodegenSync(
     projectId: input.projectId,
     target,
   });
+
+  if (run.executionClaimed === false) {
+    return run;
+  }
 
   await executor.execute({
     projectId: input.projectId,

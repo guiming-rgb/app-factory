@@ -133,6 +133,23 @@ describe("validateAppSpec", () => {
     expect(result.ok).toBe(false);
   });
 
+  it("应拒绝可能破坏 DDL 的实体与字段标识符", () => {
+    const invalidNames = [
+      { name: "users;drop_table", fields: [{ name: "title", type: "string" }] },
+      { name: "users", fields: [{ name: "title);drop", type: "string" }] },
+    ];
+    for (const entity of invalidNames) {
+      const result = validateAppSpec({
+        ...validMinimal,
+        entities: [entity],
+      });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.errors.some((error) => error.includes("安全标识符"))).toBe(true);
+      }
+    }
+  });
+
   it("应接受 wechatMiniProgram 配置", () => {
     const result = validateAppSpec({
       ...validMinimal,

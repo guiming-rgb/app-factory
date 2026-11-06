@@ -9,6 +9,9 @@ export type DashboardStats = {
   totalLlmCalls: number;
   totalTokens: number;
   totalDurationMs: number;
+  totalEstimatedCostUsd: number;
+  averageCostPerLlmCallUsd: number;
+  unpricedTokens: number;
   byAgent: Array<{
     agentCode: string;
     count: number;
@@ -30,6 +33,8 @@ export type DashboardStats = {
     modelName: string;
     count: number;
     totalTokens: number;
+    estimatedCostUsd: number;
+    priced: boolean;
   }>;
   /** P2: codegen 失败原因分析 */
   codegenFailures: Array<{
@@ -38,6 +43,28 @@ export type DashboardStats = {
     percentage: number;
   }>;
 };
+
+type ModelPrice = { input: number; output: number };
+
+function getModelPrices(): Record<string, ModelPrice> {
+  try {
+    const parsed = JSON.parse(
+      process.env.MODEL_COSTS_USD_PER_MILLION_JSON || "{}",
+    ) as Record<string, ModelPrice>;
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        ([, price]) =>
+          Number.isFinite(price?.input)
+          && Number.isFinite(price?.output)
+          && price.input >= 0
+          && price.output >= 0,
+      ),
+    );
+  } catch {
+    console.warn("[getGlobalUsageStats] MODEL_COSTS_USD_PER_MILLION_JSON 无效");
+    return {};
+  }
+}
 
 export async function getGlobalUsageStats(
   days = 30
@@ -68,6 +95,9 @@ export async function getGlobalUsageStats(
         totalLlmCalls: 0,
         totalTokens: 0,
         totalDurationMs: 0,
+        totalEstimatedCostUsd: 0,
+        averageCostPerLlmCallUsd: 0,
+        unpricedTokens: 0,
         byAgent: [],
         byProject: [],
         dailyTrends: [],
@@ -81,6 +111,8 @@ export async function getGlobalUsageStats(
         agentCode: String(r.agent_code ?? ""),
         durationMs: Number(r.duration_ms ?? 0),
         totalTokens: Number(r.total_tokens ?? 0),
+        promptTokens: Number(r.prompt_tokens ?? 0),
+        completionTokens: Number(r.completion_tokens ?? 0),
         modelName: String(r.model_name ?? "unknown"),
         createdAt: String(r.created_at ?? ""),
         projectId: String(r.project_id ?? "")
@@ -90,10 +122,18 @@ export async function getGlobalUsageStats(
     const totalLlmCalls = rows.length;
     const totalTokens = rows.reduce((s, r) => s + r.totalTokens, 0);
     const totalDurationMs = rows.reduce((s, r) => s + r.durationMs, 0);
+    const modelPrices = getModelPrices();
+    let totalEstimatedCostUsd = 0;
+    let unpricedTokens = 0;
 
     // 按 Agent 汇总
     const agentMap = new Map<string, { count: number; totalTokens: number; totalDurationMs: number }>();
-    const modelMap = new Map<string, { count: number; totalTokens: number }>();
+    const modelMap = new Map<string, {
+      count: number;
+      totalTokens: number;
+      estimatedCostUsd: number;
+      priced: boolean;
+    }>();
     const projectMap = new Map<string, { totalTokens: number; callCount: number }>();
     const dailyMap = new Map<string, { totalTokens: number; callCount: number }>();
 
@@ -106,9 +146,25 @@ export async function getGlobalUsageStats(
       agentMap.set(row.agentCode, ag);
 
       // Model
-      const md = modelMap.get(row.modelName) ?? { count: 0, totalTokens: 0 };
+      const price = modelPrices[row.modelName] ?? modelPrices.default;
+      const rowCost = price
+        ? (
+            row.promptTokens * price.input
+            + row.completionTokens * price.output
+          ) / 1_000_000
+        : 0;
+      if (price) totalEstimatedCostUsd += rowCost;
+      else unpricedTokens += row.totalTokens;
+      const md = modelMap.get(row.modelName) ?? {
+        count: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        priced: Boolean(price),
+      };
       md.count++;
       md.totalTokens += row.totalTokens;
+      md.estimatedCostUsd += rowCost;
+      md.priced = md.priced && Boolean(price);
       modelMap.set(row.modelName, md);
 
       // Project
@@ -160,8 +216,13 @@ export async function getGlobalUsageStats(
       .map(([date, s]) => ({ date, ...s }))
       .sort((a, b) => a.date.localeCompare(b.date));
 
+    totalEstimatedCostUsd = Number(totalEstimatedCostUsd.toFixed(6));
     const modelDistribution = [...modelMap.entries()]
-      .map(([modelName, s]) => ({ modelName, ...s }))
+      .map(([modelName, s]) => ({
+        modelName,
+        ...s,
+        estimatedCostUsd: Number(s.estimatedCostUsd.toFixed(6)),
+      }))
       .sort((a, b) => b.totalTokens - a.totalTokens);
 
     // P2: codegen 失败原因分析
@@ -194,6 +255,12 @@ export async function getGlobalUsageStats(
       totalLlmCalls,
       totalTokens,
       totalDurationMs,
+      totalEstimatedCostUsd,
+      averageCostPerLlmCallUsd:
+        totalLlmCalls > 0
+          ? Number((totalEstimatedCostUsd / totalLlmCalls).toFixed(6))
+          : 0,
+      unpricedTokens,
       byAgent,
       byProject,
       dailyTrends,

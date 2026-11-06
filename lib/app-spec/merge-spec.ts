@@ -1,4 +1,4 @@
-import type { AppSpec } from "./types";
+import { CURRENT_APP_SPEC_VERSION, type AppSpec } from "./types";
 import { normalizeSpecNavigation } from "./normalize-navigation";
 import { normalizeSpecScreens } from "./normalize-screens";
 import { normalizeWechatMiniProgramTarget } from "./normalize-wechat-target";
@@ -25,6 +25,8 @@ export function mergeSpecWithMinimal(
   const harmony = asRecord(targets.harmony);
   const wechat = asRecord(targets.wechatMiniProgram);
   const backend = asRecord(targets.backend);
+  const requirements = asRecord(partial.requirements);
+  const delivery = asRecord(partial.delivery);
 
   const screens = normalizeSpecScreens(partial.screens, minimal);
   const navigation = normalizeSpecNavigation(
@@ -41,7 +43,7 @@ export function mergeSpecWithMinimal(
   return {
     ...minimal,
     ...(partial as Partial<AppSpec>),
-    specVersion: "0.1.0",
+    specVersion: CURRENT_APP_SPEC_VERSION,
     appName:
       typeof partial.appName === "string" && /^[a-z][a-z0-9_]*$/.test(partial.appName)
         ? partial.appName.slice(0, 48)
@@ -90,6 +92,33 @@ export function mergeSpecWithMinimal(
     limitations:
       Array.isArray(partial.limitations) && partial.limitations.length > 0
         ? (partial.limitations as string[])
-        : minimal.limitations
+        : minimal.limitations,
+    requirements: {
+      summary:
+        typeof requirements.summary === "string" && requirements.summary.trim()
+          ? requirements.summary.trim().slice(0, 500)
+          : minimal.requirements?.summary ?? minimal.displayName,
+      targetUsers: Array.isArray(requirements.targetUsers)
+        ? requirements.targetUsers.filter((item): item is string => typeof item === "string")
+        : minimal.requirements?.targetUsers ?? [],
+      coreFlows:
+        Array.isArray(requirements.coreFlows) && requirements.coreFlows.length > 0
+          ? requirements.coreFlows as NonNullable<AppSpec["requirements"]>["coreFlows"]
+          : minimal.requirements?.coreFlows ?? [],
+    },
+    delivery: {
+      requiredArtifacts:
+        Array.isArray(delivery.requiredArtifacts) && delivery.requiredArtifacts.length > 0
+          ? delivery.requiredArtifacts as NonNullable<AppSpec["delivery"]>["requiredArtifacts"]
+          : minimal.delivery?.requiredArtifacts ?? ["source", "preview"],
+      acceptanceCriteria:
+        Array.isArray(delivery.acceptanceCriteria) && delivery.acceptanceCriteria.length > 0
+          ? delivery.acceptanceCriteria.filter((item): item is string => typeof item === "string")
+          : minimal.delivery?.acceptanceCriteria ?? ["主要页面可访问"],
+      qualityGates:
+        Array.isArray(delivery.qualityGates) && delivery.qualityGates.length > 0
+          ? delivery.qualityGates as NonNullable<AppSpec["delivery"]>["qualityGates"]
+          : minimal.delivery?.qualityGates ?? ["schema", "security"],
+    },
   };
 }

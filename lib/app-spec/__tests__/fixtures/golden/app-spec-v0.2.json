@@ -1,0 +1,217 @@
+[
+  {
+    "id": "pet_service_booking",
+    "idea": "做一个宠物美容预约 App，主人选服务和时间，门店确认预约",
+    "expectation": {
+      "requiredScreenTypes": ["list", "calendar", "form"],
+      "requiredEntities": ["service", "appointment"],
+      "requiredArtifacts": ["source", "preview", "android_apk", "wechat_package"],
+      "requiredQualityGates": ["schema", "security", "analyze", "compile", "build"],
+      "forbiddenTerms": ["service_role_key"]
+    },
+    "approvedSpec": {
+      "specVersion": "0.2.0",
+      "appName": "pet_service_booking",
+      "displayName": "宠物服务预约",
+      "targets": {
+        "flutter": {
+          "enabled": true,
+          "platforms": ["ios", "android", "web"],
+          "formFactors": ["phone"]
+        },
+        "harmony": { "enabled": true, "formFactors": ["phone"] },
+        "backend": { "provider": "supabase" },
+        "wechatMiniProgram": {
+          "enabled": true,
+          "tabBar": ["service_list", "appointment_calendar"],
+          "loginMethod": "wechat",
+          "subPackages": []
+        }
+      },
+      "entities": [
+        {
+          "name": "service",
+          "fields": [
+            { "name": "id", "type": "uuid", "primary": true },
+            { "name": "name", "type": "string", "required": true },
+            { "name": "price", "type": "float", "required": true }
+          ]
+        },
+        {
+          "name": "appointment",
+          "fields": [
+            { "name": "id", "type": "uuid", "primary": true },
+            { "name": "service_id", "type": "uuid", "required": true },
+            { "name": "scheduled_at", "type": "datetime", "required": true }
+          ]
+        }
+      ],
+      "screens": [
+        { "id": "service_list", "title": "服务列表", "type": "list", "entity": "service" },
+        { "id": "appointment_calendar", "title": "预约日历", "type": "calendar", "entity": "appointment" },
+        { "id": "appointment_form", "title": "提交预约", "type": "form", "entity": "appointment" }
+      ],
+      "navigation": { "tabs": ["service_list", "appointment_calendar"] },
+      "limitations": ["首版不包含在线支付"],
+      "requirements": {
+        "summary": "宠物主人在线选择服务和时间并提交预约",
+        "targetUsers": ["宠物主人", "宠物门店"],
+        "coreFlows": [
+          {
+            "id": "book_service",
+            "title": "预约服务",
+            "steps": ["选择服务", "选择时间", "提交预约"],
+            "priority": "must"
+          }
+        ]
+      },
+      "delivery": {
+        "requiredArtifacts": ["source", "preview", "web", "android_apk", "android_aab", "ios_app", "wechat_package", "harmony_hap"],
+        "acceptanceCriteria": ["用户可以选择服务和时间并成功提交预约", "门店可以查看预约记录"],
+        "qualityGates": ["schema", "security", "analyze", "compile", "build"]
+      }
+    }
+  },
+  {
+    "id": "small_shop_inventory",
+    "idea": "给小商店做库存管理，记录商品、入库和出库，并看库存预警",
+    "expectation": {
+      "requiredScreenTypes": ["dashboard", "list", "form"],
+      "requiredEntities": ["product", "stock_movement"],
+      "requiredArtifacts": ["source", "preview", "android_apk"],
+      "requiredQualityGates": ["schema", "security", "analyze", "build"],
+      "forbiddenTerms": ["service_role_key"]
+    },
+    "approvedSpec": {
+      "specVersion": "0.2.0",
+      "appName": "small_shop_inventory",
+      "displayName": "小店库存管理",
+      "targets": {
+        "flutter": {
+          "enabled": true,
+          "platforms": ["android", "web"],
+          "formFactors": ["phone", "tablet"]
+        },
+        "harmony": { "enabled": true, "formFactors": ["phone", "tablet"] },
+        "backend": { "provider": "supabase" },
+        "wechatMiniProgram": { "enabled": false }
+      },
+      "entities": [
+        {
+          "name": "product",
+          "fields": [
+            { "name": "id", "type": "uuid", "primary": true },
+            { "name": "name", "type": "string", "required": true },
+            { "name": "stock", "type": "int", "required": true }
+          ]
+        },
+        {
+          "name": "stock_movement",
+          "fields": [
+            { "name": "id", "type": "uuid", "primary": true },
+            { "name": "product_id", "type": "uuid", "required": true },
+            { "name": "quantity", "type": "int", "required": true }
+          ]
+        }
+      ],
+      "screens": [
+        { "id": "inventory_dashboard", "title": "库存看板", "type": "dashboard" },
+        { "id": "product_list", "title": "商品", "type": "list", "entity": "product" },
+        { "id": "movement_form", "title": "出入库", "type": "form", "entity": "stock_movement" }
+      ],
+      "navigation": { "tabs": ["product_list"] },
+      "limitations": ["首版不连接扫码枪"],
+      "requirements": {
+        "summary": "小商店记录商品库存和出入库流水",
+        "targetUsers": ["店主", "店员"],
+        "coreFlows": [
+          {
+            "id": "record_stock",
+            "title": "登记出入库",
+            "steps": ["选择商品", "填写数量", "保存流水"],
+            "priority": "must"
+          }
+        ]
+      },
+      "delivery": {
+        "requiredArtifacts": ["source", "preview", "web", "android_apk", "android_aab", "harmony_hap"],
+        "acceptanceCriteria": ["出入库后库存数量正确更新", "低库存商品显示预警"],
+        "qualityGates": ["schema", "security", "analyze", "build"]
+      }
+    }
+  },
+  {
+    "id": "community_events",
+    "idea": "社区活动报名小程序，居民浏览活动、查看日历并报名",
+    "expectation": {
+      "requiredScreenTypes": ["card_grid", "calendar", "detail", "form"],
+      "requiredEntities": ["event", "registration"],
+      "requiredArtifacts": ["source", "preview", "wechat_package"],
+      "requiredQualityGates": ["schema", "security", "compile", "build"],
+      "forbiddenTerms": ["service_role_key"]
+    },
+    "approvedSpec": {
+      "specVersion": "0.2.0",
+      "appName": "community_events",
+      "displayName": "社区活动",
+      "targets": {
+        "flutter": {
+          "enabled": true,
+          "platforms": ["ios", "android", "web"],
+          "formFactors": ["phone"]
+        },
+        "harmony": { "enabled": true, "formFactors": ["phone"] },
+        "backend": { "provider": "supabase" },
+        "wechatMiniProgram": {
+          "enabled": true,
+          "tabBar": ["event_grid", "event_calendar"],
+          "loginMethod": "wechat",
+          "subPackages": []
+        }
+      },
+      "entities": [
+        {
+          "name": "event",
+          "fields": [
+            { "name": "id", "type": "uuid", "primary": true },
+            { "name": "title", "type": "string", "required": true },
+            { "name": "starts_at", "type": "datetime", "required": true }
+          ]
+        },
+        {
+          "name": "registration",
+          "fields": [
+            { "name": "id", "type": "uuid", "primary": true },
+            { "name": "event_id", "type": "uuid", "required": true },
+            { "name": "resident_name", "type": "string", "required": true }
+          ]
+        }
+      ],
+      "screens": [
+        { "id": "event_grid", "title": "活动广场", "type": "card_grid", "entity": "event" },
+        { "id": "event_calendar", "title": "活动日历", "type": "calendar", "entity": "event" },
+        { "id": "event_detail", "title": "活动详情", "type": "detail", "entity": "event" },
+        { "id": "registration_form", "title": "活动报名", "type": "form", "entity": "registration" }
+      ],
+      "navigation": { "tabs": ["event_grid", "event_calendar"] },
+      "limitations": ["首版不支持收费活动"],
+      "requirements": {
+        "summary": "居民浏览社区活动并在线报名",
+        "targetUsers": ["社区居民", "社区工作人员"],
+        "coreFlows": [
+          {
+            "id": "register_event",
+            "title": "报名活动",
+            "steps": ["浏览活动", "查看详情", "填写报名信息"],
+            "priority": "must"
+          }
+        ]
+      },
+      "delivery": {
+        "requiredArtifacts": ["source", "preview", "web", "android_apk", "android_aab", "ios_app", "wechat_package", "harmony_hap"],
+        "acceptanceCriteria": ["居民可以浏览活动并完成报名", "重复报名得到明确提示"],
+        "qualityGates": ["schema", "security", "analyze", "compile", "build"]
+      }
+    }
+  }
+]

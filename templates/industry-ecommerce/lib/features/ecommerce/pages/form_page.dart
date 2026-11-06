@@ -41,7 +41,7 @@ class _ProductFormPageState extends State<ProductFormPage> {
     try {
       final client = supabaseOrNull;
       if (client == null) {
-        if (mounted) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('演示模式 — 数据未保存到服务器'))); Navigator.pop(context, true); }
+        if (mounted) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('演示模式：未配置 Supabase，本次数据未保存'))); }
         return;
       }
       await client.from("products").insert({

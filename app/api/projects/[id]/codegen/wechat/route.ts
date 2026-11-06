@@ -4,6 +4,10 @@ import { getApiUser } from "@/lib/auth/api-user";
 import { runWechatCodegenSync } from "@/lib/codegen/run-wechat-sync";
 import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
+import {
+  checkProjectCodegenEntitlement,
+  recordProjectCodegenUsage,
+} from "@/lib/billing/project-codegen-entitlement";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,8 +31,14 @@ export async function POST(
     if (limited) {
       return limited;
     }
+    const entitlement = await checkProjectCodegenEntitlement(projectId);
+    if (!entitlement.allowed) {
+      return NextResponse.json({ error: entitlement.reason }, { status: 402 });
+    }
 
-    const run = await runWechatCodegenSync({ projectId });
+    const run = await runWechatCodegenSync({ projectId, userId: user?.id });
+    const active = run.status === "queued" || run.status === "running";
+    if (!active) await recordProjectCodegenUsage(entitlement.workspaceId);
 
     return NextResponse.json({
       success: true,
@@ -36,8 +46,10 @@ export async function POST(
       target: "wechat",
       runId: run.id,
       status: run.status,
-      message: "微信小程序 codegen 已完成（同步生成，无需 Inngest 队列）"
-    });
+      message: active
+        ? "已有微信小程序生成任务进行中，本次请求未重复启动 executor"
+        : "微信小程序 codegen 已完成（同步生成，无需 Inngest 队列）"
+    }, { status: active ? 202 : 200 });
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : "启动微信小程序 codegen 失败";

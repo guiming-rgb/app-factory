@@ -5,6 +5,7 @@
 export function emitHarmonyLoginPage(displayName: string): string {
   const name = displayName.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   return `import { promptAction, router } from '@kit.ArkUI';
+import { SupabaseConfig } from '../utils/SupabaseConfig';
 
 @Entry
 @Component
@@ -57,19 +58,22 @@ struct LoginPage {
     .padding(24)
   }
 
-  onLogin() {
+  async onLogin(): Promise<void> {
     if (!this.email || !this.password) {
       this.errorText = '请填写邮箱和密码'
       return
     }
     this.loading = true
     this.errorText = ''
-    // TODO: Supabase Auth 集成
-    setTimeout(() => {
-      promptAction.showToast({ message: '登录成功（演示）' })
+    try {
+      await SupabaseConfig.signInWithPassword(this.email.trim(), this.password)
+      promptAction.showToast({ message: '登录成功' })
       router.replaceUrl({ url: 'pages/Index' })
+    } catch (e) {
+      this.errorText = String(e)
+    } finally {
       this.loading = false
-    }, 500)
+    }
   }
 }
 `;
@@ -78,6 +82,7 @@ struct LoginPage {
 export function emitHarmonyRegisterPage(displayName: string): string {
   const name = displayName.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
   return `import { promptAction, router } from '@kit.ArkUI';
+import { SupabaseConfig } from '../utils/SupabaseConfig';
 
 @Entry
 @Component
@@ -127,7 +132,7 @@ struct RegisterPage {
     .padding(24)
   }
 
-  onRegister() {
+  async onRegister(): Promise<void> {
     if (!this.email || !this.password) {
       this.errorText = '请填写邮箱和密码'
       return
@@ -142,11 +147,15 @@ struct RegisterPage {
     }
     this.loading = true
     this.errorText = ''
-    setTimeout(() => {
-      promptAction.showToast({ message: '注册成功（演示）' })
+    try {
+      await SupabaseConfig.signUp(this.email.trim(), this.password)
+      promptAction.showToast({ message: '注册成功' })
       router.back()
+    } catch (e) {
+      this.errorText = String(e)
+    } finally {
       this.loading = false
-    }, 500)
+    }
   }
 }
 `;

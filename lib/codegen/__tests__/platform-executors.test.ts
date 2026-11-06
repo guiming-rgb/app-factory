@@ -35,6 +35,13 @@ vi.mock("@/lib/supabase", () => ({
               error: null,
             }),
           ),
+          // stale-runs 清理链：select().eq().lt()，可再叠加 .eq(project_id)
+          lt: vi.fn(() => {
+            const empty = Promise.resolve({ data: [], error: null });
+            return Object.assign(empty, {
+              eq: vi.fn(() => Promise.resolve({ data: [], error: null })),
+            });
+          }),
         })),
       })),
     })),
@@ -355,6 +362,20 @@ describe("WechatExecutor", () => {
     expect(executor.target).toBe("wechat");
   });
 
+  it("compile skipped 不得记录 build passed", () => {
+    const executor = new WechatExecutorCtor();
+    expect(executor.buildGateMetadata({
+      gate: {
+        status: "passed",
+        structure: { status: "passed" },
+        compile: { status: "skipped" },
+      },
+    } as never)).toMatchObject({
+      buildStatus: "skipped",
+      compileStatus: "skipped",
+    });
+  });
+
   it("编译门禁失败时应抛出错误", async () => {
     const { shouldFailCodegenOnWechatBuild } = await import(
       "@/lib/sandbox/wechat-build"
@@ -407,6 +428,17 @@ describe("HarmonyExecutor", () => {
   it("目标应为 harmony", async () => {
     const executor = new HarmonyExecutorCtor();
     expect(executor.target).toBe("harmony");
+  });
+
+  it("structure-only 不得记录 build passed", () => {
+    const executor = new HarmonyExecutorCtor();
+    expect(executor.buildGateMetadata({
+      gate: { status: "passed" },
+    } as never)).toMatchObject({
+      buildStatus: "skipped",
+      structureStatus: "passed",
+      analyzeEnvironment: "harmony-structure-only",
+    });
   });
 
   it("结构门禁失败时应抛出错误", async () => {

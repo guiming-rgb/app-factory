@@ -292,7 +292,7 @@ export class FlutterExecutor extends BaseCodegenExecutor<FlutterGateResult> {
       );
       const webResult = tryBuildFlutterWeb(codegen.outputDir);
       if (webResult.success && webResult.buildDir) {
-        const { uploadFlutterWebPreview } = await import(
+        const { uploadFlutterWebPreview, deployFlutterWebToVercel } = await import(
           "@/lib/codegen/upload-web-preview"
         );
         const flutterWebArtifact = await uploadFlutterWebPreview(
@@ -300,6 +300,17 @@ export class FlutterExecutor extends BaseCodegenExecutor<FlutterGateResult> {
           webResult.buildDir,
         );
         extraMeta["flutterWebArtifact"] = flutterWebArtifact;
+        const deployment = await deployFlutterWebToVercel(
+          webResult.buildDir,
+          codegen.appName,
+        );
+        if ("url" in deployment) {
+          extraMeta["webDeploymentUrl"] = deployment.url;
+          extraMeta["webDeploymentStatus"] = "passed";
+        } else {
+          extraMeta["webDeploymentStatus"] = "skipped";
+          extraMeta["webDeploymentReason"] = deployment.error;
+        }
       }
     } catch (err: unknown) {
       console.warn("[FlutterExecutor] Web build skipped:", err);

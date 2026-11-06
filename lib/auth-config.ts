@@ -1,6 +1,11 @@
-/** v4：是否启用 Auth UI（配置了 anon key 即启用） */
+/**
+ * 是否启用 Auth。
+ * 生产环境始终启用：缺少 Supabase 配置时后续 getter 会抛错并拒绝请求，
+ * 避免因漏配环境变量退化为匿名管理员路径。
+ */
 export function isAuthEnabled(): boolean {
-  return !!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  return process.env.NODE_ENV === "production"
+    || !!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
 }
 
 export function getSupabaseUrl(): string {

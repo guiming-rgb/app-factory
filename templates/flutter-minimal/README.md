@@ -32,6 +32,12 @@ flutter run \
 
 未配置时使用占位 UI，仍可 `dart analyze` 通过。
 
+必须同时在 Supabase Dashboard 的 **Authentication → Providers** 开启
+**Anonymous Sign-Ins**。应用启动时仅在没有现有登录用户时调用
+`auth.signInAnonymously()`，不会覆盖邮箱等已有会话。生成 SQL 使用
+`auth.uid()` 做逐用户 RLS 隔离；不要开放 anon 全表访问。生产环境建议配置
+CAPTCHA、Auth rate limits 与用量告警。未开启匿名登录时页面会显示明确配置错误。
+
 ## Generator
 
 复制本目录 → 按 App Spec 生成 `lib/features/*` 与 `lib/router/app_router.dart`。
