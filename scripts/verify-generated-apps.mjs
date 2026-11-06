@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+/**
+ * npm run verify:generated
+ * 生成物真实门禁：不看字符串，只看编译器的结论。
+ *
+ * 19 套内置模板 + 19 个行业 spec：
+ *   1. validateAppSpec 必须通过
+ *   2. 三栈全部生成
+ *   3. Flutter：pub get + dart analyze，ERROR 必须为 0
+ *   4. 微信：wcc / wcsc 编译必须通过
+ *   5. 鸿蒙：页面注册、相对 import、路由跳转必须闭合（没有 hvigor，这不等于编译通过）
+ *
+ * 用法：
+ *   npx tsx scripts/verify-generated-apps.mjs [--strict] [--filter=a,b]
+ *        [--stack=flutter,wechat,harmony] [--report=out.json] [--keep=dir]
+ *
+ * --strict：工具链缺失算失败。CI 必须带，否则这个门禁又会退化成跳过。
+ * VERIFY_DART_OFFLINE=1：用 dart pub get --offline。只给拿不到 flutter 工具的环境用。
+ */
+import { spawnSync } from "child_process";
+import { cp, mkdir, rm, writeFile } from "fs/promises";
+import { existsSync, readFileSync, readdirSync } from "fs";
+import { dirname, join, normalize, relative } from "path";
+import { fileURLToPath } from "url";
+
+import { ALL_INDUSTRIES, buildIndustrySpec } from "./lib/app-fixtures.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const STACKS = ["flutter", "wechat", "harmony"];
+
+function parseArgs(argv) {
+  const value = (name) =>
+    argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+  return {
+    strict: argv.includes("--strict"),
+    filter: value("filter")?.split(",").map((s) => s.trim()).filter(Boolean) ?? null,
+    stacks: value("stack")?.split(",").map((s) => s.trim()).filter(Boolean) ?? STACKS,
+    report: value("report") ?? null,
+    keep: value("keep") ?? null,
+  };
+}
+
+async function loadFixtures(filter) {
+  const { TEMPLATE_LIBRARY } = await import("../lib/app-spec/template-library.ts");
+  const fixtures = [
+    ...TEMPLATE_LIBRARY.map((t) => ({ id: `template:${t.id}`, spec: t.spec })),
+    ...ALL_INDUSTRIES.map((i) => ({
+      id: `industry:${i.ind}`,
+      spec: buildIndustrySpec(i, "gate"),
+    })),
+  ];
+  if (!filter) return fixtures;
+  return fixtures.filter((f) => filter.some((word) => f.id.includes(word)));
+}
+
+function probeFlutterToolchain() {
+  const offline = process.env.VERIFY_DART_OFFLINE === "1";
+  const probe = offline
+    ? spawnSync("dart", ["--version"], { encoding: "utf8", timeout: 30_000 })
+    : spawnSync("flutter", ["--version"], { encoding: "utf8", timeout: 60_000 });
+  return { available: probe.status === 0, offline };
+}
+
+function checkFlutter(appDir, toolchain) {
+  if (!toolchain.available) {
+    return { status: "skipped", reason: "未找到 Flutter 工具链" };
+  }
+  const opts = { cwd: appDir, encoding: "utf8", timeout: 300_000, maxBuffer: 64 * 1024 * 1024 };
+  const pubGet = toolchain.offline
+    ? spawnSync("dart", ["pub", "get", "--offline"], opts)
+    : spawnSync("flutter", ["pub", "get"], opts);
+  if (pubGet.status !== 0) {
+    return {
+      status: "failed",
+      reason: "pub get 失败",
+      errors: [`${pubGet.stdout ?? ""}${pubGet.stderr ?? ""}`.trim().slice(-400)],
+    };
+  }
+  const analyze = spawnSync("dart", ["analyze", "--format=machine", "."], opts);
+  const lines = `${analyze.stdout ?? ""}\n${analyze.stderr ?? ""}`.split("\n");
+  const errors = lines
+    .filter((l) => l.startsWith("ERROR|"))
+    .map((l) => {
+      const p = l.split("|");
+      return `${relative(appDir, p[3] ?? "")}:${p[4]} ${p[2]} ${p[7] ?? ""}`;
+    });
+  const warnings = lines.filter((l) => l.startsWith("WARNING|")).length;
+  return {
+    status: errors.length === 0 ? "passed" : "failed",
+    errors,
+    warnings,
+  };
+}
+
+async function checkWechat(appDir) {
+  const { runWechatCompilerValidate } = await import("../lib/sandbox/wechat-compile.ts");
+  const result = runWechatCompilerValidate({ appDir });
+  if (result.status === "passed") return { status: "passed", errors: [] };
+  return {
+    status: result.status,
+    reason: result.reason,
+    errors: [(result.output ?? result.reason ?? "").slice(0, 400)],
+  };
+}
+
+function walk(dir, ext, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, ext, out);
+    else if (entry.name.endsWith(ext)) out.push(full);
+  }
+  return out;
+}
+
+function checkHarmony(appDir) {
+  const ets = join(appDir, "entry/src/main/ets");
+  const pagesFile = join(appDir, "entry/src/main/resources/base/profile/main_pages.json");
+  if (!existsSync(pagesFile)) {
+    return { status: "failed", reason: "缺 main_pages.json", errors: ["缺 main_pages.json"] };
+  }
+  const pages = JSON.parse(readFileSync(pagesFile, "utf8")).src ?? [];
+  const errors = [];
+  for (const page of pages) {
+    if (!existsSync(join(ets, `${page}.ets`))) errors.push(`注册了不存在的页面 ${page}`);
+  }
+  const importRe = /import\s+[\s\S]*?\s+from\s+['"]([^'"]+)['"]/g;
+  const jumpRe = /(?:pushUrl|replaceUrl)\(\s*\{\s*url:\s*['"`]([^'"`]+)/g;
+  for (const file of walk(ets, ".ets")) {
+    const text = readFileSync(file, "utf8");
+    const rel = relative(ets, file);
+    for (const [, target] of text.matchAll(importRe)) {
+      if (!target.startsWith(".")) continue;
+      const base = normalize(join(dirname(file), target));
+      if (![base, `${base}.ets`, `${base}.ts`].some(existsSync)) {
+        errors.push(`${rel} import 不存在：${target}`);
+      }
+    }
+    for (const [, url] of text.matchAll(jumpRe)) {
+      if (url.includes("$")) continue;
+      if (!pages.includes(url)) errors.push(`${rel} 跳转到未注册页面：${url}`);
+    }
+  }
+  return { status: errors.length === 0 ? "passed" : "failed", errors };
+}
+
+function badge(result) {
+  if (!result) return "-";
+  if (result.status === "passed") return "ok";
+  if (result.status === "skipped") return "skip";
+  return `FAIL(${result.errors?.length ?? 1})`;
+}
+
+async function verifyOne(fixture, generators, toolchain, opts) {
+  const row = { id: fixture.id, valid: true, stacks: {} };
+  const { validateAppSpec } = generators;
+  const validation = validateAppSpec(fixture.spec);
+  if (!validation.ok) {
+    row.valid = false;
+    row.validationErrors = validation.errors;
+    return row;
+  }
+
+  for (const stack of opts.stacks) {
+    let outputDir;
+    try {
+      const generated = await generators[stack](fixture.spec, { keepOutput: true });
+      outputDir = generated.outputDir;
+      if (stack === "flutter") row.stacks.flutter = checkFlutter(outputDir, toolchain);
+      if (stack === "wechat") row.stacks.wechat = await checkWechat(outputDir);
+      if (stack === "harmony") row.stacks.harmony = checkHarmony(outputDir);
+      if (opts.keep) {
+        const dst = join(opts.keep, stack, fixture.id.replace(":", "-"));
+        await rm(dst, { recursive: true, force: true });
+        await mkdir(dirname(dst), { recursive: true });
+        await cp(outputDir, dst, { recursive: true });
+      }
+    } catch (err) {
+      row.stacks[stack] = {
+        status: "failed",
+        reason: "生成失败",
+        errors: [err instanceof Error ? err.message : String(err)],
+      };
+    } finally {
+      if (outputDir) {
+        await rm(dirname(outputDir), { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
+  return row;
+}
+
+function isRowFailed(row, strict) {
+  if (!row.valid) return true;
+  return Object.values(row.stacks).some(
+    (r) => r.status === "failed" || (strict && r.status === "skipped"),
+  );
+}
+
+function summarizeErrors(rows) {
+  const counts = new Map();
+  for (const row of rows) {
+    for (const [stack, result] of Object.entries(row.stacks)) {
+      for (const err of result.errors ?? []) {
+        const key = `${stack} ${err.replace(/^\S+:\d+\s/, "").slice(0, 110)}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const silence = { log: console.log, warn: console.warn, error: console.error };
+
+  const generators = {
+    validateAppSpec: (await import("../lib/app-spec/validate.ts")).validateAppSpec,
+    flutter: (await import("../lib/flutter-codegen/generate.ts")).generateFlutterProject,
+    wechat: (await import("../lib/wechat-codegen/generate.ts")).generateWechatProject,
+    harmony: (await import("../lib/harmony-codegen/generate.ts")).generateHarmonyProject,
+  };
+  const toolchain = opts.stacks.includes("flutter")
+    ? probeFlutterToolchain()
+    : { available: false, offline: false };
+  const fixtures = await loadFixtures(opts.filter);
+
+  silence.log(`══ 生成物门禁：${fixtures.length} 个 spec × ${opts.stacks.join("/")} ══\n`);
+  if (opts.stacks.includes("flutter") && !toolchain.available) {
+    silence.log(`  ⚠ 未找到 Flutter 工具链${opts.strict ? "（--strict：算失败）" : "，Flutter 跳过"}\n`);
+  }
+
+  const rows = [];
+  for (const fixture of fixtures) {
+    console.log = console.warn = console.error = () => {};
+    const row = await verifyOne(fixture, generators, toolchain, opts);
+    Object.assign(console, silence);
+    rows.push(row);
+    const cells = opts.stacks.map((s) => `${s[0].toUpperCase()}:${badge(row.stacks[s])}`);
+    const mark = isRowFailed(row, opts.strict) ? "✗" : "✓";
+    silence.log(`  ${mark} ${fixture.id.padEnd(30)} ${row.valid ? cells.join("  ") : `校验失败 ${row.validationErrors.slice(0, 2).join("; ")}`}`);
+  }
+
+  const failed = rows.filter((r) => isRowFailed(r, opts.strict));
+  const top = summarizeErrors(rows);
+  if (top.length > 0) {
+    silence.log(`\n── 错误归类（前 25）──`);
+    for (const [message, count] of top.slice(0, 25)) {
+      silence.log(`  ${String(count).padStart(4)}  ${message}`);
+    }
+  }
+
+  if (opts.report) {
+    await writeFile(opts.report, JSON.stringify({ rows, top }, null, 1), "utf8");
+  }
+  silence.log(`\n══ 结果: ${rows.length - failed.length} 通过 / ${failed.length} 失败 ══`);
+  process.exit(failed.length > 0 ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -143,6 +143,8 @@
     "generate:detect-matrix": "node scripts/generate-detect-industry-matrix.mjs --check",
     "verify:p2:pilot": "npx tsx scripts/verify-p2-pilot.mjs",
     "verify:industry:e2e": "npx tsx scripts/verify-industry-e2e.mjs",
+    "verify:generated": "npx tsx scripts/verify-generated-apps.mjs",
+    "verify:generated:strict": "npx tsx scripts/verify-generated-apps.mjs --strict",
     "verify:industry:parity": "npx tsx scripts/verify-industry-parity.mjs",
     "verify:industry:device": "npx tsx scripts/verify-industry-device.mjs",
     "verify:industry:widgets": "npx tsx scripts/verify-industry-widgets.mjs",
