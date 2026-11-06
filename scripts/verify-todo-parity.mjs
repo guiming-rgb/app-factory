@@ -4,7 +4,10 @@
  */
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { spawnSync } from "child_process";
+
+const TMP = os.tmpdir();
 
 const root = process.cwd();
 const spec = "docs/schemas/examples/valid-todo-minimal.json";
@@ -18,8 +21,8 @@ function assert(cond, msg) {
 
 function runCodegen(script, outDir) {
   const r = spawnSync(
-    "npx",
-    ["tsx", script, "--spec", spec, "--out", outDir],
+    process.execPath,
+    ["--import", "tsx", script, "--spec", spec, "--out", outDir],
     { cwd: root, encoding: "utf8" }
   );
   if (r.status !== 0) {
@@ -30,9 +33,9 @@ function runCodegen(script, outDir) {
 
 console.log("══ E2 待办 parity ══\n");
 
-runCodegen("scripts/codegen-harmony.ts", "/tmp/app-factory-todo-harmony");
+runCodegen("scripts/codegen-harmony.ts", `${TMP}/app-factory-todo-harmony`);
 const harmonyIndex = fs.readFileSync(
-  "/tmp/app-factory-todo-harmony/entry/src/main/ets/pages/Index.ets",
+  `${TMP}/app-factory-todo-harmony/entry/src/main/ets/pages/Index.ets`,
   "utf8"
 );
 for (const k of ["addTodo", "TextInput", "persistTodos", "preferences"]) {
@@ -40,9 +43,9 @@ for (const k of ["addTodo", "TextInput", "persistTodos", "preferences"]) {
 }
 console.log("✓ 鸿蒙待办 Index.ets");
 
-runCodegen("scripts/codegen-flutter.ts", "/tmp/app-factory-todo-flutter");
+runCodegen("scripts/codegen-flutter.ts", `${TMP}/app-factory-todo-flutter`);
 const flutterTodo = fs.readFileSync(
-  "/tmp/app-factory-todo-flutter/lib/features/todo_list/presentation/todo_list_page.dart",
+  `${TMP}/app-factory-todo-flutter/lib/features/todo_list/presentation/todo_list_page.dart`,
   "utf8"
 );
 for (const k of ["TodoListPage", "_addTodo", "TextField", "SharedPreferences"]) {
@@ -50,13 +53,13 @@ for (const k of ["TodoListPage", "_addTodo", "TextField", "SharedPreferences"]) 
 }
 console.log("✓ Flutter todo_list_page.dart");
 
-runCodegen("scripts/codegen-wechat.ts", "/tmp/app-factory-todo-wechat");
+runCodegen("scripts/codegen-wechat.ts", `${TMP}/app-factory-todo-wechat`);
 const wechatJs = fs.readFileSync(
-  "/tmp/app-factory-todo-wechat/pages/index/index.js",
+  `${TMP}/app-factory-todo-wechat/pages/index/index.js`,
   "utf8"
 );
 const wechatWxml = fs.readFileSync(
-  "/tmp/app-factory-todo-wechat/pages/index/index.wxml",
+  `${TMP}/app-factory-todo-wechat/pages/index/index.wxml`,
   "utf8"
 );
 for (const k of ["onAdd", "onDelete", "todos", "saveTodos", "getStorageSync"]) {

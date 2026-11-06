@@ -69,10 +69,10 @@ function checkFlutterZip(buf) {
   const zip = new AdmZip(buf);
   const dart = zip
     .getEntries()
-    .find((e) => e.entryName.includes("list_page.dart") || e.entryName.includes("match_list"));
-  if (!dart) fail("flutter zip 无 list_page");
+    .find((e) => e.entryName.endsWith("lib/generated/pages/match_list_page.dart"));
+  if (!dart) fail("flutter zip 无 match_list_page");
   const text = dart.getData().toString("utf8");
-  if (!text.includes("ListView")) fail("flutter 无 ListView");
+  if (!text.includes("EntityListView")) fail("flutter 没走实体列表");
   console.log("  ✓ flutter match_list");
 }
 

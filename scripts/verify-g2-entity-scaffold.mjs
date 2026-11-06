@@ -4,7 +4,10 @@
  */
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { spawnSync } from "child_process";
+
+const TMP = os.tmpdir();
 
 const root = process.cwd();
 const spec = "docs/schemas/examples/valid-wechat-full.json";
@@ -18,8 +21,8 @@ function assert(cond, msg) {
 
 function runCodegen(script, outDir) {
   const r = spawnSync(
-    "npx",
-    ["tsx", script, "--spec", spec, "--out", outDir],
+    process.execPath,
+    ["--import", "tsx", script, "--spec", spec, "--out", outDir],
     { cwd: root, encoding: "utf8" }
   );
   if (r.status !== 0) {
@@ -30,13 +33,13 @@ function runCodegen(script, outDir) {
 
 console.log("══ G2 实体列表示例 ══\n");
 
-runCodegen("scripts/codegen-wechat.ts", "/tmp/app-factory-g2-wechat");
+runCodegen("scripts/codegen-wechat.ts", `${TMP}/app-factory-g2-wechat`);
 const wechatWxml = fs.readFileSync(
-  "/tmp/app-factory-g2-wechat/pages/index/index.wxml",
+  `${TMP}/app-factory-g2-wechat/pages/index/index.wxml`,
   "utf8"
 );
 const wechatJs = fs.readFileSync(
-  "/tmp/app-factory-g2-wechat/pages/index/index.js",
+  `${TMP}/app-factory-g2-wechat/pages/index/index.js`,
   "utf8"
 );
 assert(!wechatWxml.includes("列表占位"), "wechat 仍为列表占位");
@@ -45,25 +48,29 @@ assert(wechatJs.includes("items:"), "wechat 缺少 items 数据");
 assert(wechatJs.includes("loadItems"), "wechat 缺少 Supabase loadItems");
 assert(wechatJs.includes("onTapItem"), "wechat 缺少详情导航 onTapItem");
 assert(
-  fs.existsSync("/tmp/app-factory-g2-wechat/pages/entity-detail/entity-detail.js"),
+  fs.existsSync(`${TMP}/app-factory-g2-wechat/pages/entity-detail/entity-detail.js`),
   "wechat 缺少 entity-detail 页"
 );
 console.log("✓ 小程序实体列表 + 详情导航");
 
-runCodegen("scripts/codegen-flutter.ts", "/tmp/app-factory-g2-flutter");
+runCodegen("scripts/codegen-flutter.ts", `${TMP}/app-factory-g2-flutter`);
 const flutterList = fs.readFileSync(
-  "/tmp/app-factory-g2-flutter/lib/features/match_list/presentation/list_page.dart",
+  `${TMP}/app-factory-g2-flutter/lib/generated/pages/match_list_page.dart`,
   "utf8"
 );
-assert(flutterList.includes("ListView"), "flutter match_list 无 ListView");
-assert(!flutterList.includes("列表页占位"), "flutter 仍为列表占位");
-assert(flutterList.includes("supabaseOrNull"), "flutter 缺少 Supabase 拉取");
-assert(flutterList.includes("onTap"), "flutter 缺少详情 onTap");
-console.log("✓ Flutter match_list 实体列表 + Supabase");
+const flutterSchema = fs.readFileSync(
+  `${TMP}/app-factory-g2-flutter/lib/generated/app_schema.dart`,
+  "utf8"
+);
+assert(flutterList.includes("EntityListView"), "flutter match_list 没走实体列表");
+assert(flutterList.includes("entityMatch"), "flutter match_list 没绑定实体");
+assert(flutterSchema.includes('table: "matches"'), "flutter schema 缺少 matches 表");
+assert(!flutterList.includes("占位"), "flutter 仍为列表占位");
+console.log("✓ Flutter match_list 实体列表");
 
-runCodegen("scripts/codegen-harmony.ts", "/tmp/app-factory-g2-harmony");
+runCodegen("scripts/codegen-harmony.ts", `${TMP}/app-factory-g2-harmony`);
 const harmonyIndex = fs.readFileSync(
-  "/tmp/app-factory-g2-harmony/entry/src/main/ets/pages/Index.ets",
+  `${TMP}/app-factory-g2-harmony/entry/src/main/ets/pages/Index.ets`,
   "utf8"
 );
 assert(harmonyIndex.includes("ForEach"), "harmony Index 无 ForEach 列表");
@@ -84,12 +91,12 @@ assert(
   "harmony 列表缺少详情导航"
 );
 const harmonyDetail = fs.readFileSync(
-  "/tmp/app-factory-g2-harmony/entry/src/main/ets/pages/EntityDetail.ets",
+  `${TMP}/app-factory-g2-harmony/entry/src/main/ets/pages/EntityDetail.ets`,
   "utf8"
 );
 const harmonyPages = JSON.parse(
   fs.readFileSync(
-    "/tmp/app-factory-g2-harmony/entry/src/main/resources/base/profile/main_pages.json",
+    `${TMP}/app-factory-g2-harmony/entry/src/main/resources/base/profile/main_pages.json`,
     "utf8"
   )
 );
