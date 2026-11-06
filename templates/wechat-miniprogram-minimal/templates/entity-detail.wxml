@@ -24,8 +24,8 @@
     <view class="entity-link" wx:for="{{view.children}}" wx:key="index" bindtap="onTapChild" data-index="{{item.index}}">{{item.label}} 〉</view>
   </view>
   <view class="entity-bar">
-    <view class="entity-chip" bindtap="onTapEdit">编辑</view>
-    <view class="entity-chip" bindtap="onTapDelete">删除</view>
+    <view class="entity-chip" wx:if="{{canEdit}}" bindtap="onTapEdit">编辑</view>
+    <view class="entity-chip" wx:if="{{canEdit}}" bindtap="onTapDelete">删除</view>
     <button class="entity-primary" size="mini" wx:for="{{actions}}" wx:key="index" bindtap="onTapAction" data-index="{{item.index}}">{{item.label}}</button>
   </view>
 </block>

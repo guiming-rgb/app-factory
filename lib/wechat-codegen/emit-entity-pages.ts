@@ -94,6 +94,7 @@ function entityLiteral(entity: PresentedEntity, spec: AppSpec): string {
     statusField: entity.statusField,
     dateField: entity.dateField,
     videoField: entity.videoField,
+    readOnly: entity.readOnly,
     ownerField: entity.ownerField,
     searchFields: entity.fields
       .filter((f) => f.kind === "text" || f.kind === "longText")
@@ -220,6 +221,8 @@ function listFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPag
       title: screen.title,
       grid: screen.type === "card_grid",
       canCreate: !isCart && !isOrder && !searchOnly,
+      orderBy: screen.sort?.field,
+      ascending: screen.sort?.ascending,
       rowActions: (screen.actions ?? []).map((a) => actionConfig(a, context)),
       cart: isCart
         ? { priceField: cart.priceField, quantityField: cart.quantityField, checkoutPage: cart.checkoutPage }

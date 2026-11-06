@@ -193,7 +193,7 @@ export async function generateFlutterProject(
   );
   await fs.writeFile(
     path.join(appDir, "supabase", "README.md"),
-    renderGeneratedSupabaseReadme(ddl.tableNames, { includeCli: true }),
+    renderGeneratedSupabaseReadme(ddl.tableNames, { includeCli: true, catalogTables: ddl.catalogTables }),
     "utf8"
   );
 

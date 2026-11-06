@@ -270,7 +270,7 @@ class _EntityDetailViewState extends State<EntityDetailView> {
       appBar: AppBar(
         title: Text(widget.title ?? _entity.label),
         actions: [
-          if (widget.canEdit && row != null) ...[
+          if (widget.canEdit && !_entity.readOnly && row != null) ...[
             IconButton(
               onPressed: _edit,
               tooltip: "编辑",

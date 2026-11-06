@@ -122,7 +122,7 @@ export async function generateWechatProject(
   );
   await fs.writeFile(
     path.join(appDir, "supabase", "README.md"),
-    renderGeneratedSupabaseReadme(ddl.tableNames),
+    renderGeneratedSupabaseReadme(ddl.tableNames, { catalogTables: ddl.catalogTables }),
     "utf8"
   );
 

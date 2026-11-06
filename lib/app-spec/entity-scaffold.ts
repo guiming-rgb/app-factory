@@ -12,8 +12,10 @@ export type AppSpecEntityField = {
 export type AppSpecEntity = {
   name: string;
   label?: string;
-  /** 目录型数据：所有登录用户可读，比如商品 */
+  /** 所有登录用户可读，比如动态 */
   public?: boolean;
+  /** 目录型数据：用户只读，由运营方在后台维护，比如商品 */
+  catalog?: boolean;
   fields: AppSpecEntityField[];
   relations?: Array<{ target: string; type: string }>;
 };
@@ -69,7 +71,8 @@ function asEntity(raw: unknown): AppSpecEntity | null {
     fields,
     ...(relations.length ? { relations } : {}),
     ...(typeof rec.label === "string" ? { label: rec.label } : {}),
-    ...(rec.public === true ? { public: true } : {})
+    ...(rec.public === true ? { public: true } : {}),
+    ...(rec.catalog === true ? { catalog: true } : {})
   };
 }
 

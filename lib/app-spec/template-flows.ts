@@ -1,4 +1,4 @@
-import type { AppSpec, AppSpecAction, AppSpecScreen } from "./types";
+import type { AppSpec, AppSpecAction, AppSpecScreen, AppSpecScreenSort } from "./types";
 
 /**
  * 19 套模板的业务流程。模板本身只声明页面和实体，这里把它们串成能走通的流程。
@@ -9,8 +9,10 @@ type Field = { name: string; type: string; primary?: boolean; options?: string[]
 type Entity = { name: string; fields: Field[]; relations?: Array<{ target: string; type: string }> };
 
 type TemplateFlow = {
-  /** 目录型实体，所有用户可读 */
+  /** 用户产生、所有人可读的内容，比如动态 */
   public?: string[];
+  /** 运营方维护、用户只读的目录，比如商品 */
+  catalog?: string[];
   /** 给已有实体补字段，同名字段会被覆盖 */
   fields?: Record<string, Field[]>;
   entities?: Entity[];
@@ -21,6 +23,7 @@ type TemplateFlow = {
   bind?: Record<string, string>;
   /** 新建成功后跳转的屏幕 */
   then?: Record<string, string>;
+  sort?: Record<string, AppSpecScreenSort>;
   actions?: Record<string, AppSpecAction[]>;
 };
 
@@ -83,7 +86,8 @@ const openForm = (label: string, icon: string, screen: string, key: string): App
 
 const FLOWS: Record<string, TemplateFlow> = {
   ecommerce: {
-    public: ["category", "product"],
+    catalog: ["category", "product"],
+    public: ["review"],
     fields: {
       cart_item: [text("name"), number("price")],
       order: [choice("status", ORDER_STATUS)],
@@ -103,7 +107,8 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   social: {
-    public: ["post", "topic"],
+    public: ["post", "comment"],
+    catalog: ["topic"],
     entities: [
       { name: "comment", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
       { name: "post_like", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
@@ -131,7 +136,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   blog: {
-    public: ["category", "article"],
+    catalog: ["category", "article"],
     entities: [
       { name: "bookmark", fields: [id, uuid("article_id"), text("title")], relations: belongsTo("article") },
     ],
@@ -141,7 +146,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   fitness: {
-    public: ["course", "exercise"],
+    catalog: ["course", "exercise"],
     screens: [{ id: "course_detail", title: "课程详情", type: "detail", entity: "course" }],
     actions: {
       course_detail: [{
@@ -156,7 +161,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   food_delivery: {
-    public: ["restaurant", "menu_item"],
+    catalog: ["restaurant", "menu_item", "coupon"],
     fields: {
       cart_item: [text("name"), number("price")],
       order: [choice("status", ORDER_STATUS), text("address")],
@@ -170,7 +175,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   hotel_booking: {
-    public: ["hotel"],
+    catalog: ["hotel"],
     fields: { booking: [choice("status", ["unpaid", "confirmed", "completed", "cancelled"])] },
     then: { booking: "my_bookings" },
     actions: {
@@ -179,7 +184,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   recruitment: {
-    public: ["company", "job"],
+    catalog: ["company", "job"],
     fields: { application: [choice("status", ["submitted", "reviewing", "interview", "rejected", "hired"])] },
     then: { apply: "my_applications" },
     actions: {
@@ -187,7 +192,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   property: {
-    public: ["notice", "facility"],
+    catalog: ["notice", "facility"],
     fields: {
       repair: [choice("status", ["pending", "in_progress", "completed"]), choice("urgency", ["normal", "urgent"])],
       payment: [choice("status", ["unpaid", "paid"])],
@@ -245,7 +250,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   entertainment: {
-    public: ["video"],
+    catalog: ["video"],
     entities: [
       { name: "favorite", fields: [id, uuid("video_id"), text("title")], relations: belongsTo("video") },
       { name: "watch_record", fields: [id, uuid("video_id"), text("title"), time("watched_at")], relations: belongsTo("video") },
@@ -271,7 +276,7 @@ const FLOWS: Record<string, TemplateFlow> = {
     then: { add_transaction: "transaction_list" },
   },
   medical_appointment: {
-    public: ["department", "doctor"],
+    catalog: ["department", "doctor"],
     fields: { appointment: [choice("status", ["pending", "completed", "cancelled"])] },
     then: { appointment: "my_appointments" },
     actions: {
@@ -280,13 +285,16 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   weather: {
-    public: [],
     bind: { today: "city" },
     dropScreens: ["aqi", "life_index", "hourly", "forecast"],
     dropEntities: ["forecast"],
   },
   sports: {
-    public: ["team", "match", "standing", "news"],
+    catalog: ["team", "match", "standing", "news"],
+    sort: {
+      match_list: { field: "date", ascending: true },
+      standings: { field: "points" },
+    },
     fields: { match: [text("title"), choice("status", ["upcoming", "live", "finished"])] },
     entities: [
       { name: "followed_team", fields: [id, uuid("team_id"), text("name")], relations: belongsTo("team") },
@@ -301,7 +309,8 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   photo_share: {
-    public: ["photo", "challenge"],
+    public: ["photo"],
+    catalog: ["challenge"],
     entities: [
       { name: "photo_save", fields: [id, uuid("photo_id"), text("caption")], relations: belongsTo("photo") },
     ],
@@ -329,7 +338,9 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   game: {
-    public: ["game", "achievement"],
+    catalog: ["game", "achievement"],
+    public: ["game_score"],
+    sort: { leaderboard: { field: "score" } },
     fields: { game_score: [text("player_name")] },
     entities: [
       { name: "achievement", fields: [id, text("name"), text("description"), { name: "icon", type: "image" }] },
@@ -348,6 +359,13 @@ const FLOWS: Record<string, TemplateFlow> = {
   },
 };
 
+function visibility(name: string, flow: TemplateFlow): { public?: boolean; catalog?: boolean } {
+  return {
+    ...(flow.public?.includes(name) ? { public: true } : {}),
+    ...(flow.catalog?.includes(name) ? { catalog: true } : {}),
+  };
+}
+
 function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
   const kept = entities.filter((entity) => !flow.dropEntities?.includes(entity.name));
   const patched = kept.map((entity) => {
@@ -356,13 +374,10 @@ function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
     return {
       ...entity,
       fields: [...entity.fields.filter((f) => !names.has(f.name)), ...extra],
-      ...(flow.public?.includes(entity.name) ? { public: true } : {}),
+      ...visibility(entity.name, flow),
     };
   });
-  const added = (flow.entities ?? []).map((entity) => ({
-    ...entity,
-    ...(flow.public?.includes(entity.name) ? { public: true } : {}),
-  }));
+  const added = (flow.entities ?? []).map((entity) => ({ ...entity, ...visibility(entity.name, flow) }));
   return [...patched, ...added];
 }
 
@@ -373,6 +388,7 @@ function patchScreens(screens: AppSpecScreen[], flow: TemplateFlow): AppSpecScre
       ...screen,
       ...(flow.bind?.[screen.id] ? { entity: flow.bind[screen.id] } : {}),
       ...(flow.then?.[screen.id] ? { then: flow.then[screen.id] } : {}),
+      ...(flow.sort?.[screen.id] ? { sort: flow.sort[screen.id] } : {}),
       ...(flow.actions?.[screen.id] ? { actions: flow.actions[screen.id] } : {}),
     }));
 }

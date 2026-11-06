@@ -150,7 +150,12 @@ function runFlowTest(appDir, opts) {
     ? spawnSync(custom, [appDir, "test/app_flow_test.dart"], { ...opts, cwd: ROOT })
     : spawnSync("flutter", ["test", "--no-pub", "test/app_flow_test.dart"], opts);
   const output = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
-  if (run.status === 0) return { status: "passed", errors: [] };
+  // 退出码 0 不够：零用例也算没验证
+  const flowTests = Number(output.match(/\+(\d+): All tests passed!/)?.[1] ?? 0);
+  if (run.status === 0 && flowTests > 0) return { status: "passed", errors: [], flowTests };
+  if (run.status === 0) {
+    return { status: "failed", reason: "流程测试没有执行", errors: ["flow 没有执行任何用例"] };
+  }
   const failed = output
     .split("\n")
     .filter((line) => /\[E\]\s*$/.test(line) || line.includes("COMPILE_FAILED") || /^.*\.dart:\d+:\d+: Error/.test(line))

@@ -20,6 +20,8 @@ class EntityListView extends StatefulWidget {
     this.layout = EntityListLayout.list,
     this.rowActions = const [],
     this.canCreate = true,
+    this.orderBy,
+    this.ascending = false,
     this.footerBuilder,
   });
 
@@ -29,6 +31,10 @@ class EntityListView extends StatefulWidget {
   final EntityListLayout layout;
   final List<EntityAction> rowActions;
   final bool canCreate;
+
+  /// 排序字段，缺省按创建时间
+  final String? orderBy;
+  final bool ascending;
 
   /// 列表底部的汇总栏，比如购物车结算。拿到当前全部记录和刷新回调。
   final Widget Function(
@@ -54,6 +60,8 @@ class _EntityListViewState extends State<EntityListView> {
   String? _error;
 
   EntityDef get _entity => widget.entity;
+
+  bool get _canCreate => widget.canCreate && !_entity.readOnly;
 
   @override
   void initState() {
@@ -85,6 +93,8 @@ class _EntityListViewState extends State<EntityListView> {
         _entity,
         where: widget.where,
         search: _search.text.trim(),
+        orderBy: widget.orderBy,
+        ascending: widget.ascending,
         limit: _pageSize,
       );
       if (!mounted) return;
@@ -109,6 +119,8 @@ class _EntityListViewState extends State<EntityListView> {
         _entity,
         where: widget.where,
         search: _search.text.trim(),
+        orderBy: widget.orderBy,
+        ascending: widget.ascending,
         limit: _pageSize,
         offset: _rows.length,
       );
@@ -239,7 +251,7 @@ class _EntityListViewState extends State<EntityListView> {
     final subtitle = _subtitle(row);
     return Dismissible(
       key: ValueKey("${row["id"]}"),
-      direction: DismissDirection.endToStart,
+      direction: _entity.readOnly ? DismissDirection.none : DismissDirection.endToStart,
       background: Container(
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 24),
@@ -340,7 +352,7 @@ class _EntityListViewState extends State<EntityListView> {
       return AppEmptyState(
         icon: _entity.icon,
         title: "还没有${_entity.label}",
-        subtitle: widget.canCreate ? "点右下角添加第一条" : "有新内容时会显示在这里",
+        subtitle: _canCreate ? "点右下角添加第一条" : "有新内容时会显示在这里",
       );
     }
     if (widget.layout == EntityListLayout.grid) {
@@ -351,7 +363,7 @@ class _EntityListViewState extends State<EntityListView> {
           padding: const EdgeInsets.all(12),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 2,
-            childAspectRatio: 0.72,
+            childAspectRatio: 0.8,
             crossAxisSpacing: 10,
             mainAxisSpacing: 10,
           ),
@@ -394,7 +406,7 @@ class _EntityListViewState extends State<EntityListView> {
           if (footer != null && !_loading) footer(context, _rows, _load),
         ],
       ),
-      floatingActionButton: widget.canCreate
+      floatingActionButton: _canCreate
           ? FloatingActionButton(
         heroTag: null,
               onPressed: _create,

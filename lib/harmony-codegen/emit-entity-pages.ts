@@ -129,6 +129,7 @@ function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): s
   e.statusField = ${quote(entity.statusField ?? "")}
   e.dateField = ${quote(entity.dateField ?? "")}
   e.videoField = ${quote(entity.videoField ?? "")}
+  e.readOnly = ${entity.readOnly}
   e.detailPage = ${quote(pagePath(detail))}
   e.formPage = ${quote(pagePath(form))}
   e.listPage = ${quote(pagePath(list))}
@@ -291,6 +292,7 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
         refresh
       ];
       if (routed) args.push("whereField: routeParam('whereField')", "whereValue: routeParam('whereValue')");
+      if (screen.sort) args.push(`orderBy: ${quote(screen.sort.field)}`, `ascending: ${screen.sort.ascending === true}`);
       if (isCart && cart) {
         args.push(
           `priceField: ${quote(cart.priceField)}`,

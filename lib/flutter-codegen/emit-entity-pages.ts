@@ -120,7 +120,7 @@ function entityLiteral(entity: PresentedEntity, spec: AppSpec): string {
   label: ${dartString(entity.label)},
   titleField: ${dartString(entity.titleField)},
   ownerField: ${dartString(entity.ownerField)},
-  icon: ${entity.icon},${optionalField("subtitleField", entity.subtitleField)}${optionalField("imageField", entity.imageField)}${optionalField("priceField", entity.priceField)}${optionalField("statusField", entity.statusField)}${optionalField("dateField", entity.dateField)}${routeArg("listRoute", screensOf(spec, entity, "list")[0])}${routeArg("detailRoute", screensOf(spec, entity, "detail")[0])}${routeArg("formRoute", screensOf(spec, entity, "form")[0])}
+  icon: ${entity.icon},${entity.readOnly ? "\n  readOnly: true," : ""}${optionalField("subtitleField", entity.subtitleField)}${optionalField("imageField", entity.imageField)}${optionalField("priceField", entity.priceField)}${optionalField("statusField", entity.statusField)}${optionalField("dateField", entity.dateField)}${routeArg("listRoute", screensOf(spec, entity, "list")[0])}${routeArg("detailRoute", screensOf(spec, entity, "detail")[0])}${routeArg("formRoute", screensOf(spec, entity, "form")[0])}
   fields: [
 ${entity.fields.map(fieldLiteral).join("\n")}
   ],
@@ -276,10 +276,16 @@ class ${className} extends StatelessWidget {
   Widget build(BuildContext context) => EntityListView(
         entity: ${entityConst(entity)},
         title: ${dartString(screen.title)},
-        where: where,${grid ? "\n        layout: EntityListLayout.grid," : ""}${canCreate ? "" : "\n        canCreate: false,"}${actionsArg(screen, "rowActions", context)}${footer}
+        where: where,${grid ? "\n        layout: EntityListLayout.grid," : ""}${canCreate ? "" : "\n        canCreate: false,"}${sortArgs(screen)}${actionsArg(screen, "rowActions", context)}${footer}
       );
 }
 `;
+}
+
+function sortArgs(screen: AppSpecScreen): string {
+  if (!screen.sort) return "";
+  const ascending = screen.sort.ascending ? "\n        ascending: true," : "";
+  return `\n        orderBy: ${dartString(screen.sort.field)},${ascending}`;
 }
 
 export function usesVideoPlayer(context: Context): boolean {

@@ -11,6 +11,8 @@ export type DdlBundle = {
   rlsPolicies: string;
   fullSql: string;
   tableNames: string[];
+  /** 用户只读、由运营方录入的表 */
+  catalogTables: string[];
 };
 
 /** App Spec 字段类型 → PostgreSQL 类型映射 */
@@ -50,9 +52,12 @@ function columnDef(field: {
   type: string;
   primary?: boolean;
   required?: boolean;
-}): string {
+}, catalog = false): string {
   if (field.name === "owner_id" || field.name === "user_id") {
-    return `${field.name} uuid not null default auth.uid() references auth.users(id)`;
+    // 目录数据由运营方在后台录入，这时没有登录用户
+    return catalog
+      ? `${field.name} uuid references auth.users(id)`
+      : `${field.name} uuid not null default auth.uid() references auth.users(id)`;
   }
   const parts: string[] = [field.name, sqlType(field)];
   if (field.primary) {
@@ -67,6 +72,7 @@ function columnDef(field: {
 export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
   const entities = parseEntities(spec);
   const tableNames: string[] = [];
+  const catalogTables: string[] = [];
   const tableBlocks: string[] = [];
   const foreignKeyBlocks: string[] = [];
   const rlsBlocks: string[] = [];
@@ -93,7 +99,9 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
       allFields.push({ name: "updated_at", type: "datetime" });
     }
 
-    const columns = allFields.map((f) => `  ${columnDef(f)}`).join(",\n");
+    const catalog = entity.catalog === true;
+    if (catalog) catalogTables.push(tableName);
+    const columns = allFields.map((f) => `  ${columnDef(f, catalog)}`).join(",\n");
 
     const createTable = [
       `-- ${entity.name}`,
@@ -124,21 +132,23 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     // RLS
     rlsBlocks.push(`alter table ${tableName} enable row level security;`);
 
-    // 目录型数据（商品、医生）所有用户可读，写入仍只限本人
+    // 公开数据所有用户可读；目录数据用户只读，由运营方用后台维护
     rlsBlocks.push(
-      entity.public
+      entity.public || catalog
         ? `create policy "所有用户可查看${entity.name}" on ${tableName} for select using (true);`
         : `create policy "用户可查看自己的${entity.name}" on ${tableName} for select using (auth.uid() = ${userField});`
     );
-    rlsBlocks.push(
-      `create policy "用户可插入自己的${entity.name}" on ${tableName} for insert with check (auth.uid() = ${userField});`
-    );
-    rlsBlocks.push(
-      `create policy "用户可更新自己的${entity.name}" on ${tableName} for update using (auth.uid() = ${userField}) with check (auth.uid() = ${userField});`
-    );
-    rlsBlocks.push(
-      `create policy "用户可删除自己的${entity.name}" on ${tableName} for delete using (auth.uid() = ${userField});`
-    );
+    if (!catalog) {
+      rlsBlocks.push(
+        `create policy "用户可插入自己的${entity.name}" on ${tableName} for insert with check (auth.uid() = ${userField});`
+      );
+      rlsBlocks.push(
+        `create policy "用户可更新自己的${entity.name}" on ${tableName} for update using (auth.uid() = ${userField}) with check (auth.uid() = ${userField});`
+      );
+      rlsBlocks.push(
+        `create policy "用户可删除自己的${entity.name}" on ${tableName} for delete using (auth.uid() = ${userField});`
+      );
+    }
   }
 
   // 聊天功能表（如果 Spec 包含 chat screen type）
@@ -300,5 +310,5 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     ""
   ].join("\n");
 
-  return { createTables, rlsPolicies, fullSql, tableNames };
+  return { createTables, rlsPolicies, fullSql, tableNames, catalogTables };
 }

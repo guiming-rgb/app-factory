@@ -70,10 +70,16 @@ async function list(entity, options) {
     return entity.searchFields.some((f) => String(row[f] || "").toLowerCase().includes(term));
   });
   rows.sort((a, b) => {
-    const order = String(a[orderBy] || "").localeCompare(String(b[orderBy] || ""));
+    const order = compareValues(a[orderBy], b[orderBy]);
     return opts.ascending ? order : -order;
   });
   return rows.slice(offset, offset + limit);
+}
+
+/** 数字按大小比，否则 100 会排在 9 前面 */
+function compareValues(a, b) {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a === undefined || a === null ? "" : a).localeCompare(String(b === undefined || b === null ? "" : b));
 }
 
 async function get(entity, id) {
@@ -128,6 +134,7 @@ async function deleteAllMyData() {
   const tables = Object.keys(registry.byTable);
   for (const table of tables) {
     const entity = registry.byTable[table];
+    if (entity.readOnly) continue;
     if (isCloud()) {
       await request(`${table}?${entity.ownerField}=not.is.null`, { method: "DELETE" });
     } else {

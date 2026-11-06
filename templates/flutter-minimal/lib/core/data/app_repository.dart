@@ -51,7 +51,7 @@ class AppRepository {
           .any((f) => "${row[f] ?? ""}".toLowerCase().contains(term));
     }).toList();
     matched.sort((a, b) {
-      final order = "${a[sortField] ?? ""}".compareTo("${b[sortField] ?? ""}");
+      final order = _compareValues(a[sortField], b[sortField]);
       return ascending ? order : -order;
     });
     return matched.skip(offset).take(limit).toList();
@@ -148,7 +148,7 @@ class AppRepository {
       final client = await supabaseClientWithSession();
       final owner = client!.auth.currentUser?.id;
       if (owner == null) return;
-      for (final entity in EntityRegistry.all) {
+      for (final entity in EntityRegistry.all.where((e) => !e.readOnly)) {
         await client.from(entity.table).delete().eq(entity.ownerField, owner);
       }
       await client.auth.signOut();
@@ -158,9 +158,16 @@ class AppRepository {
     for (final key in prefs.getKeys().toList()) {
       if (key.startsWith(_prefix)) await prefs.remove(key);
     }
-    for (final entity in EntityRegistry.all) {
+    // 目录不是用户的数据：键已清掉，下次读取时恢复演示内容
+    for (final entity in EntityRegistry.all.where((e) => !e.readOnly)) {
       await _writeTable(entity.table, []);
     }
+  }
+
+  /// 数字按大小比，否则 100 会排在 9 前面
+  static int _compareValues(Object? a, Object? b) {
+    if (a is num && b is num) return a.compareTo(b);
+    return "${a ?? ""}".compareTo("${b ?? ""}");
   }
 
   static Future<List<Map<String, dynamic>>> _readTable(String table) async {

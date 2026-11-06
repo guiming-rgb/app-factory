@@ -138,13 +138,35 @@ ${address}    await tester.tap(find.text("提交订单"));
   });`;
 }
 
+function sortTest(screen: AppSpecScreen, context: PageContext): string {
+  const entity = context.entities.find((e) => e.name.toLowerCase() === screen.entity?.toLowerCase());
+  if (!entity || !screen.sort) return "";
+  const field = quote(screen.sort.field);
+  const kind = entity.fields.find((f) => f.name === screen.sort?.field)?.kind;
+  const numeric = kind !== undefined && NUMBER_KINDS.has(kind);
+  const order = numeric
+    ? `    await AppRepository.insert(${entityConst(entity)}, {${field}: 9});
+    await AppRepository.insert(${entityConst(entity)}, {${field}: 100});
+    final rows = await AppRepository.list(${entityConst(entity)}, orderBy: ${field}, limit: 500);
+    expect(rows.first[${field}], ${screen.sort.ascending ? "isNot(100)" : "100"});
+`
+    : "";
+  return `  testWidgets(${quote(`排序 ${screen.id}`)}, (tester) async {
+    final router = await boot(tester);
+    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    final view = tester.widget<EntityListView>(find.byType(EntityListView));
+    expect(view.orderBy, ${field});
+${order}  });`;
+}
+
 function collectTests(context: PageContext): string[] {
   const { spec, entities } = context;
   const screens = spec.screens.filter((s) => pageWidgetRef(s, { spec }).needsGenerated);
   const tests = screens.map((s) => openScreenTest(s, context));
   const creatable = entities.filter((entity) => {
     const isFlowOutput = context.cart?.cart.name === entity.name || context.cart?.order.name === entity.name;
-    return !isFlowOutput && entity.fields.some((f) => f.inForm);
+    return !isFlowOutput && !entity.readOnly && entity.fields.some((f) => f.inForm);
   });
   tests.push(...creatable.map(createTest));
   for (const screen of spec.screens) {
@@ -154,6 +176,7 @@ function collectTests(context: PageContext): string[] {
       tests.push(actionTest(screen, action, entity, context));
     }
   }
+  tests.push(...spec.screens.filter((s) => s.sort).map((s) => sortTest(s, context)).filter(Boolean));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);
   return tests;
@@ -170,7 +193,7 @@ import "package:intl/date_symbol_data_local.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
 import "package:${pkg}/core/data/app_repository.dart";
-import "package:${pkg}/core/entity/entity_navigation.dart";
+${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
 import "package:${pkg}/core/entity/entity_schema.dart";
 import "package:${pkg}/core/theme/app_theme.dart";
 import "package:${pkg}/generated/app_schema.dart";

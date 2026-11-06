@@ -55,6 +55,8 @@ export struct EntityListView {
   whereValue: string = ''
   grid: boolean = false
   canCreate: boolean = true
+  orderBy: string = 'created_at'
+  ascending: boolean = false
   rowActions: EntityAction[] = []
   priceField: string = ''
   quantityField: string = ''
@@ -77,6 +79,8 @@ export struct EntityListView {
       query.whereField = this.whereField
       query.whereValue = this.whereValue
       query.search = this.search
+      query.orderBy = this.orderBy
+      query.ascending = this.ascending
       query.limit = 50
       this.rows = await EntityStore.list(requireEntity(this.table), query)
     } catch (error) {
@@ -172,7 +176,7 @@ export struct EntityListView {
           }.padding(12).backgroundColor(Color.White)
         }
       }.width('100%').height('100%').backgroundColor('#f5f5f5')
-      if (this.canCreate) {
+      if (this.canCreate && !requireEntity(this.table).readOnly) {
         Button('+')
           .width(56).height(56).fontSize(26).margin({ right: 20, bottom: 24 })
           .onClick(() => {
@@ -277,12 +281,14 @@ export struct EntityDetailView {
           }.padding(16)
         }.layoutWeight(1)
         Row() {
-          Button('编辑').margin({ right: 8 }).onClick(() => {
-            openRoute(formRoute(requireEntity(this.table), `id=${this.itemId}`), this.row)
-          })
-          Button('删除').margin({ right: 8 }).onClick(() => {
-            this.onDelete()
-          })
+          if (!requireEntity(this.table).readOnly) {
+            Button('编辑').margin({ right: 8 }).onClick(() => {
+              openRoute(formRoute(requireEntity(this.table), `id=${this.itemId}`), this.row)
+            })
+            Button('删除').margin({ right: 8 }).onClick(() => {
+              this.onDelete()
+            })
+          }
           ForEach(this.actions, (action: EntityAction) => {
             if (isVisible(action, this.row)) {
               Button(action.label).margin({ right: 8 }).onClick(() => {

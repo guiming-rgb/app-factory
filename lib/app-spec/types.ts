@@ -83,6 +83,13 @@ export type AppSpecScreen = {
   actions?: AppSpecAction[];
   /** 表单新建成功后跳转的屏幕 id */
   then?: string;
+  /** 列表的排序，缺省按创建时间倒序 */
+  sort?: AppSpecScreenSort;
+};
+
+export type AppSpecScreenSort = {
+  field: string;
+  ascending?: boolean;
 };
 
 export type AppSpec = {

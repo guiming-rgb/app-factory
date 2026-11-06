@@ -75,7 +75,7 @@ function listPage(config) {
       this.rawRows = [];
       this.setData({
         searchable: this.entity.searchFields.length > 0,
-        canCreate: config.canCreate !== false,
+        canCreate: config.canCreate !== false && !this.entity.readOnly,
         showFooter: Boolean(config.cart)
       });
       setTitle(config.title || this.entity.label);
@@ -93,7 +93,13 @@ function listPage(config) {
     async load() {
       this.setData({ loading: true, error: "" });
       try {
-        const rows = await store.list(this.entity, { where: this.where, search: this.data.search, limit: PAGE_SIZE });
+        const rows = await store.list(this.entity, {
+          where: this.where,
+          search: this.data.search,
+          orderBy: config.orderBy,
+          ascending: config.ascending,
+          limit: PAGE_SIZE
+        });
         this.rawRows = rows;
         this.render();
       } catch (error) {
@@ -105,6 +111,8 @@ function listPage(config) {
       const rows = await store.list(this.entity, {
         where: this.where,
         search: this.data.search,
+        orderBy: config.orderBy,
+        ascending: config.ascending,
         limit: PAGE_SIZE,
         offset: this.rawRows.length
       });
@@ -150,10 +158,11 @@ function listPage(config) {
 
 function detailPage(config) {
   return {
-    data: { view: null, loading: true, error: "", actions: [], localMode: !store.isCloud() },
+    data: { view: null, loading: true, error: "", actions: [], canEdit: false, localMode: !store.isCloud() },
     onLoad(options) {
       this.entity = entityOf(config, options);
       this.itemId = options.id;
+      this.setData({ canEdit: !this.entity.readOnly });
       setTitle(config.title || this.entity.label);
     },
     onShow() {

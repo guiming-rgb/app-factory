@@ -44,6 +44,7 @@ export class EntityDef {
   statusField: string = ''
   dateField: string = ''
   videoField: string = ''
+  readOnly: boolean = false
   fields: FieldDef[] = []
   children: EntityChild[] = []
   searchFields: string[] = []

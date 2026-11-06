@@ -54,6 +54,8 @@ export type PresentedEntity = {
   dateField?: string;
   /** 视频地址字段：详情页显示播放器 */
   videoField?: string;
+  /** 目录型数据：用户只读 */
+  readOnly: boolean;
   ownerField: string;
   children: PresentedChild[];
   icon: string;
@@ -148,6 +150,9 @@ const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
 const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
 const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|followed|save|watch_record|attendance|chat/;
+
+/** 用户自己的收藏、购物车，不算记录的子内容 */
+const PERSONAL_ENTITY = /cart|bookmark|favorite|like|save|followed|watch_record|attendance/;
 
 const DEFAULT_OPTIONS: Record<string, string[]> = {
   status: ["pending", "in_progress", "completed", "cancelled"],
@@ -269,8 +274,9 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
       : entity.fields.some((f) => f.name === "user_id")
         ? "user_id"
         : "owner_id";
+    const subtitleField = shown.find((f) => f.name !== title && SUBTITLE_FIELD.test(f.name))?.name;
     const children = entities
-      .filter((other) => other.name !== entity.name)
+      .filter((other) => other.name !== entity.name && !PERSONAL_ENTITY.test(other.name.toLowerCase()))
       .flatMap((other) => {
         const key = `${entity.name}_id`;
         if (!other.fields.some((f) => f.name === key)) return [];
@@ -286,14 +292,16 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
       label: entityLabel(entity, spec),
       fields,
       titleField: title,
-      subtitleField: shown.find((f) => f.name !== title && SUBTITLE_FIELD.test(f.name))?.name,
+      subtitleField,
       imageField,
       priceField: firstOf(["money"]),
       statusField: shown.find((f) => f.kind === "choice")?.name,
-      dateField: firstOf(["date", "dateTime"]) ?? "created_at",
+      // 创建时间对用户没有信息量，只在没有别的副标题时才显示
+      dateField: firstOf(["date", "dateTime"]) ?? (subtitleField ? undefined : "created_at"),
       videoField: /video/.test(entity.name.toLowerCase())
         ? fields.find((f) => /^(url|video_url)$/.test(f.name))?.name
         : undefined,
+      readOnly: entity.catalog === true,
       ownerField,
       children,
       icon: entityIcon(entity.name)
@@ -303,7 +311,7 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
 
 /** 用户自己产生的数据开局为空，目录型数据才放演示内容 */
 export function isUserDataEntity(entity: PresentedEntity): boolean {
-  return USER_DATA_ENTITY.test(entity.name.toLowerCase());
+  return !entity.readOnly && USER_DATA_ENTITY.test(entity.name.toLowerCase());
 }
 
 const NEEDS_ENTITY = new Set(["list", "detail", "form", "card_grid", "calendar", "chart", "kanban"]);
@@ -387,9 +395,18 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
     return true;
   });
 
+  // 排序字段不存在时云端查询会直接报错，退回默认排序
+  const hasField = (screen: AppSpecScreen, field: string) =>
+    byName.get(screen.entity?.toLowerCase() ?? "")?.fields.some((f) => f.name === field) ?? false;
+  const checked = screens.map((screen) => {
+    if (!screen.sort || hasField(screen, screen.sort.field)) return screen;
+    const { sort: _dropped, ...rest } = screen;
+    return rest;
+  });
+
   return {
     ...spec,
-    screens,
+    screens: checked,
     entities: needsOrder ? unique.map(withPaymentFields) : unique
   };
 }
@@ -470,6 +487,7 @@ export function chatEntities(): PresentedEntity[] {
   return [
     {
       ...base,
+      readOnly: false,
       name: "chat_room",
       table: "chat_rooms",
       label: "聊天",
@@ -479,6 +497,7 @@ export function chatEntities(): PresentedEntity[] {
     },
     {
       ...base,
+      readOnly: false,
       name: "chat_message",
       table: "chat_messages",
       label: "消息",

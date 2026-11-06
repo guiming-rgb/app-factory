@@ -68,6 +68,7 @@ class EntityDef {
     this.detailRoute,
     this.formRoute,
     this.icon = Icons.article_outlined,
+    this.readOnly = false,
   });
 
   final String table;
@@ -85,6 +86,9 @@ class EntityDef {
   final String? detailRoute;
   final String? formRoute;
   final IconData icon;
+
+  /// 目录型数据：用户只读，由运营方在后台维护
+  final bool readOnly;
 
   FieldDef? field(String name) {
     for (final f in fields) {

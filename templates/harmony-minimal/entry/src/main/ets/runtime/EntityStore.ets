@@ -20,6 +20,16 @@ function queryOf(limit: number): ListQuery {
   return query
 }
 
+/** 数字按大小比，否则 100 会排在 9 前面 */
+function compareField(a: Record<string, Object>, b: Record<string, Object>, field: string): number {
+  const left = a[field]
+  const right = b[field]
+  if (typeof left === 'number' && typeof right === 'number') {
+    return (left as number) - (right as number)
+  }
+  return text(a, field).localeCompare(text(b, field))
+}
+
 function copyRow(row: Record<string, Object>): Record<string, Object> {
   const copy: Record<string, Object> = {}
   Object.keys(row).forEach((key: string) => {
@@ -95,7 +105,7 @@ export class EntityStore {
       return entity.searchFields.some((name: string) => text(row, name).toLowerCase().includes(term))
     })
     matched.sort((a: Record<string, Object>, b: Record<string, Object>) => {
-      const order = text(a, query.orderBy).localeCompare(text(b, query.orderBy))
+      const order = compareField(a, b, query.orderBy)
       return query.ascending ? order : -order
     })
     return matched.slice(query.offset, query.offset + query.limit)
@@ -171,6 +181,9 @@ export class EntityStore {
   /** 删除当前用户在所有业务表里的数据 */
   static async deleteAllMyData(): Promise<void> {
     for (const entity of EntityRegistry.all()) {
+      if (entity.readOnly) {
+        continue
+      }
       if (EntityStore.isCloud()) {
         const options = new RequestOptions()
         options.method = 'DELETE'
