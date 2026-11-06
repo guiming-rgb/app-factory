@@ -159,7 +159,7 @@ export async function generateHarmonyProject(
   const tabIds = new Set(context.tabs.map((s) => s.id));
   const routedPages = [
     ...spec.screens.filter((s) => !tabIds.has(s.id)).map((s) => emitHarmonyScreenPage(s, context)),
-    ...emitGenericHarmonyPages()
+    ...emitGenericHarmonyPages(context)
   ];
   for (const { component, source } of routedPages) {
     await fs.writeFile(path.join(pagesDir, `${component}.ets`), source, "utf8");

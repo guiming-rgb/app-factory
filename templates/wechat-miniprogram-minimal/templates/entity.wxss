@@ -41,3 +41,13 @@
 .entity-metrics { display: flex; flex-wrap: wrap; justify-content: space-between; padding: 16rpx 24rpx 0; }
 .entity-metric { width: 49%; margin-bottom: 16rpx; padding: 24rpx; box-sizing: border-box; border-radius: 16rpx; background: #fff; }
 .entity-metric-value { font-size: 44rpx; font-weight: 700; color: #0d9488; }
+.entity-fab-join { right: 160rpx; width: auto; padding: 0 28rpx; border-radius: 48rpx; font-size: 26rpx; }
+.chat-invite { padding: 16rpx 24rpx; font-size: 24rpx; color: #0f766e; background: #ccfbf1; }
+.chat-messages { height: calc(100vh - 140rpx); padding: 16rpx 0; box-sizing: border-box; }
+.chat-line { display: flex; flex-direction: column; align-items: flex-start; padding: 8rpx 24rpx; }
+.chat-line-mine { align-items: flex-end; }
+.chat-sender { margin-bottom: 4rpx; font-size: 22rpx; color: #6b7280; }
+.chat-bubble { max-width: 70%; padding: 16rpx 20rpx; border-radius: 16rpx; font-size: 28rpx; background: #fff; word-break: break-all; }
+.chat-bubble-mine { background: #ccfbf1; }
+.chat-input { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; padding: 16rpx 24rpx; background: #f5f5f5; }
+.chat-field { flex: 1; margin-right: 16rpx; }

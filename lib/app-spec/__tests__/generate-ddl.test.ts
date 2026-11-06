@@ -111,7 +111,7 @@ describe("generateCreateTableDDL", () => {
     expect(ddl.tableNames).toContain("chat_messages");
     expect(ddl.createTables).toContain("create table if not exists chat_rooms");
     expect(ddl.createTables).toContain("create table if not exists chat_messages");
-    expect(ddl.rlsPolicies).toContain("Realtime");
+    expect(ddl.rlsPolicies).toContain("alter publication supabase_realtime add table chat_messages");
     expect(ddl.rlsPolicies).not.toContain("公开可查看");
   });
 

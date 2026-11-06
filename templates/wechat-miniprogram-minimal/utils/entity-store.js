@@ -1,5 +1,5 @@
 const { isSupabaseConfigured } = require("./config");
-const { request } = require("./supabase");
+const { request, currentUserId } = require("./supabase");
 
 /**
  * 小程序的唯一数据入口。配了 Supabase 走云端；
@@ -143,4 +143,11 @@ async function deleteAllMyData() {
   }
 }
 
-module.exports = { register, byTable, isCloud, list, get, insert, update, remove, count, deleteAllMyData };
+/** 用邀请码加入聊天，成员表只能经这个函数写入 */
+function joinChatRoom(code) {
+  return request("rpc/join_chat_room", { method: "POST", data: { code } });
+}
+
+module.exports = {
+  register, byTable, isCloud, list, get, insert, update, remove, count, deleteAllMyData, joinChatRoom, currentUserId
+};

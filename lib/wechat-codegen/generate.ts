@@ -179,7 +179,7 @@ export async function generateWechatProject(
     "utf8"
   );
 
-  for (const files of emitGenericEntityPages()) {
+  for (const files of emitGenericEntityPages(pageContext)) {
     await writeEntityPage(appDir, files);
     appJson.pages.push(files.path);
   }

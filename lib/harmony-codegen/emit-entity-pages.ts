@@ -273,12 +273,13 @@ ${metrics}
 function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: boolean): string {
   const { spec } = context;
   const refresh = "refreshKey: this.refreshKey";
-  const entity = findEntity(context, screen.type === "chat" ? "chat_room" : screen.entity);
+  const entity = findEntity(context, screen.entity);
   if (screen.id === "profile") return "ProfileView({ entries: menuEntries() })";
   switch (screen.type) {
+    case "chat":
+      return `ChatRoomsView({ ${refresh} })`;
     case "list":
-    case "card_grid":
-    case "chat": {
+    case "card_grid": {
       if (!entity) throw new Error(`屏幕 ${screen.id} 没有绑定实体`);
       const cart = context.cart;
       const isCart = cart?.cart.name === entity.name;
@@ -344,7 +345,7 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
 }
 
 const VIEW_IMPORTS = `import {
-  CheckoutView, DashboardView, EntityDetailView, EntityFormView, EntityListView, GameView,
+  ChatRoomsView, ChatRoomView, CheckoutView, DashboardView, EntityDetailView, EntityFormView, EntityListView, GameView,
   GroupedView, PaymentView, ProfileView
 } from '../runtime/EntityViews'
 import { routeParam, routeParams } from '../runtime/RouteParams'
@@ -413,9 +414,13 @@ export function emitHarmonyScreenPage(screen: AppSpecScreen, context: HarmonyPag
 }
 
 /** 没有声明专门页面的实体走这三个通用页，表名从路由参数取 */
-export function emitGenericHarmonyPages(): Array<{ component: string; source: string }> {
+export function emitGenericHarmonyPages(context: HarmonyPageContext): Array<{ component: string; source: string }> {
   const refresh = "refreshKey: this.refreshKey";
+  const chat = context.spec.screens.some((s) => s.type === "chat")
+    ? [{ component: "ChatRoom", source: routedPage("ChatRoom", "聊天", "ChatRoomView({ roomId: routeParam('id') })") }]
+    : [];
   return [
+    ...chat,
     {
       component: "EntityList",
       source: routedPage("EntityList", "列表", `EntityListView({ table: routeParam('table'), title: '', whereField: routeParam('whereField'), whereValue: routeParam('whereValue'), ${refresh} })`)

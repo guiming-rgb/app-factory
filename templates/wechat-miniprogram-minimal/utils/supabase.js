@@ -6,6 +6,7 @@ const { getConfig, isSupabaseConfigured } = require("./config");
  */
 const ACCESS_TOKEN_KEY = "supabase_access_token";
 const REFRESH_TOKEN_KEY = "supabase_refresh_token";
+const USER_ID_KEY = "supabase_user_id";
 let sessionFlight = null;
 
 function configurationError(detail) {
@@ -47,11 +48,19 @@ function saveSession(session) {
   if (session.refresh_token) {
     wx.setStorageSync(REFRESH_TOKEN_KEY, session.refresh_token);
   }
+  if (session.user && session.user.id) {
+    wx.setStorageSync(USER_ID_KEY, session.user.id);
+  }
+}
+
+function currentUserId() {
+  return wx.getStorageSync(USER_ID_KEY) || "";
 }
 
 function clearSession() {
   wx.removeStorageSync(ACCESS_TOKEN_KEY);
   wx.removeStorageSync(REFRESH_TOKEN_KEY);
+  wx.removeStorageSync(USER_ID_KEY);
   wx.removeStorageSync("supabase_token");
 }
 
@@ -156,5 +165,6 @@ module.exports = {
   ensureSession,
   initializeAuth: ensureSession,
   saveSession,
+  currentUserId,
   isSupabaseConfigured
 };

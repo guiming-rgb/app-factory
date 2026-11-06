@@ -48,6 +48,7 @@ export class SupabaseConfig {
   static readonly ANON_KEY: string = SUPABASE_ANON_KEY
   private static readonly ACCESS_TOKEN_KEY: string = 'supabase_access_token'
   private static readonly REFRESH_TOKEN_KEY: string = 'supabase_refresh_token'
+  private static readonly USER_ID_KEY: string = 'supabase_user_id'
   private static sessionFlight: Promise<string> | null = null
 
   static isConfigured(): boolean {
@@ -64,12 +65,21 @@ export class SupabaseConfig {
     // AppStorage 随应用进程保存；正式产品可替换为 Preferences/安全存储以跨重启持久化。
     AppStorage.setOrCreate<string>(SupabaseConfig.ACCESS_TOKEN_KEY, accessToken)
     if (refreshToken) AppStorage.setOrCreate<string>(SupabaseConfig.REFRESH_TOKEN_KEY, refreshToken)
+    const user = session['user'] as Record<string, Object> | undefined
+    if (user !== undefined && user['id'] != null) {
+      AppStorage.setOrCreate<string>(SupabaseConfig.USER_ID_KEY, String(user['id']))
+    }
     return accessToken
+  }
+
+  static userId(): string {
+    return AppStorage.get<string>(SupabaseConfig.USER_ID_KEY) ?? ''
   }
 
   private static clearSession(): void {
     AppStorage.delete(SupabaseConfig.ACCESS_TOKEN_KEY)
     AppStorage.delete(SupabaseConfig.REFRESH_TOKEN_KEY)
+    AppStorage.delete(SupabaseConfig.USER_ID_KEY)
   }
 
   private static async authRequest(

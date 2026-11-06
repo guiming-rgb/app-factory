@@ -149,7 +149,7 @@ export function emitAppSchemaDart(context: Context): string {
   const { entities, spec } = context;
   const hasChat = spec.screens.some((s) => s.type === "chat");
   const registered = entities.map(entityConst);
-  if (hasChat) registered.push("chatRoomEntity", "chatMessageEntity");
+  if (hasChat) registered.push("chatRoomEntity", "chatMemberEntity", "chatMessageEntity");
   const seeded = entities.filter((e) => !isUserDataEntity(e));
   return `import "package:flutter/material.dart";
 

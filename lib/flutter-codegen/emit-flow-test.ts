@@ -160,6 +160,26 @@ function sortTest(screen: AppSpecScreen, context: PageContext): string {
 ${order}  });`;
 }
 
+function chatTest(screen: AppSpecScreen): string {
+  return `  testWidgets("聊天新建并发送消息", (tester) async {
+    final router = await boot(tester);
+    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    await tester.tap(find.byTooltip("新建聊天"));
+    await settle(tester);
+    await tester.enterText(find.byType(TextField).last, "周末约饭");
+    await tester.tap(find.text("创建"));
+    await settle(tester);
+    await tester.tap(find.text("周末约饭"));
+    await settle(tester);
+    await tester.enterText(find.byType(TextField).last, "你好");
+    await tester.tap(find.byTooltip("发送"));
+    await settle(tester);
+    expect(find.text("你好"), findsOneWidget);
+    expect(await countRows(tester, chatMessageEntity), 1);
+  });`;
+}
+
 function collectTests(context: PageContext): string[] {
   const { spec, entities } = context;
   const screens = spec.screens.filter((s) => pageWidgetRef(s, { spec }).needsGenerated);
@@ -177,6 +197,7 @@ function collectTests(context: PageContext): string[] {
     }
   }
   tests.push(...spec.screens.filter((s) => s.sort).map((s) => sortTest(s, context)).filter(Boolean));
+  tests.push(...spec.screens.filter((s) => s.type === "chat").slice(0, 1).map(chatTest));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);
   return tests;
@@ -193,7 +214,7 @@ import "package:intl/date_symbol_data_local.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
 import "package:${pkg}/core/data/app_repository.dart";
-${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
+${spec.screens.some((s) => s.type === "chat") ? `import "package:${pkg}/core/entity/chat_views.dart";\n` : ""}${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
 import "package:${pkg}/core/entity/entity_schema.dart";
 import "package:${pkg}/core/theme/app_theme.dart";
 import "package:${pkg}/generated/app_schema.dart";

@@ -105,7 +105,7 @@ export async function runWechatFlows(appDir) {
       errors.push(`${pagePath} 没有页面文件`);
       continue;
     }
-    if (/entity-(list|detail|form)|login|register/.test(pagePath)) continue;
+    if (/entity-(list|detail|form|chat)|login|register/.test(pagePath)) continue;
     const screen = spec.screens.find((s) => pagePath.endsWith(`/${s.id}`));
     try {
       const key = screen?.entity?.toLowerCase();
@@ -115,6 +115,29 @@ export async function runWechatFlows(appDir) {
       if (page.data.error) errors.push(`${pagePath} 加载失败：${page.data.error}`);
     } catch (error) {
       errors.push(`${pagePath} 打开时抛错：${error.message}`);
+    }
+  }
+
+  const chatScreen = spec.screens.find((s) => s.type === "chat");
+  if (chatScreen) {
+    const chatPage = "pages/entity-chat/entity-chat";
+    if (!appJson.pages.includes(chatPage)) errors.push("有聊天屏幕但没有注册聊天页");
+    try {
+      const room = await store.insert(schema.entities.chat_room, { name: "流程测试" });
+      const rooms = await reload(appJson.pages.find((p) => p.endsWith(`/${chatScreen.id}`)), {});
+      rooms.onTapRow({ currentTarget: { dataset: { id: room.id } } });
+      checkNav("聊天列表");
+      const page = await reload(chatPage, { id: room.id, name: "%E6%B5%81%E7%A8%8B" });
+      page.onDraft(event({}, "你好"));
+      await page.onSend();
+      if (page.data.messages.length !== 1 || !page.data.messages[0].mine) {
+        errors.push("聊天发送后没有显示消息");
+      }
+      const stored = await store.get(schema.entities.chat_room, room.id);
+      if (stored.last_message !== "你好") errors.push("聊天列表的最新消息没有更新");
+      page.onUnload();
+    } catch (error) {
+      errors.push(`聊天流程抛错：${error.message}`);
     }
   }
 

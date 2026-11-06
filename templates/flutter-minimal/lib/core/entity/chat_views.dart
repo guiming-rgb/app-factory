@@ -1,6 +1,7 @@
 import "dart:async";
 
 import "package:flutter/material.dart";
+import "package:flutter/services.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 
 import "../data/app_repository.dart";
@@ -17,7 +18,20 @@ const chatRoomEntity = EntityDef(
   fields: [
     FieldDef("id", "ID", FieldKind.text, inForm: false),
     FieldDef("name", "名称", FieldKind.text, required: true),
+    FieldDef("invite_code", "邀请码", FieldKind.text, inForm: false),
     FieldDef("last_message", "最新消息", FieldKind.text, inForm: false),
+  ],
+);
+
+/// 只用于注销时清掉自己的成员记录，加入聊天走 join_chat_room
+const chatMemberEntity = EntityDef(
+  table: "chat_room_members",
+  label: "成员",
+  titleField: "user_id",
+  ownerField: "user_id",
+  fields: [
+    FieldDef("id", "ID", FieldKind.text, inForm: false),
+    FieldDef("room_id", "聊天", FieldKind.text, inForm: false),
   ],
 );
 
@@ -79,39 +93,56 @@ class _ChatListViewState extends State<ChatListView> {
   }
 
   Future<void> _create() async {
-    final controller = TextEditingController();
     final name = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text("新建聊天"),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(labelText: "聊天名称"),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text("取消"),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text("创建"),
-          ),
-        ],
+      builder: (_) => const _ChatPromptDialog(
+        title: "新建聊天",
+        label: "聊天名称",
+        action: "创建",
       ),
     );
-    controller.dispose();
     if (name == null || name.isEmpty) return;
     await AppRepository.insert(chatRoomEntity, {"name": name});
     if (mounted) await _load();
+  }
+
+  Future<void> _join() async {
+    final code = await showDialog<String>(
+      context: context,
+      builder: (_) => const _ChatPromptDialog(
+        title: "加入聊天",
+        label: "邀请码",
+        action: "加入",
+      ),
+    );
+    if (code == null || code.isEmpty || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final client = await supabaseClientWithSession();
+      await client!.rpc("join_chat_room", params: {"code": code});
+      if (mounted) await _load();
+    } catch (_) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text("邀请码不对，或者网络有问题")),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final error = _error;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          if (AppRepository.isCloud)
+            IconButton(
+              onPressed: _join,
+              tooltip: "输入邀请码",
+              icon: const Icon(Icons.group_add_outlined),
+            ),
+        ],
+      ),
       body: _loading
           ? const AppLoadingSkeleton()
           : error != null
@@ -158,6 +189,54 @@ class _ChatListViewState extends State<ChatListView> {
         tooltip: "新建聊天",
         child: const Icon(Icons.add_comment_outlined),
       ),
+    );
+  }
+}
+
+/// 输入框的控制器要活过弹窗的退场动画，所以放在 State 里
+class _ChatPromptDialog extends StatefulWidget {
+  const _ChatPromptDialog({
+    required this.title,
+    required this.label,
+    required this.action,
+  });
+
+  final String title;
+  final String label;
+  final String action;
+
+  @override
+  State<_ChatPromptDialog> createState() => _ChatPromptDialogState();
+}
+
+class _ChatPromptDialogState extends State<_ChatPromptDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: InputDecoration(labelText: widget.label),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text("取消"),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+          child: Text(widget.action),
+        ),
+      ],
     );
   }
 }
@@ -251,9 +330,12 @@ class _ChatRoomViewState extends State<ChatRoomView> {
         "room_id": widget.roomId,
         "content": text,
       });
-      await AppRepository.update(chatRoomEntity, widget.roomId, {
-        "last_message": text,
-      });
+      // 云端由数据库触发器更新，普通成员没有改聊天室的权限
+      if (!AppRepository.isCloud) {
+        await AppRepository.update(chatRoomEntity, widget.roomId, {
+          "last_message": text,
+        });
+      }
       _input.clear();
       if (!mounted) return;
       final seen = _messages.any((m) => "${m["id"]}" == "${row["id"]}");
@@ -266,18 +348,73 @@ class _ChatRoomViewState extends State<ChatRoomView> {
     }
   }
 
-  Widget _bubble(Map<String, dynamic> message, ThemeData theme) {
-    return Align(
-      alignment: Alignment.centerRight,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        constraints: const BoxConstraints(maxWidth: 280),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.primaryContainer,
-          borderRadius: BorderRadius.circular(12),
+  Future<void> _invite() async {
+    final room = await AppRepository.get(chatRoomEntity, widget.roomId);
+    final code = "${room?["invite_code"] ?? ""}";
+    if (!mounted || code.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text("邀请好友"),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text("把邀请码发给好友，对方在聊天页右上角输入后就能加入。"),
+            const SizedBox(height: 12),
+            SelectableText(
+              code,
+              style: Theme.of(dialogContext).textTheme.titleLarge,
+            ),
+          ],
         ),
-        child: Text("${message["content"] ?? ""}"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text("关闭"),
+          ),
+          FilledButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: code));
+              if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+            },
+            child: const Text("复制"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bubble(Map<String, dynamic> message, ThemeData theme) {
+    final me = supabaseOrNull?.auth.currentUser?.id;
+    final sender = "${message["user_id"] ?? ""}";
+    final mine = me == null || sender == me;
+    final short = sender.length > 4 ? sender.substring(0, 4) : sender;
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment:
+            mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          if (!mine)
+            Padding(
+              padding: const EdgeInsets.only(left: 14, top: 4),
+              child: Text("用户 $short", style: theme.textTheme.labelSmall),
+            ),
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            constraints: const BoxConstraints(maxWidth: 280),
+            decoration: BoxDecoration(
+              color: mine
+                  ? theme.colorScheme.primaryContainer
+                  : theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text("${message["content"] ?? ""}"),
+          ),
+        ],
       ),
     );
   }
@@ -286,7 +423,17 @@ class _ChatRoomViewState extends State<ChatRoomView> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(widget.roomName)),
+      appBar: AppBar(
+        title: Text(widget.roomName),
+        actions: [
+          if (AppRepository.isCloud)
+            IconButton(
+              onPressed: _invite,
+              tooltip: "邀请好友",
+              icon: const Icon(Icons.person_add_alt_outlined),
+            ),
+        ],
+      ),
       body: Column(
         children: [
           const LocalModeBanner(),

@@ -452,4 +452,111 @@ function groupedPage(config) {
   };
 }
 
-module.exports = { listPage, detailPage, formPage, dashboardPage, checkoutPage, groupedPage, firstImage };
+const CHAT_POLL_MS = 4000;
+
+function chatRoomsPage(config) {
+  const base = listPage(Object.assign({}, config, { entity: "chat_room" }));
+  return Object.assign({}, base, {
+    data: Object.assign({}, base.data, { canJoin: store.isCloud() }),
+    onTapRow(event) {
+      const { id } = event.currentTarget.dataset;
+      const row = this.rawRows.find((item) => String(item.id) === String(id));
+      const name = encodeURIComponent(row ? row.name : "");
+      wx.navigateTo({ url: `/pages/entity-chat/entity-chat?id=${id}&name=${name}` });
+    },
+    onTapJoin() {
+      wx.showModal({
+        title: "加入聊天",
+        editable: true,
+        placeholderText: "输入邀请码",
+        success: async (res) => {
+          const code = String(res.content || "").trim();
+          if (!res.confirm || !code) return;
+          try {
+            await store.joinChatRoom(code);
+            await this.load();
+          } catch (error) {
+            wx.showToast({ title: "邀请码不对，或者网络有问题", icon: "none" });
+          }
+        }
+      });
+    }
+  });
+}
+
+/** 小程序没有 Realtime SDK，云端用轮询取新消息 */
+function chatRoomPage() {
+  return {
+    data: { messages: [], draft: "", loading: true, error: "", sending: false, inviteCode: "", bottom: "", localMode: !store.isCloud() },
+    onLoad(options) {
+      this.entity = schema.entities.chat_message;
+      this.room = schema.entities.chat_room;
+      this.roomId = options.id;
+      setTitle(decodeURIComponent(options.name || "") || this.room.label);
+    },
+    onShow() {
+      this.stopPolling();
+      if (store.isCloud()) {
+        this.timer = setInterval(() => this.load(), CHAT_POLL_MS);
+        store.get(this.room, this.roomId).then((row) => {
+          if (row) this.setData({ inviteCode: row.invite_code || "" });
+        });
+      }
+      return this.load();
+    },
+    onHide() {
+      this.stopPolling();
+    },
+    onUnload() {
+      this.stopPolling();
+    },
+    stopPolling() {
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+    },
+    async load() {
+      try {
+        const rows = await store.list(this.entity, { where: { room_id: this.roomId }, ascending: true, limit: 200 });
+        const me = store.currentUserId();
+        const messages = rows.map((row) => {
+          const sender = String(row.user_id || "");
+          return {
+            id: row.id,
+            content: row.content,
+            mine: !store.isCloud() || sender === me,
+            sender: `用户 ${sender.slice(0, 4)}`
+          };
+        });
+        this.setData({ messages, loading: false, error: "", bottom: messages.length > 0 ? `m${messages.length - 1}` : "" });
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    onDraft(event) {
+      this.setData({ draft: event.detail.value });
+    },
+    async onSend() {
+      const content = this.data.draft.trim();
+      if (!content || this.data.sending) return;
+      this.setData({ sending: true });
+      try {
+        await store.insert(this.entity, { room_id: this.roomId, content });
+        // 云端由数据库触发器更新，普通成员没有改聊天室的权限
+        if (!store.isCloud()) await store.update(this.room, this.roomId, { last_message: content });
+        this.setData({ draft: "" });
+        await this.load();
+      } catch (error) {
+        wx.showToast({ title: "发送失败", icon: "none" });
+      } finally {
+        this.setData({ sending: false });
+      }
+    },
+    onTapInvite() {
+      wx.setClipboardData({ data: this.data.inviteCode });
+    }
+  };
+}
+
+module.exports = {
+  listPage, detailPage, formPage, dashboardPage, checkoutPage, groupedPage, chatRoomsPage, chatRoomPage, firstImage
+};

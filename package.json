@@ -145,6 +145,7 @@
     "verify:industry:e2e": "npx tsx scripts/verify-industry-e2e.mjs",
     "verify:generated": "npx tsx scripts/verify-generated-apps.mjs",
     "verify:generated:strict": "npx tsx scripts/verify-generated-apps.mjs --strict",
+    "verify:ddl": "npx tsx scripts/verify-generated-ddl.mjs",
     "verify:industry:parity": "npx tsx scripts/verify-industry-parity.mjs",
     "verify:industry:device": "npx tsx scripts/verify-industry-device.mjs",
     "verify:industry:widgets": "npx tsx scripts/verify-industry-widgets.mjs",
@@ -174,6 +175,7 @@
     "stripe": "^22.2.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.15",
     "@playwright/test": "^1.60.0",
     "@sentry/nextjs": "^10.55.0",
     "@stryker-mutator/core": "^9.6.1",

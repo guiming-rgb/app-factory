@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+/**
+ * 生成物迁移门禁：在真实 Postgres 引擎（PGlite）上执行工厂生成的 SQL。
+ *
+ * 字符串断言看不出语法错、依赖顺序错和 RLS 写反，这里全部实际跑一遍：
+ *   1. 每个规格的迁移首次执行成功，重跑也成功
+ *   2. 用多个用户身份验证目录表、公开表、私有表和聊天的访问规则
+ *
+ * 用法：npx tsx scripts/verify-generated-ddl.mjs [--filter=a,b]
+ * 本地用 Supabase 的 auth.uid() 和 authenticated 角色的替身，不连任何线上库。
+ */
+import { PGlite } from "@electric-sql/pglite";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { loadAllFixtures } from "./lib/app-fixtures.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+const SUPABASE_STUB = `
+create schema auth;
+create table auth.users (id uuid primary key);
+create function auth.uid() returns uuid language sql stable as $$
+  select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+$$;
+create role authenticated nologin;
+create role anon nologin;
+grant usage on schema public, auth to authenticated, anon;
+alter default privileges in schema public grant all on tables to authenticated, anon;
+create publication supabase_realtime;
+`;
+
+const USER_A = "00000000-0000-4000-8000-00000000000a";
+const USER_B = "00000000-0000-4000-8000-00000000000b";
+const USER_C = "00000000-0000-4000-8000-00000000000c";
+
+async function openDatabase(sql) {
+  const db = new PGlite();
+  await db.exec(SUPABASE_STUB);
+  await db.exec(sql);
+  await db.exec(`insert into auth.users (id) values ('${USER_A}'), ('${USER_B}'), ('${USER_C}');`);
+  return db;
+}
+
+async function asUser(db, user, work) {
+  await db.exec("set role authenticated");
+  await db.query("select set_config('request.jwt.claim.sub', $1, false)", [user]);
+  try {
+    return await work();
+  } finally {
+    await db.exec("reset role");
+  }
+}
+
+/** 表里没有默认值的必填列，给测试行补上 */
+async function requiredValues(db, table) {
+  const { rows } = await db.query(
+    `select column_name, data_type from information_schema.columns
+     where table_schema = 'public' and table_name = $1 and is_nullable = 'NO' and column_default is null`,
+    [table],
+  );
+  const sample = { uuid: USER_A, boolean: true, integer: 1, numeric: 1, "double precision": 1 };
+  return Object.fromEntries(rows.map((r) => [r.column_name, sample[r.data_type] ?? "测试"]));
+}
+
+async function insertRow(db, table, required, values = {}) {
+  const row = { ...required, ...values };
+  const names = Object.keys(row);
+  const params = names.map((_, index) => `$${index + 1}`).join(", ");
+  const columns = names.length > 0 ? `(${names.join(", ")}) values (${params})` : "default values";
+  const { rows } = await db.query(`insert into ${table} ${columns} returning *`, Object.values(row));
+  return rows[0];
+}
+
+const countRows = async (db, table) =>
+  (await db.query(`select count(*)::int as n from ${table}`)).rows[0].n;
+
+const denied = async (work) => {
+  try {
+    await work();
+    return false;
+  } catch (error) {
+    return /row-level security|permission denied/.test(error.message);
+  }
+};
+
+function checker(label, errors) {
+  return (ok, message) => {
+    if (!ok) errors.push(`${label}：${message}`);
+  };
+}
+
+/** 商城：商品是目录，评价是公开内容，订单是私有数据 */
+async function checkAccessRules(fixture, ddl, errors) {
+  const expect = checker(fixture.id, errors);
+  const db = await openDatabase(ddl.fullSql);
+  try {
+    const product = await insertRow(db, "products", await requiredValues(db, "products"));
+    expect(product.owner_id === null, "目录行应该能由后台录入，owner 为空");
+
+    await asUser(db, USER_A, async () => {
+      expect((await countRows(db, "products")) === 1, "用户看不到目录");
+      // 攻击者会把 owner 填成自己，不填的话写入策略有没有都会被拒
+      expect(
+        await denied(() => insertRow(db, "products", { name: "伪造商品", owner_id: USER_A })),
+        "用户能新增目录",
+      );
+      const updated = await db.query("update products set name = '改价' where true");
+      expect((updated.affectedRows ?? 0) === 0, "用户能修改目录");
+      const removed = await db.query("delete from products where true");
+      expect((removed.affectedRows ?? 0) === 0, "用户能删除目录");
+    });
+
+    const reviewRequired = await requiredValues(db, "reviews");
+    const orderRequired = await requiredValues(db, "orders");
+    delete reviewRequired.owner_id;
+    delete reviewRequired.user_id;
+    delete orderRequired.owner_id;
+    delete orderRequired.user_id;
+    await asUser(db, USER_A, async () => {
+      await insertRow(db, "reviews", reviewRequired);
+      await insertRow(db, "orders", orderRequired);
+    });
+    await asUser(db, USER_B, async () => {
+      expect((await countRows(db, "reviews")) === 1, "别人看不到公开评价");
+      const updated = await db.query("update reviews set created_at = now() where true");
+      expect((updated.affectedRows ?? 0) === 0, "别人能改公开评价");
+      expect((await countRows(db, "orders")) === 0, "别人能看到私有订单");
+      const removed = await db.query("delete from orders where true");
+      expect((removed.affectedRows ?? 0) === 0, "别人能删私有订单");
+    });
+    await asUser(db, USER_A, async () => {
+      expect((await countRows(db, "orders")) === 1, "本人看不到自己的订单");
+    });
+  } finally {
+    await db.close();
+  }
+}
+
+/** 聊天：两个人用邀请码互通，第三个人看不到 */
+async function checkChat(fixture, ddl, errors) {
+  const expect = checker(fixture.id, errors);
+  const db = await openDatabase(ddl.fullSql);
+  try {
+    const room = await asUser(db, USER_A, async () => {
+      const created = await insertRow(db, "chat_rooms", {}, { name: "周末约饭" });
+      expect(Boolean(created?.invite_code), "新建聊天没有邀请码");
+      await insertRow(db, "chat_messages", {}, { room_id: created.id, content: "第一条" });
+      return created;
+    });
+
+    await asUser(db, USER_B, async () => {
+      expect((await countRows(db, "chat_rooms")) === 0, "未加入时能看到别人的聊天");
+      expect((await countRows(db, "chat_messages")) === 0, "未加入时能看到别人的消息");
+      expect(
+        await denied(() => insertRow(db, "chat_messages", {}, { room_id: room.id, content: "硬闯" })),
+        "未加入时能发消息",
+      );
+      expect(
+        await denied(() => insertRow(db, "chat_room_members", {}, { room_id: room.id })),
+        "能绕过邀请码直接写成员表",
+      );
+      let rejected = false;
+      try {
+        await db.query("select join_chat_room($1)", ["wrong-code"]);
+      } catch (error) {
+        rejected = /邀请码不存在/.test(error.message);
+      }
+      expect(rejected, "错误邀请码没有被拒绝");
+
+      await db.query("select join_chat_room($1)", [room.invite_code]);
+      await db.query("select join_chat_room($1)", [room.invite_code]);
+      expect((await countRows(db, "chat_room_members")) === 2, "加入后成员数不对");
+      expect((await countRows(db, "chat_rooms")) === 1, "加入后看不到聊天");
+      expect((await countRows(db, "chat_messages")) === 1, "加入后看不到历史消息");
+      await insertRow(db, "chat_messages", {}, { room_id: room.id, content: "来了" });
+    });
+
+    await asUser(db, USER_A, async () => {
+      expect((await countRows(db, "chat_messages")) === 2, "房主看不到对方的消息");
+      const { rows } = await db.query("select last_message from chat_rooms where id = $1", [room.id]);
+      expect(rows[0]?.last_message === "来了", "最新消息没有更新");
+    });
+
+    await asUser(db, USER_C, async () => {
+      expect((await countRows(db, "chat_messages")) === 0, "第三人能看到消息");
+      expect((await countRows(db, "chat_room_members")) === 0, "第三人能看到成员");
+    });
+
+    await asUser(db, USER_B, async () => {
+      await db.query("delete from chat_room_members where user_id = $1", [USER_B]);
+      expect((await countRows(db, "chat_messages")) === 0, "退出后还能看到消息");
+    });
+  } finally {
+    await db.close();
+  }
+}
+
+async function main() {
+  const { generateCreateTableDDL } = await import("../lib/app-spec/generate-ddl.ts");
+  const { normalizeSpecForCodegen } = await import("../lib/app-spec/entity-presentation.ts");
+  const filter = process.argv.find((a) => a.startsWith("--filter="))?.slice(9).split(",") ?? null;
+  const fixtures = await loadAllFixtures(ROOT, filter);
+  const errors = [];
+
+  for (const fixture of fixtures) {
+    const spec = normalizeSpecForCodegen(fixture.spec);
+    const ddl = generateCreateTableDDL(spec);
+    const db = new PGlite();
+    try {
+      await db.exec(SUPABASE_STUB);
+      await db.exec(ddl.fullSql);
+      await db.exec(ddl.fullSql);
+    } catch (error) {
+      errors.push(`${fixture.id}：迁移执行失败：${error.message}`);
+      await db.close();
+      continue;
+    }
+    await db.close();
+    if (fixture.id === "template:ecommerce") await checkAccessRules(fixture, ddl, errors);
+    if (fixture.id === "template:social") await checkChat(fixture, ddl, errors);
+  }
+
+  console.log(`迁移门禁：${fixtures.length} 个规格，${errors.length} 个问题`);
+  for (const error of errors) console.log(`  ✗ ${error.slice(0, 300)}`);
+  process.exit(errors.length > 0 ? 1 : 0);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

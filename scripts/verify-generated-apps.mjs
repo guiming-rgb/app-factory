@@ -25,7 +25,7 @@ import { existsSync, readFileSync, readdirSync } from "fs";
 import { dirname, join, normalize, relative } from "path";
 import { fileURLToPath } from "url";
 
-import { ALL_INDUSTRIES, buildAllScreenTypesSpec, buildIndustrySpec } from "./lib/app-fixtures.mjs";
+import { loadAllFixtures } from "./lib/app-fixtures.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STACKS = ["flutter", "wechat", "harmony"];
@@ -42,22 +42,8 @@ function parseArgs(argv) {
   };
 }
 
-async function loadFixtures(filter) {
-  const { TEMPLATE_LIBRARY } = await import("../lib/app-spec/template-library.ts");
-  const fixtures = [
-    ...TEMPLATE_LIBRARY.map((t) => ({ id: `template:${t.id}`, spec: t.spec })),
-    ...ALL_INDUSTRIES.map((i) => ({
-      id: `industry:${i.ind}`,
-      spec: buildIndustrySpec(i, "gate"),
-    })),
-    { id: "screens:all-types", spec: buildAllScreenTypesSpec() },
-    ...["valid-minimal", "valid-todo-minimal", "valid-shooter-minimal", "valid-wechat-full"].map((name) => ({
-      id: `example:${name}`,
-      spec: JSON.parse(readFileSync(join(ROOT, "docs/schemas/examples", `${name}.json`), "utf8")),
-    })),
-  ];
-  if (!filter) return fixtures;
-  return fixtures.filter((f) => filter.some((word) => f.id.includes(word)));
+function loadFixtures(filter) {
+  return loadAllFixtures(ROOT, filter);
 }
 
 function probeFlutterToolchain() {

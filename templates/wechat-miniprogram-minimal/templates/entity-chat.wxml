@@ -1,0 +1,15 @@
+<view class="local-banner" wx:if="{{localMode}}">本机模式：数据只保存在这台设备</view>
+<view class="chat-invite" wx:if="{{inviteCode}}" bindtap="onTapInvite">邀请码 {{inviteCode}}，点击复制</view>
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-state" wx:elif="{{error}}">{{error}}</view>
+<scroll-view class="chat-messages" scroll-y scroll-into-view="{{bottom}}" wx:else>
+  <view class="entity-state" wx:if="{{messages.length === 0}}">发送第一条消息</view>
+  <view id="m{{index}}" class="chat-line {{item.mine ? 'chat-line-mine' : ''}}" wx:for="{{messages}}" wx:key="id">
+    <view class="chat-sender" wx:if="{{!item.mine}}">{{item.sender}}</view>
+    <view class="chat-bubble {{item.mine ? 'chat-bubble-mine' : ''}}">{{item.content}}</view>
+  </view>
+</scroll-view>
+<view class="chat-input">
+  <input class="entity-input chat-field" value="{{draft}}" placeholder="输入消息" confirm-type="send" bindinput="onDraft" bindconfirm="onSend" />
+  <button class="entity-primary" size="mini" disabled="{{sending}}" bindtap="onSend">发送</button>
+</view>

@@ -338,7 +338,7 @@ export function wechatPageFiles(screen: AppSpecScreen, context: WechatPageContex
     case "card_grid":
       return listFiles(screen, context);
     case "chat":
-      return listFiles({ ...screen, entity: "chat_room" }, context);
+      return chatFiles(screen);
     case "detail":
       return detailFiles(screen, context);
     case "form":
@@ -357,12 +357,22 @@ export function wechatPageFiles(screen: AppSpecScreen, context: WechatPageContex
   }
 }
 
-export function emitGenericEntityPages(): WechatPageFiles[] {
+function chatFiles(screen: AppSpecScreen): WechatPageFiles {
+  return {
+    path: wechatPagePath(screen.id),
+    title: screen.title,
+    wxml: include("list"),
+    js: page("chatRoomsPage", { title: screen.title })
+  };
+}
+
+export function emitGenericEntityPages(context: WechatPageContext): WechatPageFiles[] {
   const stub = (name: string, factory: string): WechatPageFiles => ({
     path: `pages/entity-${name}/entity-${name}`,
     title: "",
     wxml: include(name),
     js: page(factory, {})
   });
-  return [stub("list", "listPage"), stub("detail", "detailPage"), stub("form", "formPage")];
+  const pages = [stub("list", "listPage"), stub("detail", "detailPage"), stub("form", "formPage")];
+  return context.spec.screens.some((s) => s.type === "chat") ? [...pages, stub("chat", "chatRoomPage")] : pages;
 }

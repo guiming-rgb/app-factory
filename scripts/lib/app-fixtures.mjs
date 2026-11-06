@@ -1,3 +1,6 @@
+import { readFileSync } from "fs";
+import { join } from "path";
+
 /**
  * 门禁共用的行业 spec 夹具。
  * verify-industry-parity 与 verify-generated-apps 用同一份，避免两边漂移。
@@ -99,4 +102,23 @@ export function buildAllScreenTypesSpec() {
     limitations: ["门禁验证"],
     metadata: {},
   };
+}
+
+/** 全部门禁规格：19 个模板、19 个行业、全屏幕类型和 schema 样例 */
+export async function loadAllFixtures(root, filter) {
+  const { TEMPLATE_LIBRARY } = await import("../../lib/app-spec/template-library.ts");
+  const fixtures = [
+    ...TEMPLATE_LIBRARY.map((t) => ({ id: `template:${t.id}`, spec: t.spec })),
+    ...ALL_INDUSTRIES.map((i) => ({
+      id: `industry:${i.ind}`,
+      spec: buildIndustrySpec(i, "gate"),
+    })),
+    { id: "screens:all-types", spec: buildAllScreenTypesSpec() },
+    ...["valid-minimal", "valid-todo-minimal", "valid-shooter-minimal", "valid-wechat-full"].map((name) => ({
+      id: `example:${name}`,
+      spec: JSON.parse(readFileSync(join(root, "docs/schemas/examples", `${name}.json`), "utf8")),
+    })),
+  ];
+  if (!filter) return fixtures;
+  return fixtures.filter((f) => filter.some((word) => f.id.includes(word)));
 }

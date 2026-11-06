@@ -47,6 +47,108 @@ function sqlType(field: { name: string; type: string }): string {
   return FIELD_TYPE_MAP[t] ?? "text";
 }
 
+/** 聊天靠成员表开放：房主和用邀请码加入的人能互相看到消息 */
+const CHAT_TABLES = [
+  `create table if not exists chat_rooms (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id),
+  name text not null,
+  invite_code text not null unique default substr(replace(gen_random_uuid()::text, '-', ''), 1, 12),
+  last_message text,
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);`,
+  `create table if not exists chat_room_members (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references chat_rooms(id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  created_at timestamptz default now(),
+  unique (room_id, user_id)
+);`,
+  `create table if not exists chat_messages (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references chat_rooms(id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users(id),
+  content text not null,
+  created_at timestamptz default now()
+);`
+];
+
+const CHAT_RLS = [
+  "alter table chat_rooms enable row level security;",
+  "alter table chat_room_members enable row level security;",
+  "alter table chat_messages enable row level security;",
+  // 策略直接查成员表会递归触发自身的 RLS，所以放进 security definer 函数
+  `create or replace function is_chat_member(target uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from chat_room_members where room_id = target and user_id = auth.uid());
+$$;`,
+  `create or replace function add_chat_room_owner() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into chat_room_members (room_id, user_id) values (new.id, new.owner_id)
+  on conflict (room_id, user_id) do nothing;
+  return new;
+end;
+$$;`,
+  "drop trigger if exists chat_room_owner_member on chat_rooms;",
+  "create trigger chat_room_owner_member after insert on chat_rooms for each row execute function add_chat_room_owner();",
+  // 普通成员没有房间的更新权限，最新消息由触发器写
+  `create or replace function touch_chat_room() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update chat_rooms set last_message = left(new.content, 200), updated_at = now() where id = new.room_id;
+  return new;
+end;
+$$;`,
+  "drop trigger if exists chat_message_touch_room on chat_messages;",
+  "create trigger chat_message_touch_room after insert on chat_messages for each row execute function touch_chat_room();",
+  // 成员表没有 insert 策略：加入只能走这个函数，必须持有邀请码
+  `create or replace function join_chat_room(code text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare
+  target uuid;
+begin
+  if auth.uid() is null then
+    raise exception '需要登录后才能加入聊天';
+  end if;
+  select id into target from chat_rooms where invite_code = code;
+  if target is null then
+    raise exception '邀请码不存在';
+  end if;
+  insert into chat_room_members (room_id, user_id) values (target, auth.uid())
+  on conflict (room_id, user_id) do nothing;
+  return target;
+end;
+$$;`,
+  "revoke execute on function join_chat_room(text) from public, anon;",
+  "grant execute on function join_chat_room(text) to authenticated;",
+  // insert 的 RETURNING 在触发器之前检查 select 策略，所以房主要单独放行
+  `create policy "成员可查看聊天室" on chat_rooms for select using (auth.uid() = owner_id or is_chat_member(id));`,
+  `create policy "用户可创建自己的聊天室" on chat_rooms for insert with check (auth.uid() = owner_id);`,
+  `create policy "房主可更新聊天室" on chat_rooms for update using (auth.uid() = owner_id) with check (auth.uid() = owner_id);`,
+  `create policy "房主可删除聊天室" on chat_rooms for delete using (auth.uid() = owner_id);`,
+  `create policy "成员可查看成员" on chat_room_members for select using (is_chat_member(room_id));`,
+  `create policy "用户可退出聊天室" on chat_room_members for delete using (auth.uid() = user_id);`,
+  `create policy "成员可查看消息" on chat_messages for select using (is_chat_member(room_id));`,
+  `create policy "成员可发送消息" on chat_messages for insert with check (auth.uid() = user_id and is_chat_member(room_id));`,
+  `create policy "用户可更新自己的消息" on chat_messages for update using (auth.uid() = user_id) with check (auth.uid() = user_id);`,
+  `create policy "用户可删除自己的消息" on chat_messages for delete using (auth.uid() = user_id);`,
+  `do $$
+begin
+  alter publication supabase_realtime add table chat_messages;
+exception
+  when duplicate_object or undefined_object then null;
+end;
+$$;`
+];
+
+/** 迁移要能重跑：重新生成 App 后，新增的表才建得出来 */
+function repeatable(block: string): string {
+  const match = block.match(/^create policy ("[^"]+") on (\S+)/);
+  return match ? `drop policy if exists ${match[1]} on ${match[2]};\n${block}` : block;
+}
+
 function columnDef(field: {
   name: string;
   type: string;
@@ -154,40 +256,9 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
   // 聊天功能表（如果 Spec 包含 chat screen type）
   const hasChat = (spec.screens ?? []).some((s) => s.type === "chat");
   if (hasChat) {
-    const chatRooms = [
-      "create table if not exists chat_rooms (",
-      "  id uuid primary key default gen_random_uuid(),",
-      "  owner_id uuid not null default auth.uid() references auth.users(id),",
-      "  name text not null,",
-      "  last_message text,",
-      "  created_at timestamptz default now(),",
-      "  updated_at timestamptz default now()",
-      ");"
-    ].join("\n");
-    const chatMessages = [
-      "create table if not exists chat_messages (",
-      "  id uuid primary key default gen_random_uuid(),",
-      "  room_id uuid references chat_rooms(id) on delete cascade,",
-      "  user_id uuid not null default auth.uid() references auth.users(id),",
-      "  content text not null,",
-      "  created_at timestamptz default now()",
-      ");"
-    ].join("\n");
-    tableBlocks.push(chatRooms, chatMessages);
-    tableNames.push("chat_rooms", "chat_messages");
-
-    // Realtime 需要 publication
-    rlsBlocks.push("alter table chat_rooms enable row level security;");
-    rlsBlocks.push("alter table chat_messages enable row level security;");
-    rlsBlocks.push("create policy \"用户可查看自己的聊天室\" on chat_rooms for select using (auth.uid() = owner_id);");
-    rlsBlocks.push("create policy \"用户可创建自己的聊天室\" on chat_rooms for insert with check (auth.uid() = owner_id);");
-    rlsBlocks.push("create policy \"用户可更新自己的聊天室\" on chat_rooms for update using (auth.uid() = owner_id) with check (auth.uid() = owner_id);");
-    rlsBlocks.push("create policy \"用户可删除自己的聊天室\" on chat_rooms for delete using (auth.uid() = owner_id);");
-    rlsBlocks.push("create policy \"用户可发送消息\" on chat_messages for insert with check (auth.uid() = user_id);");
-    rlsBlocks.push("create policy \"用户可查看自己的消息\" on chat_messages for select using (auth.uid() = user_id);");
-    rlsBlocks.push("create policy \"用户可更新自己的消息\" on chat_messages for update using (auth.uid() = user_id) with check (auth.uid() = user_id);");
-    rlsBlocks.push("create policy \"用户可删除自己的消息\" on chat_messages for delete using (auth.uid() = user_id);");
-    rlsBlocks.push("-- Supabase Realtime: 在 Dashboard → Database → Replication 中为 chat_messages 开启 Realtime");
+    tableBlocks.push(...CHAT_TABLES);
+    tableNames.push("chat_rooms", "chat_room_members", "chat_messages");
+    rlsBlocks.push(...CHAT_RLS);
   }
 
   // 地图点位表（如果 Spec 包含 map screen type）
@@ -284,7 +355,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
 
   // 外键放最后：实体声明顺序不保证被引用的表已经建好
   const createTables = [...tableBlocks, ...foreignKeyBlocks].join("\n\n");
-  const rlsPolicies = rlsBlocks.join("\n");
+  const rlsPolicies = rlsBlocks.map(repeatable).join("\n");
   const fullSql = [
     "-- ======================================",
     `-- App 生产工厂 — 后端 DDL`,

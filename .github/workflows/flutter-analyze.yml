@@ -16,6 +16,7 @@ on:
       - "config/industries/**"
       - "docs/schemas/**"
       - "scripts/verify-generated-apps.mjs"
+      - "scripts/verify-generated-ddl.mjs"
       - "scripts/lib/app-fixtures.mjs"
   pull_request:
     branches: [main]
@@ -37,3 +38,4 @@ jobs:
       - run: flutter --version
       - run: npm ci
       - run: npm run verify:generated:strict
+      - run: npm run verify:ddl

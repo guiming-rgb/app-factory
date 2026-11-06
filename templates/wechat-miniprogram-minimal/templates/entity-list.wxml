@@ -29,4 +29,5 @@
   <view class="entity-total">合计 ¥{{total}}</view>
   <button class="entity-primary" size="mini" disabled="{{rows.length === 0}}" bindtap="onTapCheckout">去结算</button>
 </view>
+<view class="entity-fab entity-fab-join" wx:if="{{canJoin}}" bindtap="onTapJoin">邀请码</view>
 <view class="entity-fab" wx:if="{{canCreate}}" bindtap="onTapAdd">+</view>

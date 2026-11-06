@@ -178,6 +178,20 @@ export class EntityStore {
     return rows.length
   }
 
+  /** 用邀请码加入聊天，成员表只能经这个函数写入 */
+  static async joinChatRoom(code: string): Promise<void> {
+    const body: Record<string, Object> = {}
+    body['code'] = code
+    const options = new RequestOptions()
+    options.method = 'POST'
+    options.body = body
+    await SupabaseConfig.request('rpc/join_chat_room', options)
+  }
+
+  static currentUserId(): string {
+    return SupabaseConfig.userId()
+  }
+
   /** 删除当前用户在所有业务表里的数据 */
   static async deleteAllMyData(): Promise<void> {
     for (const entity of EntityRegistry.all()) {
