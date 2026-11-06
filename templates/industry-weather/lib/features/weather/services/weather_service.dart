@@ -1,3 +1,6 @@
+import "dart:convert";
+
+import "package:http/http.dart" as http;
 import "package:supabase_flutter/supabase_flutter.dart";
 
 /// 天气服务 — 城市管理、实时天气、逐时/逐日预报、AQI 空气质量、生活指数
@@ -122,8 +125,8 @@ class WeatherService {
         "&timezone=auto"
         "&forecast_days=3",
       );
-      final r = await Supabase.instance.client.httpClient.get(uri);
-      if (r.statusCode == 200) return r.data as Map<String, dynamic>;
+      final r = await http.get(uri);
+      if (r.statusCode == 200) return jsonDecode(r.body) as Map<String, dynamic>;
     } catch (_) {
       // 静默失败，调用方处理 null
     }
@@ -164,9 +167,9 @@ class WeatherService {
         "&timezone=auto"
         "&forecast_days=$days",
       );
-      final r = await Supabase.instance.client.httpClient.get(uri);
+      final r = await http.get(uri);
       if (r.statusCode != 200) return null;
-      final data = r.data as Map<String, dynamic>;
+      final data = jsonDecode(r.body) as Map<String, dynamic>;
       final hourly = data['hourly'] as Map<String, dynamic>?;
       if (hourly == null) return null;
       final times = (hourly['time'] as List?)?.cast<String>() ?? [];
@@ -205,9 +208,9 @@ class WeatherService {
         "&timezone=auto"
         "&forecast_days=$days",
       );
-      final r = await Supabase.instance.client.httpClient.get(uri);
+      final r = await http.get(uri);
       if (r.statusCode != 200) return null;
-      final data = r.data as Map<String, dynamic>;
+      final data = jsonDecode(r.body) as Map<String, dynamic>;
       final daily = data['daily'] as Map<String, dynamic>?;
       if (daily == null) return null;
       final dates = (daily['time'] as List?)?.cast<String>() ?? [];
@@ -247,8 +250,8 @@ class WeatherService {
         "nitrogen_dioxide,ozone,sulphur_dioxide,carbon_monoxide"
         "&timezone=auto",
       );
-      final r = await Supabase.instance.client.httpClient.get(uri);
-      if (r.statusCode == 200) return r.data as Map<String, dynamic>;
+      final r = await http.get(uri);
+      if (r.statusCode == 200) return jsonDecode(r.body) as Map<String, dynamic>;
     } catch (_) {
       // 静默失败
     }
@@ -281,9 +284,9 @@ class WeatherService {
         "&timezone=auto"
         "&forecast_days=1",
       );
-      final r = await Supabase.instance.client.httpClient.get(uri);
+      final r = await http.get(uri);
       if (r.statusCode != 200) return null;
-      final data = r.data as Map<String, dynamic>;
+      final data = jsonDecode(r.body) as Map<String, dynamic>;
       final current = data['current'] as Map<String, dynamic>? ?? {};
       final daily = (data['daily'] as Map<String, dynamic>?) ?? {};
 

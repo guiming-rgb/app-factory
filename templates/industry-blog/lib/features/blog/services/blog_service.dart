@@ -17,16 +17,14 @@ class BlogService {
     try {
       var query = _client
           .from("articles")
-          .select("*, categories(name), author:author_id(*)")
-          .order("created_at", ascending: false)
-          .range((page - 1) * limit, page * limit - 1);
+          .select("*, categories(name), author:author_id(*)");
       if (categoryId != null && categoryId.isNotEmpty) {
         query = query.eq("category_id", categoryId);
       }
       if (search != null && search.isNotEmpty) {
         query = query.ilike("title", "%$search%");
       }
-      final rows = await query;
+      final rows = await query.order("created_at", ascending: false).range((page - 1) * limit, page * limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -248,12 +246,12 @@ class BlogService {
   /// 获取文章总数（可用于分页计算）
   Future<int> getArticleCount({String? categoryId}) async {
     try {
-      var query = _client.from("articles").select("id", const FetchOptions(count: ExactCount.count));
+      var query = _client.from("articles").select("id");
       if (categoryId != null && categoryId.isNotEmpty) {
         query = query.eq("category_id", categoryId);
       }
-      final r = await query;
-      return r.length;
+      final r = await query.count(CountOption.exact);
+      return r.count;
     } catch (_) {
       return 0;
     }

@@ -40,9 +40,9 @@ class _InsurancePageState extends State<InsurancePage> {
   ];
 
   final _claims = [
-    const _Claim(id: "c1", policyName: "百万医疗险", amount: "¥8,500", status: "已赔付", date: null, description: "住院治疗 — 阑尾炎手术"),
-    const _Claim(id: "c2", policyName: "机动车综合险", amount: "¥12,000", status: "审核中", date: null, description: "追尾事故 — 后保险杠更换"),
-  ].map((c) => _Claim(id: c.id, policyName: c.policyName, amount: c.amount, status: c.status, date: DateTime.now().subtract(Duration(days: 30)), description: c.description)).toList();
+    _Claim(id: "c1", policyName: "百万医疗险", amount: "¥8,500", status: "已赔付", date: DateTime.now().subtract(const Duration(days: 30)), description: "住院治疗 — 阑尾炎手术"),
+    _Claim(id: "c2", policyName: "机动车综合险", amount: "¥12,000", status: "审核中", date: DateTime.now().subtract(const Duration(days: 12)), description: "追尾事故 — 后保险杠更换"),
+  ];
 
   double _deductible = 500;
   bool _agreeTerms = false;

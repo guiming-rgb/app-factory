@@ -166,7 +166,11 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
         event: PostgresChangeEvent.insert,
         schema: "public",
         table: "chat_messages",
-        filter: PostgresChangeFilter.equal("room_id", widget.roomId),
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: "room_id",
+          value: widget.roomId,
+        ),
         callback: (payload) {
           if (!mounted) return;
           final record = payload.newRecord;

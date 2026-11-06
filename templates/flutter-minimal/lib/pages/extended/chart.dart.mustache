@@ -74,7 +74,7 @@ class _{{className}}State extends State<{{className}}> with SingleTickerProvider
                   // 饼图
                   Padding(padding: const EdgeInsets.all(16), child: _chartData.isEmpty ? const AppEmptyState(icon: Icons.pie_chart, title: "暂无数据") : PieChart(PieChartData(
                     sections: List.generate(_chartData.length, (i) => PieChartSectionData(
-                      value: (_chartData[i].values.values.fold(0.0, (a, b) => a + b)),
+                      value: (_chartData[i].values.values.fold<double>(0, (a, b) => a + b)),
                       title: _chartData[i].label,
                       color: [theme.colorScheme.primary, theme.colorScheme.tertiary, theme.colorScheme.secondary, theme.colorScheme.error][i % 4],
                       radius: 100,

@@ -71,7 +71,7 @@ class _RepairDetailPageState extends State<RepairDetailPage> {
         : _error != null
           ? AppErrorCard(message: _error!, onRetry: _load)
           : _data == null
-            ? const AppEmptyState(icon: Icons.build_off, title: "未找到报修单")
+            ? const AppEmptyState(icon: Icons.build_circle_outlined, title: "未找到报修单")
             : ListView(padding: const EdgeInsets.all(20), children: [
                 Row(children: [
                   Text(_data!['title']?.toString()??'', style: Theme.of(context).textTheme.titleLarge),

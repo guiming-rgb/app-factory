@@ -31,7 +31,7 @@ class SimpleGame extends FlameGame with TapDetector {
     _spawnTimer += dt;
     if (_spawnTimer > 1.5) { _spawnTimer = 0; _spawnObstacle(); }
 
-    for (final o in List.from(_obstacles)) {
+    for (final o in List<Obstacle>.of(_obstacles)) {
       if (o.position.x < -50) { _obstacles.remove(o); remove(o); }
       if (_player.toRect().overlaps(o.toRect())) { _gameOver(); }
     }
@@ -56,8 +56,8 @@ class SimpleGame extends FlameGame with TapDetector {
 
 class Player extends PositionComponent with HasGameRef<SimpleGame> {
   double _velocity = 0;
-  static const gravity = 600;
-  static const jumpForce = -250;
+  static const gravity = 600.0;
+  static const jumpForce = -250.0;
 
   Player() : super(size: Vector2(40, 40));
 
@@ -107,8 +107,8 @@ class Obstacle extends PositionComponent with HasGameRef<SimpleGame> {
 }
 
 /// 游戏主页面 Widget — 含游戏 Canvas + 分数 + 结束弹窗
-class GameWidget extends StatelessWidget {
-  const GameWidget({super.key});
+class SimpleGamePage extends StatelessWidget {
+  const SimpleGamePage({super.key});
 
   @override
   Widget build(BuildContext context) {

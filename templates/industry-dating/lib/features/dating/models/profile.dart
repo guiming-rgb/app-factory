@@ -11,14 +11,14 @@ class Profile {
   final DateTime created_at;
 
   const Profile({
-    required this.id?,
-    required this.user_id?,
-    required this.display_name?,
+    required this.id,
+    required this.user_id,
+    required this.display_name,
     this.bio,
     this.age,
     this.gender,
     this.photos,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Profile.fromJson(Map<String, dynamic> json) => Profile(      id: json['id'] as String,

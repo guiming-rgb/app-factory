@@ -11,14 +11,14 @@ class Post {
   final DateTime created_at;
 
   const Post({
-    required this.id?,
-    required this.user_id?,
-    required this.content?,
+    required this.id,
+    required this.user_id,
+    required this.content,
     this.images,
     this.topic_id,
-    required this.likes?,
-    required this.comments?,
-    required this.created_at?,
+    required this.likes,
+    required this.comments,
+    required this.created_at,
   });
 
   factory Post.fromJson(Map<String, dynamic> json) => Post(      id: json['id'] as String,

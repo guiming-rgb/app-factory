@@ -11,14 +11,14 @@ class VideoItem {
   final DateTime created_at;
 
   const VideoItem({
-    required this.id?,
-    required this.title?,
-    required this.url?,
+    required this.id,
+    required this.title,
+    required this.url,
     this.thumbnail,
     this.category,
     this.duration,
-    required this.views?,
-    required this.created_at?,
+    required this.views,
+    required this.created_at,
   });
 
   factory VideoItem.fromJson(Map<String, dynamic> json) => VideoItem(      id: json['id'] as String,

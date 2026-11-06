@@ -12,15 +12,15 @@ class Doctor {
   final DateTime created_at;
 
   const Doctor({
-    required this.id?,
-    required this.name?,
+    required this.id,
+    required this.name,
     this.title,
     this.department_id,
     this.hospital,
     this.rating,
     this.consultation_fee,
     this.avatar,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Doctor.fromJson(Map<String, dynamic> json) => Doctor(      id: json['id'] as String,

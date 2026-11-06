@@ -78,7 +78,7 @@ class _VideoItemListPageState extends State<VideoItemListPage> {
           )),
         ),
       ]),
-      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const VideoItemFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
+      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const VideoFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
     );
   }
 }

@@ -8,11 +8,11 @@ class GameScore {
   final DateTime created_at;
 
   const GameScore({
-    required this.id?,
-    required this.user_id?,
-    required this.score?,
-    required this.level?,
-    required this.created_at?,
+    required this.id,
+    required this.user_id,
+    required this.score,
+    required this.level,
+    required this.created_at,
   });
 
   factory GameScore.fromJson(Map<String, dynamic> json) => GameScore(      id: json['id'] as String,

@@ -1,5 +1,6 @@
-import "dart:convert";
+import "dart:io";
 import "dart:typed_data";
+
 import "package:supabase_flutter/supabase_flutter.dart";
 
 /// 摄影/图片服务 — 作品/挑战/点赞/收藏/标签搜索
@@ -17,11 +18,9 @@ class PhotoService {
   }) async {
     try {
       final from = (page - 1) * limit;
-      var query = _client.from("photos").select("*, user_profiles!inner(avatar_url,full_name)")
-          .order("created_at", ascending: false)
-          .range(from, from + limit - 1);
+      var query = _client.from("photos").select("*, user_profiles!inner(avatar_url,full_name)");
       if (userId != null) query = query.eq("user_id", userId);
-      final rows = await query;
+      final rows = await query.order("created_at", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -47,9 +46,9 @@ class PhotoService {
     List<String>? tags,
   }) async {
     try {
-      final bytes = await _client.httpClient.get(Uri.parse(imagePath)).then((r) => r.data);
+      final bytes = await File(imagePath).readAsBytes();
       final fileName = 'photos/${DateTime.now().millisecondsSinceEpoch}.jpg';
-      await _client.storage.from("photos").upload(fileName, bytes);
+      await _client.storage.from("photos").uploadBinary(fileName, bytes);
       final imageUrl = _client.storage.from("photos").getPublicUrl(fileName);
 
       final resp = await _client.from("photos").insert({

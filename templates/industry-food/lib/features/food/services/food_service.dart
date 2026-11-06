@@ -16,16 +16,14 @@ class FoodService {
   }) async {
     try {
       final from = (page - 1) * limit;
-      var query = _client.from("restaurants").select("*")
-          .order("rating", ascending: false)
-          .range(from, from + limit - 1);
+      var query = _client.from("restaurants").select("*");
       if (search != null && search.isNotEmpty) {
         query = query.or("name.ilike.%$search%,description.ilike.%$search%");
       }
       if (cuisine != null) {
         query = query.eq("cuisine", cuisine);
       }
-      final rows = await query;
+      final rows = await query.order("rating", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -54,11 +52,9 @@ class FoodService {
     try {
       final from = (page - 1) * limit;
       var query = _client.from("menu_items").select("*")
-          .eq("restaurant_id", restaurantId)
-          .order("price", ascending: true)
-          .range(from, from + limit - 1);
+          .eq("restaurant_id", restaurantId);
       if (category != null) query = query.eq("category", category);
-      final rows = await query;
+      final rows = await query.order("price", ascending: true).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -92,7 +88,7 @@ class FoodService {
           .maybeSingle();
       if (existing != null) {
         await _client.from("cart_items").update({
-          'qty': (existing as Map)['qty'] as int + qty,
+          'qty': ((existing as Map)['qty'] as int) + qty,
         }).eq("id", (existing as Map)['id']);
       } else {
         await _client.from("cart_items").insert({
@@ -176,11 +172,9 @@ class FoodService {
     try {
       final from = (page - 1) * limit;
       var query = _client.from("orders").select("*, restaurants(name,image)")
-          .eq("user_id", _client.auth.currentUser!.id)
-          .order("created_at", ascending: false)
-          .range(from, from + limit - 1);
+          .eq("user_id", _client.auth.currentUser!.id);
       if (status != null) query = query.eq("status", status);
-      final rows = await query;
+      final rows = await query.order("created_at", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -252,11 +246,9 @@ class FoodService {
     try {
       final from = (page - 1) * limit;
       var query = _client.from("user_coupons").select("*, coupons(*)")
-          .eq("user_id", _client.auth.currentUser!.id)
-          .order("claimed_at", ascending: false)
-          .range(from, from + limit - 1);
+          .eq("user_id", _client.auth.currentUser!.id);
       if (used != null) query = query.eq("used", used);
-      final rows = await query;
+      final rows = await query.order("claimed_at", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

@@ -194,13 +194,11 @@ class SocialService {
     try {
       var query = _client
           .from("topics")
-          .select("*")
-          .order("name")
-          .limit(limit);
+          .select("*");
       if (search != null && search.isNotEmpty) {
         query = query.ilike("name", "%$search%");
       }
-      final rows = await query;
+      final rows = await query.order("name").limit(limit);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

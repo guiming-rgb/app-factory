@@ -46,9 +46,7 @@ class MedicalService {
     try {
       var query = _client
           .from("doctors")
-          .select("*, department:department_id(*)")
-          .order("name")
-          .range((page - 1) * limit, page * limit - 1);
+          .select("*, department:department_id(*)");
       if (deptId != null && deptId.isNotEmpty) {
         query = query.eq("department_id", deptId);
       }
@@ -56,7 +54,7 @@ class MedicalService {
         query = query.or(
             "name.ilike.%$search%,title.ilike.%$search%,hospital.ilike.%$search%");
       }
-      final rows = await query;
+      final rows = await query.order("name").range((page - 1) * limit, page * limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -132,13 +130,11 @@ class MedicalService {
       var query = _client
           .from("appointments")
           .select("*, doctor:doctor_id(*, department:department_id(*))")
-          .eq("user_id", uid)
-          .order("appointment_time", ascending: true)
-          .limit(limit);
+          .eq("user_id", uid);
       if (status != null && status.isNotEmpty) {
         query = query.eq("status", status);
       }
-      final rows = await query;
+      final rows = await query.order("appointment_time", ascending: true).limit(limit);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

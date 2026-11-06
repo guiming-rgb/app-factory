@@ -17,16 +17,14 @@ class VideoService {
     try {
       var query = _client
           .from("videos")
-          .select("*, category:category_id(*)")
-          .order("created_at", ascending: false)
-          .range((page - 1) * limit, page * limit - 1);
+          .select("*, category:category_id(*)");
       if (category != null && category.isNotEmpty) {
         query = query.eq("category", category);
       }
       if (search != null && search.isNotEmpty) {
         query = query.ilike("title", "%$search%");
       }
-      final rows = await query;
+      final rows = await query.order("created_at", ascending: false).range((page - 1) * limit, page * limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

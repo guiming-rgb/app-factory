@@ -36,11 +36,9 @@ class PropertyService {
     try {
       final from = (page - 1) * limit;
       var query = _client.from("repairs").select("*")
-          .eq("user_id", _client.auth.currentUser!.id)
-          .order("created_at", ascending: false)
-          .range(from, from + limit - 1);
+          .eq("user_id", _client.auth.currentUser!.id);
       if (status != null) query = query.eq("status", status);
-      final rows = await query;
+      final rows = await query.order("created_at", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

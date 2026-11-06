@@ -15,18 +15,18 @@ class Article {
   final DateTime created_at;
 
   const Article({
-    required this.id?,
-    required this.author_id?,
-    required this.title?,
+    required this.id,
+    required this.author_id,
+    required this.title,
     this.summary,
     this.content,
     this.cover,
     this.category_id,
     this.tags,
     this.read_minutes,
-    required this.likes?,
-    required this.bookmarks?,
-    required this.created_at?,
+    required this.likes,
+    required this.bookmarks,
+    required this.created_at,
   });
 
   factory Article.fromJson(Map<String, dynamic> json) => Article(      id: json['id'] as String,

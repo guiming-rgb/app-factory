@@ -12,15 +12,15 @@ class Hotel {
   final DateTime created_at;
 
   const Hotel({
-    required this.id?,
-    required this.name?,
+    required this.id,
+    required this.name,
     this.city,
     this.address,
     this.rating,
     this.price_per_night,
     this.amenities,
     this.image_url,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Hotel.fromJson(Map<String, dynamic> json) => Hotel(      id: json['id'] as String,

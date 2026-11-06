@@ -11,14 +11,14 @@ class PaymentOrder {
   final DateTime created_at;
 
   const PaymentOrder({
-    required this.id?,
-    required this.user_id?,
-    required this.amount?,
-    required this.currency?,
-    required this.method?,
-    required this.status?,
+    required this.id,
+    required this.user_id,
+    required this.amount,
+    required this.currency,
+    required this.method,
+    required this.status,
     this.description,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory PaymentOrder.fromJson(Map<String, dynamic> json) => PaymentOrder(      id: json['id'] as String,

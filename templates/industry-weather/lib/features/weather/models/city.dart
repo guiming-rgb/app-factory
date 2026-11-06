@@ -9,12 +9,12 @@ class City {
   final DateTime created_at;
 
   const City({
-    required this.id?,
-    required this.user_id?,
-    required this.name?,
-    required this.lat?,
-    required this.lon?,
-    required this.created_at?,
+    required this.id,
+    required this.user_id,
+    required this.name,
+    required this.lat,
+    required this.lon,
+    required this.created_at,
   });
 
   factory City.fromJson(Map<String, dynamic> json) => City(      id: json['id'] as String,

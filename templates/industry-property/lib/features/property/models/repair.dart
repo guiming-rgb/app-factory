@@ -10,13 +10,13 @@ class Repair {
   final DateTime created_at;
 
   const Repair({
-    required this.id?,
-    required this.user_id?,
-    required this.title?,
-    required this.description?,
-    required this.status?,
+    required this.id,
+    required this.user_id,
+    required this.title,
+    required this.description,
+    required this.status,
     this.image,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Repair.fromJson(Map<String, dynamic> json) => Repair(      id: json['id'] as String,

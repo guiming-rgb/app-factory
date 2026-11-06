@@ -10,13 +10,13 @@ class PhotoItem {
   final DateTime created_at;
 
   const PhotoItem({
-    required this.id?,
-    required this.user_id?,
-    required this.title?,
-    required this.image_url?,
+    required this.id,
+    required this.user_id,
+    required this.title,
+    required this.image_url,
     this.description,
-    required this.likes?,
-    required this.created_at?,
+    required this.likes,
+    required this.created_at,
   });
 
   factory PhotoItem.fromJson(Map<String, dynamic> json) => PhotoItem(      id: json['id'] as String,

@@ -80,7 +80,7 @@ class _HealthDashboardPageState extends State<HealthDashboardPage> {
             const Text("需要健康数据权限", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
-              "${name} 需要访问 HealthKit (iOS) 或 Google Fit (Android) 以读取健康数据。\n\n"
+              "${name} 需要访问 HealthKit (iOS) 或 Google Fit (Android) 以读取健康数据。\\n\\n"
               "数据仅存储在本地，不会上传到云端。",
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.grey),
@@ -421,7 +421,7 @@ class _HIPAACompliancePageState extends State<HIPAACompliancePage> {
           _section("1. 数据收集", "本应用可能收集以下健康数据：心率、血压、血糖、步数、睡眠、体重等。这些数据来自 HealthKit（iOS）或 Google Fit（Android），或通过 BLE 医疗设备采集。"),
           _section("2. 数据使用", "健康数据仅用于在您的设备上展示个人健康趋势。未经明确授权，不会上传至云端或与第三方共享。"),
           _section("3. 数据存储", "数据默认存储于设备本地。如需云端备份，数据将经过端到端加密后存储于 Supabase（PostgreSQL + RLS 行级安全）。"),
-          _section("4. 合规标准", "本应用遵循：\n• HIPAA (美国健康保险流通与责任法案)\n• GDPR (欧盟通用数据保护条例)\n• 《个人信息保护法》(中国)"),
+          _section("4. 合规标准", "本应用遵循：\\n• HIPAA (美国健康保险流通与责任法案)\\n• GDPR (欧盟通用数据保护条例)\\n• 《个人信息保护法》(中国)"),
           _section("5. 用户权利", "您有权随时：查看收集的数据、导出数据副本、删除全部数据、撤回授权。"),
           const SizedBox(height: 24),
           const Divider(),

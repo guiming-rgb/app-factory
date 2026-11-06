@@ -11,14 +11,14 @@ class Workout {
   final DateTime created_at;
 
   const Workout({
-    required this.id?,
-    required this.user_id?,
-    required this.name?,
-    required this.duration_min?,
+    required this.id,
+    required this.user_id,
+    required this.name,
+    required this.duration_min,
     this.calories,
     this.level,
     this.type,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Workout.fromJson(Map<String, dynamic> json) => Workout(      id: json['id'] as String,

@@ -78,7 +78,7 @@ class _DoctorListPageState extends State<DoctorListPage> {
           )),
         ),
       ]),
-      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DoctorFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
+      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AppointmentFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
     );
   }
 }

@@ -15,7 +15,7 @@ export function emitFlutterWebRTCCallPage(): string {
 /// 需要：自建 TURN/STUN 服务器 + 信令服务器
 /// 依赖：flutter_webrtc
 class CallPage extends StatefulWidget {
-  const CallPage({super.key, required this.roomId});
+  const CallPage({super.key, this.roomId = "default"});
   final String roomId;
 
   @override

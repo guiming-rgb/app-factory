@@ -19,9 +19,7 @@ class HotelService {
   }) async {
     try {
       final from = (page - 1) * limit;
-      var query = _client.from("hotels").select("*, room_types!inner(price,capacity)")
-          .order("rating", ascending: false)
-          .range(from, from + limit - 1);
+      var query = _client.from("hotels").select("*, room_types!inner(price,capacity)");
 
       if (city != null && city.isNotEmpty) {
         query = query.or("city.ilike.%$city%,name.ilike.%$city%");
@@ -30,7 +28,7 @@ class HotelService {
         query = query.gte("rating", minRating);
       }
 
-      final rows = await query;
+      final rows = await query.order("rating", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -60,11 +58,9 @@ class HotelService {
     try {
       final from = (page - 1) * limit;
       var query = _client.from("room_types").select("*")
-          .eq("hotel_id", hotelId)
-          .order("price", ascending: true)
-          .range(from, from + limit - 1);
+          .eq("hotel_id", hotelId);
       if (maxGuests != null) query = query.lte("capacity", maxGuests);
-      final rows = await query;
+      final rows = await query.order("price", ascending: true).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -138,11 +134,9 @@ class HotelService {
       final from = (page - 1) * limit;
       var query = _client.from("bookings")
           .select("*, hotels(name,image,city,address), room_types(name,price)")
-          .eq("user_id", _client.auth.currentUser!.id)
-          .order("check_in", ascending: false)
-          .range(from, from + limit - 1);
+          .eq("user_id", _client.auth.currentUser!.id);
       if (status != null) query = query.eq("status", status);
-      final rows = await query;
+      final rows = await query.order("check_in", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

@@ -78,7 +78,7 @@ class _JobListPageState extends State<JobListPage> {
           )),
         ),
       ]),
-      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const JobFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
+      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ApplicationFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
     );
   }
 }

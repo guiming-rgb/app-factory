@@ -12,15 +12,15 @@ class Job {
   final DateTime created_at;
 
   const Job({
-    required this.id?,
-    required this.title?,
-    required this.company?,
+    required this.id,
+    required this.title,
+    required this.company,
     this.location,
     this.salary,
     this.type,
     this.description,
     this.requirements,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Job.fromJson(Map<String, dynamic> json) => Job(      id: json['id'] as String,

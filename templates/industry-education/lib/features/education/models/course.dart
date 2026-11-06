@@ -12,15 +12,15 @@ class Course {
   final DateTime created_at;
 
   const Course({
-    required this.id?,
-    required this.user_id?,
-    required this.name?,
+    required this.id,
+    required this.user_id,
+    required this.name,
     this.teacher,
     this.room,
     this.day_of_week,
     this.start_time,
     this.end_time,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Course.fromJson(Map<String, dynamic> json) => Course(      id: json['id'] as String,

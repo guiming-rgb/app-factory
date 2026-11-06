@@ -45,15 +45,14 @@ class DatingService {
     try {
       final from = (page - 1) * limit;
       var query = _client.from("user_profiles").select("*")
-          .neq("id", _client.auth.currentUser!.id)
-          .range(from, from + limit - 1);
+          .neq("id", _client.auth.currentUser!.id);
 
       if (gender != null) query = query.eq("gender", gender);
       if (ageMin != null) query = query.gte("age", ageMin);
       if (ageMax != null) query = query.lte("age", ageMax);
       if (city != null) query = query.ilike("city", "%$city%");
 
-      final rows = await query;
+      final rows = await query.range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

@@ -29,7 +29,7 @@ class EcommerceService {
   Future<void> addToCart(String productId, {int qty = 1}) async {
     final existing = await _client.from("cart_items").select("id,qty").eq("user_id", _client.auth.currentUser!.id).eq("product_id", productId).maybeSingle();
     if (existing != null) {
-      await _client.from("cart_items").update({'qty': (existing as Map)['qty'] as int + qty}).eq("id", (existing as Map)['id']);
+      await _client.from("cart_items").update({'qty': ((existing as Map)['qty'] as int) + qty}).eq("id", (existing as Map)['id']);
     } else {
       await _client.from("cart_items").insert({'user_id': _client.auth.currentUser!.id, 'product_id': productId, 'qty': qty});
     }

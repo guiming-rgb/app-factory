@@ -32,13 +32,11 @@ class SportsService {
       var query = _client
           .from("matches")
           .select("*, home_team:home_team_id(*), away_team:away_team_id(*)")
-          .eq("status", "upcoming")
-          .order("match_date", ascending: true)
-          .range((page - 1) * limit, page * limit - 1);
+          .eq("status", "upcoming");
       if (league != null && league.isNotEmpty) {
         query = query.eq("league", league);
       }
-      final rows = await query;
+      final rows = await query.order("match_date", ascending: true).range((page - 1) * limit, page * limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -55,13 +53,11 @@ class SportsService {
       var query = _client
           .from("matches")
           .select("*, home_team:home_team_id(*), away_team:away_team_id(*)")
-          .eq("status", "finished")
-          .order("match_date", ascending: false)
-          .range((page - 1) * limit, page * limit - 1);
+          .eq("status", "finished");
       if (league != null && league.isNotEmpty) {
         query = query.eq("league", league);
       }
-      final rows = await query;
+      final rows = await query.order("match_date", ascending: false).range((page - 1) * limit, page * limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -124,12 +120,11 @@ class SportsService {
     try {
       var query = _client
           .from("teams")
-          .select("*")
-          .order("name");
+          .select("*");
       if (league != null && league.isNotEmpty) {
         query = query.eq("league", league);
       }
-      final rows = await query;
+      final rows = await query.order("name");
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -161,13 +156,11 @@ class SportsService {
     try {
       var query = _client
           .from("sports_news")
-          .select("*")
-          .order("published_at", ascending: false)
-          .range((page - 1) * limit, page * limit - 1);
+          .select("*");
       if (league != null && league.isNotEmpty) {
         query = query.eq("league", league);
       }
-      final rows = await query;
+      final rows = await query.order("published_at", ascending: false).range((page - 1) * limit, page * limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

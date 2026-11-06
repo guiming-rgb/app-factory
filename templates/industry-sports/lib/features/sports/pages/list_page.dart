@@ -78,7 +78,7 @@ class _MatchItemListPageState extends State<MatchItemListPage> {
           )),
         ),
       ]),
-      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MatchItemFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
+      floatingActionButton: FloatingActionButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MatchFormPage())).then((_) => _load()), child: const Icon(Icons.add)),
     );
   }
 }

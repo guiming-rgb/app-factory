@@ -18,9 +18,7 @@ class RecruitmentService {
   }) async {
     try {
       final from = (page - 1) * limit;
-      var query = _client.from("jobs").select("*, companies(name,logo,city)")
-          .order("created_at", ascending: false)
-          .range(from, from + limit - 1);
+      var query = _client.from("jobs").select("*, companies(name,logo,city)");
 
       if (search != null && search.isNotEmpty) {
         query = query.or(
@@ -37,7 +35,7 @@ class RecruitmentService {
         query = query.lte("salary_max", maxSalary);
       }
 
-      final rows = await query;
+      final rows = await query.order("created_at", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
@@ -137,11 +135,9 @@ class RecruitmentService {
       final from = (page - 1) * limit;
       var query = _client.from("applications")
           .select("*, jobs!inner(title,company_name,salary_min,salary_max), companies(name,logo)")
-          .eq("user_id", _client.auth.currentUser!.id)
-          .order("created_at", ascending: false)
-          .range(from, from + limit - 1);
+          .eq("user_id", _client.auth.currentUser!.id);
       if (status != null) query = query.eq("status", status);
-      final rows = await query;
+      final rows = await query.order("created_at", ascending: false).range(from, from + limit - 1);
       return (rows as List<dynamic>).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];

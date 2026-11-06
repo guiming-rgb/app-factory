@@ -11,14 +11,14 @@ class Restaurant {
   final DateTime created_at;
 
   const Restaurant({
-    required this.id?,
-    required this.name?,
+    required this.id,
+    required this.name,
     this.cuisine,
     this.rating,
     this.delivery_time,
     this.delivery_fee,
     this.logo,
-    required this.created_at?,
+    required this.created_at,
   });
 
   factory Restaurant.fromJson(Map<String, dynamic> json) => Restaurant(      id: json['id'] as String,

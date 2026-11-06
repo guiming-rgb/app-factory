@@ -75,6 +75,7 @@ const TEMPLATE_DIR = path.join(
 
 const SKIP_DIR_NAMES = new Set([
   ".dart_tool",
+  ".idea",
   "build",
   ".git",
   "Pods",
@@ -89,8 +90,10 @@ const SKIP_REL_PATHS = [
 ];
 
 function shouldSkipCopy(relPath: string): boolean {
-  // .mustache 是工厂侧的生成源，不是产物
-  if (relPath.endsWith(".mustache")) return true;
+  // 生成源、IDE 工程文件和 flutter 工具缓存都不是产物
+  if (/\.(mustache|iml)$|(^|\/)(\.DS_Store|\.flutter-plugins(-dependencies)?)$/.test(relPath)) {
+    return true;
+  }
   if (SKIP_REL_PATHS.includes(relPath)) return true;
   const parts = relPath.split(path.sep);
   return parts.some((p) => SKIP_DIR_NAMES.has(p));
@@ -255,7 +258,7 @@ class Env {
   if (screenTypes.has("iot")) {
     if (!pubspecContent.includes("flutter_blue_plus:")) extraDeps.push("  flutter_blue_plus: ^1.35.2");
   }
-  if (screenTypes.has("game")) {
+  if (screenTypes.has("game") || industry === "game") {
     if (!pubspecContent.includes("flame:")) extraDeps.push("  flame: ^1.22.0");
   }
   if (screenTypes.has("payment")) {

@@ -12,15 +12,15 @@ class MatchItem {
   final DateTime created_at;
 
   const MatchItem({
-    required this.id?,
-    required this.home_team?,
-    required this.away_team?,
+    required this.id,
+    required this.home_team,
+    required this.away_team,
     this.home_score,
     this.away_score,
     this.league,
-    required this.match_date?,
-    required this.status?,
-    required this.created_at?,
+    required this.match_date,
+    required this.status,
+    required this.created_at,
   });
 
   factory MatchItem.fromJson(Map<String, dynamic> json) => MatchItem(      id: json['id'] as String,
