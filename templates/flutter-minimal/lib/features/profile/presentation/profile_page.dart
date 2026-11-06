@@ -1,18 +1,69 @@
 import "package:flutter/material.dart";
+import "package:go_router/go_router.dart";
 
+import "../../../core/config/env.dart";
+import "../../../core/data/app_repository.dart";
+import "../../../core/supabase/supabase_client.dart";
+import "../../../generated/app_menu.dart";
 import "../../privacy/presentation/privacy_page.dart";
 
-class ProfilePage extends StatelessWidget {
+class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  bool _deleting = false;
+
+  String? get _email {
+    if (!Env.hasSupabase) return null;
+    return supabaseOrNull?.auth.currentUser?.email;
+  }
+
+  Future<void> _deleteAll() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final answer = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text("删除全部数据"),
+        content: const Text("你在这个 App 里的全部数据都会被删除，无法恢复。"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text("取消"),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text("确认删除"),
+          ),
+        ],
+      ),
+    );
+    if (answer != true) return;
+    setState(() => _deleting = true);
+    try {
+      await AppRepository.deleteAllMyData();
+      messenger.showSnackBar(const SnackBar(content: Text("数据已删除")));
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text("删除失败：$error")));
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final email = _email;
     return Scaffold(
       appBar: AppBar(title: const Text("我的")),
       body: ListView(
         children: [
-          // 用户头像区
           Container(
             padding: const EdgeInsets.all(24),
             color: theme.colorScheme.primaryContainer,
@@ -21,42 +72,47 @@ class ProfilePage extends StatelessWidget {
                 CircleAvatar(
                   radius: 36,
                   backgroundColor: theme.colorScheme.primary,
-                  child: const Icon(Icons.person, size: 36, color: Colors.white),
+                  child: Icon(Icons.person, size: 36, color: theme.colorScheme.onPrimary),
                 ),
                 const SizedBox(height: 12),
-                Text("用户", style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                Text(
+                  email ?? (Env.hasSupabase ? "未登录" : "本机用户"),
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                ),
               ],
             ),
           ),
-          const SizedBox(height: 8),
-          // 功能列表
-          _MenuItem(icon: Icons.dark_mode, title: "深色模式", trailing: Switch(value: theme.brightness == Brightness.dark, onChanged: (_) => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("深色模式需系统设置中切换"))))),
-          _MenuItem(icon: Icons.privacy_tip_outlined, title: "隐私政策", onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PrivacyPage()))),
-          _MenuItem(icon: Icons.delete_outline, title: "删除数据", onTap: () => showDialog(context: context, builder: (_) => AlertDialog(title: const Text("删除全部数据"), content: const Text("此操作不可撤销"), actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text("取消")), FilledButton(onPressed: () { Navigator.pop(context); ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("请求已提交"))); }, style: FilledButton.styleFrom(backgroundColor: Colors.red), child: const Text("确认删除"))]))),
+          if (Env.hasSupabase && email == null)
+            ListTile(
+              leading: const Icon(Icons.login),
+              title: const Text("登录或注册"),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push("/login"),
+            ),
+          for (final entry in appMenuEntries)
+            ListTile(
+              leading: Icon(entry.icon),
+              title: Text(entry.label),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push(entry.route),
+            ),
           const Divider(),
-          _MenuItem(icon: Icons.info_outline, title: "关于", subtitle: "App 生产工厂 · 自动生成"),
+          ListTile(
+            leading: const Icon(Icons.privacy_tip_outlined),
+            title: const Text("隐私政策"),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const PrivacyPage()),
+            ),
+          ),
+          ListTile(
+            leading: Icon(Icons.delete_outline, color: theme.colorScheme.error),
+            title: Text("删除全部数据", style: TextStyle(color: theme.colorScheme.error)),
+            enabled: !_deleting,
+            onTap: _deleteAll,
+          ),
         ],
       ),
-    );
-  }
-}
-
-class _MenuItem extends StatelessWidget {
-  const _MenuItem({this.icon, required this.title, this.subtitle, this.trailing, this.onTap});
-  final IconData? icon;
-  final String title;
-  final String? subtitle;
-  final Widget? trailing;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: icon != null ? Icon(icon) : null,
-      title: Text(title),
-      subtitle: subtitle != null ? Text(subtitle!, style: const TextStyle(fontSize: 12)) : null,
-      trailing: trailing ?? (onTap != null ? const Icon(Icons.chevron_right) : null),
-      onTap: onTap,
     );
   }
 }

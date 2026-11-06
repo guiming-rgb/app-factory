@@ -68,6 +68,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
   const entities = parseEntities(spec);
   const tableNames: string[] = [];
   const tableBlocks: string[] = [];
+  const foreignKeyBlocks: string[] = [];
   const rlsBlocks: string[] = [];
 
   for (const entity of entities) {
@@ -114,7 +115,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
         );
         const targetTable = targetEntity ? entityTableName(targetEntity) : rel.target + "s";
         const fkColumn = `${rel.target}_id`;
-        tableBlocks.push(
+        foreignKeyBlocks.push(
           `alter table ${tableName} add column if not exists ${fkColumn} uuid references ${targetTable}(id);`
         );
       }
@@ -123,8 +124,11 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     // RLS
     rlsBlocks.push(`alter table ${tableName} enable row level security;`);
 
+    // 目录型数据（商品、医生）所有用户可读，写入仍只限本人
     rlsBlocks.push(
-      `create policy "用户可查看自己的${entity.name}" on ${tableName} for select using (auth.uid() = ${userField});`
+      entity.public
+        ? `create policy "所有用户可查看${entity.name}" on ${tableName} for select using (true);`
+        : `create policy "用户可查看自己的${entity.name}" on ${tableName} for select using (auth.uid() = ${userField});`
     );
     rlsBlocks.push(
       `create policy "用户可插入自己的${entity.name}" on ${tableName} for insert with check (auth.uid() = ${userField});`
@@ -268,7 +272,8 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     }
   }
 
-  const createTables = tableBlocks.join("\n\n");
+  // 外键放最后：实体声明顺序不保证被引用的表已经建好
+  const createTables = [...tableBlocks, ...foreignKeyBlocks].join("\n\n");
   const rlsPolicies = rlsBlocks.join("\n");
   const fullSql = [
     "-- ======================================",

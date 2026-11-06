@@ -1,0 +1,191 @@
+import "dart:convert";
+import "dart:math";
+
+import "package:shared_preferences/shared_preferences.dart";
+
+import "../config/env.dart";
+import "../entity/entity_schema.dart";
+import "../supabase/supabase_client.dart";
+
+/// App 的唯一数据入口。
+/// 配了 Supabase 走云端；没配走本机存储，装上就能完整使用，数据只留在这台设备。
+class AppRepository {
+  AppRepository._();
+
+  static const _prefix = "entity_table:";
+  static final _random = Random();
+
+  static bool get isCloud => Env.hasSupabase;
+
+  static Future<List<Map<String, dynamic>>> list(
+    EntityDef entity, {
+    Map<String, String> where = const {},
+    String search = "",
+    String? orderBy,
+    bool ascending = false,
+    int limit = 20,
+    int offset = 0,
+  }) async {
+    final sortField = orderBy ?? "created_at";
+    if (isCloud) {
+      final client = await supabaseClientWithSession();
+      var query = client!.from(entity.table).select();
+      where.forEach((key, value) => query = query.eq(key, value));
+      final fields = entity.searchFields;
+      if (search.isNotEmpty && fields.isNotEmpty) {
+        final pattern = search.replaceAll(",", " ");
+        query = query.or(fields.map((f) => "$f.ilike.%$pattern%").join(","));
+      }
+      return query
+          .order(sortField, ascending: ascending)
+          .range(offset, offset + limit - 1);
+    }
+
+    final rows = await _readTable(entity.table);
+    final term = search.toLowerCase();
+    final matched = rows.where((row) {
+      final hit = where.entries.every((e) => "${row[e.key]}" == e.value);
+      if (!hit) return false;
+      if (term.isEmpty) return true;
+      return entity.searchFields
+          .any((f) => "${row[f] ?? ""}".toLowerCase().contains(term));
+    }).toList();
+    matched.sort((a, b) {
+      final order = "${a[sortField] ?? ""}".compareTo("${b[sortField] ?? ""}");
+      return ascending ? order : -order;
+    });
+    return matched.skip(offset).take(limit).toList();
+  }
+
+  static Future<Map<String, dynamic>?> get(EntityDef entity, String id) async {
+    if (isCloud) {
+      final client = await supabaseClientWithSession();
+      return client!.from(entity.table).select().eq("id", id).maybeSingle();
+    }
+    final rows = await _readTable(entity.table);
+    for (final row in rows) {
+      if ("${row["id"]}" == id) return row;
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> insert(
+    EntityDef entity,
+    Map<String, dynamic> values,
+  ) async {
+    if (isCloud) {
+      final client = await supabaseClientWithSession();
+      final owner = client!.auth.currentUser?.id;
+      if (owner == null) throw StateError("请先登录");
+      return client
+          .from(entity.table)
+          .insert({...values, entity.ownerField: owner})
+          .select()
+          .single();
+    }
+    final rows = await _readTable(entity.table);
+    final now = DateTime.now().toIso8601String();
+    final row = <String, dynamic>{
+      "id": _newId(),
+      "created_at": now,
+      "updated_at": now,
+      ...values,
+    };
+    rows.add(row);
+    await _writeTable(entity.table, rows);
+    return row;
+  }
+
+  static Future<void> update(
+    EntityDef entity,
+    String id,
+    Map<String, dynamic> values,
+  ) async {
+    if (isCloud) {
+      final client = await supabaseClientWithSession();
+      await client!.from(entity.table).update(values).eq("id", id);
+      return;
+    }
+    final rows = await _readTable(entity.table);
+    for (final row in rows) {
+      if ("${row["id"]}" == id) {
+        row.addAll(values);
+        row["updated_at"] = DateTime.now().toIso8601String();
+      }
+    }
+    await _writeTable(entity.table, rows);
+  }
+
+  static Future<void> remove(EntityDef entity, String id) async {
+    if (isCloud) {
+      final client = await supabaseClientWithSession();
+      await client!.from(entity.table).delete().eq("id", id);
+      return;
+    }
+    final rows = await _readTable(entity.table);
+    rows.removeWhere((row) => "${row["id"]}" == id);
+    await _writeTable(entity.table, rows);
+  }
+
+  static Future<int> count(
+    EntityDef entity, {
+    Map<String, String> where = const {},
+  }) async {
+    if (isCloud) {
+      final client = await supabaseClientWithSession();
+      var query = client!.from(entity.table).select("id");
+      where.forEach((key, value) => query = query.eq(key, value));
+      final response = await query.count();
+      return response.count;
+    }
+    final rows = await list(entity, where: where, limit: 1 << 30);
+    return rows.length;
+  }
+
+  /// 账号注销：删除当前用户在所有业务表里的数据。
+  static Future<void> deleteAllMyData() async {
+    if (isCloud) {
+      final client = await supabaseClientWithSession();
+      final owner = client!.auth.currentUser?.id;
+      if (owner == null) return;
+      for (final entity in EntityRegistry.all) {
+        await client.from(entity.table).delete().eq(entity.ownerField, owner);
+      }
+      await client.auth.signOut();
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in prefs.getKeys().toList()) {
+      if (key.startsWith(_prefix)) await prefs.remove(key);
+    }
+    for (final entity in EntityRegistry.all) {
+      await _writeTable(entity.table, []);
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> _readTable(String table) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString("$_prefix$table");
+    if (raw == null) {
+      return EntityRegistry.seedFor(table)
+          .map((row) => Map<String, dynamic>.of(row))
+          .toList();
+    }
+    return (jsonDecode(raw) as List<dynamic>)
+        .map((row) => Map<String, dynamic>.of(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  static Future<void> _writeTable(
+    String table,
+    List<Map<String, dynamic>> rows,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString("$_prefix$table", jsonEncode(rows));
+  }
+
+  static String _newId() {
+    final stamp = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    return "local-$stamp-${_random.nextInt(1 << 32).toRadixString(36)}";
+  }
+}

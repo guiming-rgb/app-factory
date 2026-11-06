@@ -10,26 +10,34 @@ import {
   resolveBackendTarget
 } from "@/lib/app-spec/backend-target";
 import { isTodoAppSpec } from "@/lib/app-spec/detect-todo-app";
+import { normalizeSpecForCodegen } from "@/lib/app-spec/entity-presentation";
 import {
   emitAppRouterDart,
-  emitGeneratedListPage,
-  emitGeneratedPlaceholderPage,
-  emitMatchListPageFromSpec,
   pageWidgetRef,
   patchAppTitle,
-  patchListPageTitle,
   patchPubspecName,
   resolveTabScreens
 } from "./dart-emit";
+import {
+  buildPageContext,
+  emitAppMenuDart,
+  emitAppSchemaDart,
+  emitCalendarPage,
+  emitChartPage,
+  emitChatPage,
+  emitCheckoutPage,
+  emitDashboardPage,
+  emitEntityDetailPage,
+  emitEntityFormPage,
+  emitEntityListPage,
+  emitKanbanPage
+} from "./emit-entity-pages";
 import { applyFlutterPageClassName, flutterPageFileName } from "./screen-page-names";
 import { emitTodoListPageDart } from "./emit-todo";
-import { emitFlutterEntityDetailPage } from "./emit-entity-detail";
-import { emitFlutterFormPlaceholder } from "./emit-form";
 import { emitFlutterLoginPage, emitFlutterRegisterPage } from "./emit-auth";
 import { emitPolishedWidgetsDart } from "./emit-polished-widgets";
 import { emitUXWidgetsDart } from "./emit-ux-widgets";
 import { emitFlutterMapPage, emitFlutterMapListPage } from "./emit-map";
-import { emitFlutterChatListPage, emitFlutterChatRoomPage } from "./emit-chat";
 import {
   emitFlutterWebRTCCallPage,
   emitFlutterPaymentPage,
@@ -132,7 +140,7 @@ export async function generateFlutterProject(
   if (!validation.ok) {
     throw new Error(`App Spec 校验失败：${validation.errors.join("; ")}`);
   }
-  const spec = validation.spec;
+  const spec = normalizeSpecForCodegen(validation.spec);
 
   const outRoot = await fs.mkdtemp(
     path.join(os.tmpdir(), `app-factory-flutter-`)
@@ -264,9 +272,6 @@ class Env {
   if (screenTypes.has("payment")) {
     // Stripe: 需要 flutter_stripe 但通常由服务端驱动
   }
-  if (screenTypes.has("form") || screenTypes.has("detail")) {
-    if (!pubspecContent.includes("file_picker:")) extraDeps.push("  file_picker: ^8.1.6");
-  }
   if (screenTypes.has("medical")) {
     if (!pubspecContent.includes("health:")) extraDeps.push("  health: ^12.2.0");
   }
@@ -298,123 +303,75 @@ class Env {
       emitTodoListPageDart(spec.displayName),
       "utf8"
     );
-  } else {
-    const listScreen = spec.screens.find(
-      (s) => s.id === "match_list" || s.id === "main_list"
-    );
-    if (listScreen) {
-      const listPath = path.join(
-        appDir,
-        "lib",
-        "features",
-        "match_list",
-        "presentation",
-        "list_page.dart"
-      );
-      const entityList = emitMatchListPageFromSpec(spec, listScreen);
-      if (entityList) {
-        await fs.writeFile(listPath, entityList, "utf8");
-      } else {
-        const listContent = await fs.readFile(listPath, "utf8");
-        await fs.writeFile(
-          listPath,
-          patchListPageTitle(listContent, listScreen.title),
-          "utf8"
-        );
-      }
-    }
   }
 
   const generatedPagesDir = path.join(appDir, "lib", "generated", "pages");
   await fs.mkdir(generatedPagesDir, { recursive: true });
 
-  // 生成所有页面（Tab + 非 Tab）— 策略映射替代 if/else 链
-  const allScreens = spec.screens;
+  const pageContext = buildPageContext(spec);
+  await fs.writeFile(
+    path.join(appDir, "lib", "generated", "app_schema.dart"),
+    emitAppSchemaDart(pageContext),
+    "utf8"
+  );
+  await fs.writeFile(
+    path.join(appDir, "lib", "generated", "app_menu.dart"),
+    emitAppMenuDart(pageContext),
+    "utf8"
+  );
 
-  // ── 屏幕类型 → 发射函数 + 文件后缀 ──
-  type ScreenDispatch = () => Promise<{ content: string; fileName: string }>;
+  type PageEmitter = (screen: AppSpec["screens"][number]) => string | Promise<string>;
 
-  const dispatchMap: Record<string, (s: typeof allScreens[0]) => ScreenDispatch> = {
-    detail: (s) => async () => ({ content: emitFlutterEntityDetailPage(s, spec), fileName: `${s.id}_detail_page.dart` }),
-    form: (s) => async () => ({ content: emitFlutterFormPlaceholder(s, spec), fileName: `${s.id}_form_page.dart` }),
-    map: (s) => async () => ({ content: emitFlutterMapPage(s, spec), fileName: `${s.id}_map_page.dart` }),
-    chat: (s) => async () => ({ content: emitFlutterChatListPage(spec.displayName), fileName: `${s.id}_chat_page.dart` }),
-    call: (s) => async () => ({ content: emitFlutterWebRTCCallPage(), fileName: `${s.id}_call_page.dart` }),
-    iot: (s) => async () => ({ content: emitFlutterBLEScannerPage(), fileName: `${s.id}_iot_page.dart` }),
-    ar: (s) => async () => ({ content: emitFlutterARPage(), fileName: `${s.id}_ar_page.dart` }),
-    medical: (s) => async () => ({ content: emitFlutterHealthDashboard(spec.displayName), fileName: `${s.id}_medical_page.dart` }),
-    automotive: (s) => async () => ({ content: emitFlutterCarDashboard(), fileName: `${s.id}_auto_page.dart` }),
-    banking: (s) => async () => {
-      const content = await emitFlutterBankingPayment();
-      return { content, fileName: `${s.id}_banking_page.dart` };
-    },
-    insurance: (s) => async () => {
-      const content = await emitFlutterInsuranceClaims();
-      return { content, fileName: `${s.id}_insurance_page.dart` };
-    },
-    kyc: (s) => async () => ({ content: await emitFlutterKYCVerification(), fileName: `${s.id}_kyc_page.dart` }),
-    list: (s) => async () => ({ content: emitGeneratedListPage(s, spec), fileName: `${s.id}_page.dart` }),
-    payment: (s) => async () => {
-      if (industry === "payment") {
-        const { emitFlutterIndustryPaymentPage } = await import("./emit-industry-pages");
-        return { content: emitFlutterIndustryPaymentPage(s, spec), fileName: `${s.id}_payment_page.dart` };
-      }
-      return { content: emitFlutterPaymentPage(), fileName: `${s.id}_payment_page.dart` };
-    },
-    game: (s) => async () => {
-      if (industry === "game") {
-        const { emitFlutterIndustryGamePage } = await import("./emit-industry-pages");
-        return { content: emitFlutterIndustryGamePage(s, spec), fileName: `${s.id}_game_page.dart` };
-      }
-      return { content: emitFlutterGamePage(spec.displayName), fileName: `${s.id}_game_page.dart` };
-    },
+  const emitPayment: PageEmitter = async (s) => {
+    const checkout = emitCheckoutPage(s, pageContext);
+    if (checkout) return checkout;
+    if (industry === "payment") {
+      const { emitFlutterIndustryPaymentPage } = await import("./emit-industry-pages");
+      return emitFlutterIndustryPaymentPage(s, spec);
+    }
+    return emitFlutterPaymentPage();
+  };
+  const emitGame: PageEmitter = async (s) => {
+    if (industry === "game") {
+      const { emitFlutterIndustryGamePage } = await import("./emit-industry-pages");
+      return emitFlutterIndustryGamePage(s, spec);
+    }
+    return emitFlutterGamePage(spec.displayName);
   };
 
-  // Extended types (dashboard/card_grid/calendar/chart/kanban/onboarding) — lazy load
-  const extendedTypes = new Set(["dashboard", "card_grid", "calendar", "chart", "kanban", "onboarding"]);
-  let extendedModule: any = null;
-  async function loadExtended() {
-    if (!extendedModule) extendedModule = await import("./emit-extended");
-    return extendedModule;
-  }
+  const pageEmitters: Record<string, PageEmitter> = {
+    list: (s) => emitEntityListPage(s, pageContext),
+    card_grid: (s) => emitEntityListPage(s, pageContext),
+    detail: (s) => emitEntityDetailPage(s, pageContext),
+    form: (s) => emitEntityFormPage(s, pageContext),
+    dashboard: (s) => emitDashboardPage(s, pageContext),
+    tabRoot: (s) => emitDashboardPage(s, pageContext),
+    placeholder: (s) => emitDashboardPage(s, pageContext),
+    chart: (s) => emitChartPage(s, pageContext),
+    calendar: (s) => emitCalendarPage(s, pageContext),
+    kanban: (s) => emitKanbanPage(s, pageContext),
+    chat: (s) => emitChatPage(s),
+    payment: emitPayment,
+    game: emitGame,
+    onboarding: async (s) => (await import("./emit-extended")).emitFlutterOnboardingPage(s, spec),
+    map: (s) => emitFlutterMapPage(s, spec),
+    call: () => emitFlutterWebRTCCallPage(),
+    iot: () => emitFlutterBLEScannerPage(),
+    ar: () => emitFlutterARPage(),
+    medical: () => emitFlutterHealthDashboard(spec.displayName),
+    automotive: () => emitFlutterCarDashboard(),
+    banking: () => emitFlutterBankingPayment(),
+    insurance: () => emitFlutterInsuranceClaims(),
+    kyc: () => emitFlutterKYCVerification()
+  };
 
-  for (const screen of allScreens) {
-    const ref = pageWidgetRef(screen, { spec, industry });
+  for (const screen of spec.screens) {
+    const ref = pageWidgetRef(screen, { spec });
     if (!ref.needsGenerated) continue;
-
-    let content: string;
-    let fileName: string;
-
-    if (extendedTypes.has(screen.type)) {
-      const mod = await loadExtended();
-      const fnMap: Record<string, Function> = {
-        dashboard: mod.emitFlutterDashboardPage,
-        card_grid: mod.emitFlutterCardGridPage,
-        calendar: mod.emitFlutterCalendarPage,
-        chart: mod.emitFlutterChartPage,
-        kanban: mod.emitFlutterKanbanPage,
-        onboarding: mod.emitFlutterOnboardingPage,
-      };
-      content = await fnMap[screen.type](screen, spec);
-      fileName = flutterPageFileName(screen);
-    } else if (dispatchMap[screen.type]) {
-      const result = await dispatchMap[screen.type](screen)();
-      content = applyFlutterPageClassName(result.content, screen);
-      fileName = result.fileName;
-    } else {
-      content = emitGeneratedPlaceholderPage(screen, spec);
-      fileName = `${screen.id}_page.dart`;
-    }
-
-    await fs.writeFile(path.join(generatedPagesDir, fileName), content, "utf8");
-  }
-
-  if (screenTypes.has("chat")) {
-    await fs.writeFile(
-      path.join(generatedPagesDir, "chat_room_page.dart"),
-      emitFlutterChatRoomPage(),
-      "utf8"
-    );
+    const emit = pageEmitters[screen.type];
+    if (!emit) throw new Error(`屏幕类型没有生成器：${screen.type}`);
+    const content = applyFlutterPageClassName(await emit(screen), screen);
+    await fs.writeFile(path.join(generatedPagesDir, flutterPageFileName(screen)), content, "utf8");
   }
 
   // Auth 页面
@@ -498,11 +455,7 @@ class Env {
   const routerPath = path.join(appDir, "lib", "router", "app_router.dart");
   await fs.writeFile(
     routerPath,
-    emitAppRouterDart(
-      spec,
-      complianceRoutes.length > 0 ? complianceRoutes : undefined,
-      industry
-    ),
+    emitAppRouterDart(spec, complianceRoutes.length > 0 ? complianceRoutes : undefined),
     "utf8"
   );
 
@@ -604,17 +557,8 @@ class PrivacyPage extends StatelessWidget {
         _section("1. 信息收集", "我们仅收集您主动提供的必要信息，包括邮箱地址（用于账号注册）和应用使用数据（用于改进服务）。"),
         _section("2. 数据存储", "您的数据存储在 Supabase 云数据库中，采用行级安全（RLS）策略进行隔离保护。数据传输全程加密。"),
         _section("3. 数据使用", "您的数据仅用于提供应用核心功能，不会出售或分享给第三方。"),
-        _section("4. 数据删除", "您可以在应用内删除您的数据。如需彻底删除账号及全部关联数据，请联系 support@app-factory.dev。"),
+        _section("4. 数据删除", "您可以在\\"我的\\"页随时删除全部数据，删除后不可恢复。"),
         _section("5. 合规声明", "本应用遵循 GDPR（欧盟通用数据保护条例）和《个人信息保护法》的相关规定。"),
-        const SizedBox(height: 16),
-        OutlinedButton.icon(
-          onPressed: () => showDialog(context: context, builder: (_) => AlertDialog(title: const Text("删除全部数据"), content: const Text("此操作将删除您的账号及所有关联数据，不可撤销。确定继续？"), actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text("取消")),
-            FilledButton(onPressed: () { Navigator.pop(context); ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("数据删除请求已提交"))); }, style: FilledButton.styleFrom(backgroundColor: Colors.red), child: const Text("确认删除")),
-          ])),
-          icon: const Icon(Icons.delete_forever, color: Colors.red),
-          label: const Text("删除我的全部数据", style: TextStyle(color: Colors.red)),
-        ),
       ]),
     );
   }

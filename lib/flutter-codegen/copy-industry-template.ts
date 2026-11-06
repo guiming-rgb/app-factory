@@ -43,6 +43,8 @@ export async function copyIndustryTemplate(
       const to = path.join(appDir, rel);
 
       if (ent.isDirectory()) {
+        // 列表、详情、表单由实体运行时生成，表和字段才能跟 Spec 的 DDL 一致
+        if (ent.name === "pages") continue;
         await fs.mkdir(to, { recursive: true });
         await walk(from, rel);
       } else if (ent.isFile()) {

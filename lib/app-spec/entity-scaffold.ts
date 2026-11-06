@@ -4,10 +4,16 @@ export type AppSpecEntityField = {
   name: string;
   type: string;
   primary?: boolean;
+  required?: boolean;
+  label?: string;
+  options?: string[];
 };
 
 export type AppSpecEntity = {
   name: string;
+  label?: string;
+  /** 目录型数据：所有登录用户可读，比如商品 */
+  public?: boolean;
   fields: AppSpecEntityField[];
   relations?: Array<{ target: string; type: string }>;
 };
@@ -34,7 +40,10 @@ function asEntity(raw: unknown): AppSpecEntity | null {
       fields.push({
         name: fn,
         type: ft,
-        primary: fr.primary === true
+        primary: fr.primary === true,
+        ...(fr.required === true ? { required: true } : {}),
+        ...(typeof fr.label === "string" ? { label: fr.label } : {}),
+        ...(Array.isArray(fr.options) ? { options: fr.options.map(String) } : {})
       });
     }
   }
@@ -55,7 +64,13 @@ function asEntity(raw: unknown): AppSpecEntity | null {
     }
   }
 
-  return { name, fields, ...(relations.length ? { relations } : {}) };
+  return {
+    name,
+    fields,
+    ...(relations.length ? { relations } : {}),
+    ...(typeof rec.label === "string" ? { label: rec.label } : {}),
+    ...(rec.public === true ? { public: true } : {})
+  };
 }
 
 export function parseEntities(spec: AppSpec): AppSpecEntity[] {
