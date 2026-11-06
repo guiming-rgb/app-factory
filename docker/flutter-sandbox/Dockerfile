@@ -1,5 +1,6 @@
-# v2.1：Flutter 沙箱（与 templates/flutter-minimal SDK ^3.7 对齐）
-FROM ghcr.io/cirruslabs/flutter:stable
+# Flutter 沙箱。版本钉死，和 .github/workflows 的 flutter-version 保持一致；
+# stable 会跟随最新版，模板依赖可能突然解析失败。
+FROM ghcr.io/cirruslabs/flutter:3.44.8
 
 WORKDIR /workspace
 

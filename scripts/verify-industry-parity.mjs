@@ -175,7 +175,11 @@ async function main() {
   console.log("\n── 编译抽样（G-06）──\n");
   const flutterProbe = spawnSync("flutter", ["--version"], { encoding: "utf8", timeout: 15_000 });
   if (flutterProbe.status !== 0) {
-    console.log("  ⊘ flutter 不可用，跳过 dart analyze 抽样（非失败）");
+    if (process.env.CI) {
+      fail("dart analyze 抽样", "CI 必须装 Flutter，不许跳过编译");
+    } else {
+      console.log("  ⊘ flutter 不可用，跳过 dart analyze 抽样（本地）");
+    }
   } else {
     try {
       const sampleIndustry = ALL_INDUSTRIES.find((i) => i.ind === "ecommerce");

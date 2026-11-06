@@ -180,6 +180,7 @@ Memory 文件分布在两处，互为补充：
 ```bash
 npm run build
 npm test
+npm run verify:generated:strict   # 全部 spec 三栈真实编译，CI 不许 skipped
 npm run verify:industry:templates
 npm run verify:industry:parity
 npm run verify:industry:e2e

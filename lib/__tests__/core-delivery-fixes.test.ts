@@ -153,15 +153,15 @@ describe("第一批核心交付修复", () => {
       buildStatus: "passed",
       analyzeEnvironment: "harmony-structure-only",
     })).toContainEqual({
-      label: "build 跳过（仅结构校验）",
-      tone: "muted",
+      label: "未经编译验证（仅结构校验）",
+      tone: "warn",
     });
     expect(qualityGateBadges({
       buildStatus: "passed",
       compileStatus: "skipped",
     })).toContainEqual({
-      label: "build 跳过（compile skipped）",
-      tone: "muted",
+      label: "未经编译验证（compile skipped）",
+      tone: "warn",
     });
   });
 

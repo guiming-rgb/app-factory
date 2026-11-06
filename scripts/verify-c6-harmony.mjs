@@ -2,10 +2,14 @@
  * npm run verify:c6:harmony
  */
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
 
 const root = process.cwd();
+const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "app-factory-c6-"));
+const listOut = path.join(probeDir, "harmony-verify");
+const todoOut = path.join(probeDir, "harmony-todo-verify");
 
 function checkStatic() {
   console.log("══ C6 Harmony codegen（静态）══\n");
@@ -37,14 +41,15 @@ function checkStatic() {
 function runCodegenProbe() {
   console.log("\n══ C6 生成探针 ══\n");
   const r = spawnSync(
-    "npx",
+    process.execPath,
     [
+      "--import",
       "tsx",
       "scripts/codegen-harmony.ts",
       "--spec",
       "docs/schemas/examples/valid-minimal.json",
       "--out",
-      "/tmp/app-factory-harmony-verify"
+      listOut
     ],
     { cwd: root, encoding: "utf8" }
   );
@@ -56,7 +61,7 @@ function runCodegenProbe() {
 
   const r2 = spawnSync(
     "node",
-    ["scripts/verify-harmony-template.mjs", "/tmp/app-factory-harmony-verify"],
+    ["scripts/verify-harmony-template.mjs", listOut],
     { cwd: root, encoding: "utf8" }
   );
   if (r2.status !== 0) {
@@ -67,10 +72,9 @@ function runCodegenProbe() {
 
   console.log("\n══ C6 待办清单探针 ══\n");
   const todoSpec = "docs/schemas/examples/valid-todo-minimal.json";
-  const todoOut = "/tmp/app-factory-harmony-todo-verify";
   const r3 = spawnSync(
-    "npx",
-    ["tsx", "scripts/codegen-harmony.ts", "--spec", todoSpec, "--out", todoOut],
+    process.execPath,
+    ["--import", "tsx", "scripts/codegen-harmony.ts", "--spec", todoSpec, "--out", todoOut],
     { cwd: root, encoding: "utf8" }
   );
   if (r3.status !== 0) {
@@ -91,5 +95,9 @@ function runCodegenProbe() {
 }
 
 checkStatic();
-runCodegenProbe();
+try {
+  runCodegenProbe();
+} finally {
+  fs.rmSync(probeDir, { recursive: true, force: true });
+}
 console.log("\n✅ verify:c6:harmony 全部通过");

@@ -55,6 +55,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: "20", cache: "npm" }
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.8"
+          channel: stable
+          cache: true
       - run: npm ci
       - run: npm run verify:industry:configs
       - run: npm run verify:p2:all
@@ -67,6 +72,9 @@ jobs:
         if: github.event_name == 'pull_request'
         run: npx tsx scripts/verify-industry-parity.mjs --filter=finance,ecommerce,medical
       - run: npm run verify:industry:templates
+      - run: npm run verify:industry:e2e
+      - run: npm run verify:c3:wechat-compile
+      - run: npm run verify:c6:harmony
 
   lint:
     name: ESLint

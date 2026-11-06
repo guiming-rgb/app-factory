@@ -61,7 +61,7 @@ export function failureRemediation(breakdown: FailureBreakdown): string {
     case "小程序编译":
       return "多为模板或 Spec 字段不全；可本地跑 npm run verify:c3:wechat-compile 对照日志。";
     case "Flutter analyze":
-      return "检查 Spec 导航/实体是否与模板匹配；生产无 Docker 时 analyze 可能跳过。";
+      return "检查 Spec 导航/实体是否与模板匹配。生产环境没有 Docker，这种情况下产物未经编译验证。";
     case "鸿蒙结构":
       return "检查 main_pages、列表/详情路由；可跑 npm run verify:c6:harmony。";
     case "Storage":
@@ -80,7 +80,7 @@ export function qualityGateBadges(meta: RunQualityMeta): QualityGateBadge[] {
   else if (analyze === "failed")
     badges.push({ label: "analyze ❌", tone: "fail" });
   else if (analyze === "skipped")
-    badges.push({ label: "analyze 跳过", tone: "muted" });
+    badges.push({ label: "未经编译验证", tone: "warn" });
 
   const structureOnly = meta.analyzeEnvironment === "harmony-structure-only";
   const compileSkipped = meta.compileStatus === "skipped";
@@ -92,11 +92,11 @@ export function qualityGateBadges(meta: RunQualityMeta): QualityGateBadge[] {
   else if (build === "skipped") {
     badges.push({
       label: structureOnly
-        ? "build 跳过（仅结构校验）"
+        ? "未经编译验证（仅结构校验）"
         : compileSkipped
-          ? "build 跳过（compile skipped）"
-          : "build 跳过",
-      tone: "muted",
+          ? "未经编译验证（compile skipped）"
+          : "未经编译验证",
+      tone: "warn",
     });
   }
 

@@ -17,7 +17,7 @@ existsSync(join(ROOT, "app/api/generated-privacy/route.ts")) ? ok("generated-pri
 
 const envHints = ["STRIPE_SECRET_KEY", "GITHUB_CLIENT_ID", "SUPABASE_SERVICE_ROLE_KEY"];
 for (const k of envHints) {
-  process.env[k] ? ok(`env ${k} 已配置`) : ok(`env ${k} 未配置（本地可跳过）`);
+  process.env[k] ? ok(`env ${k} 已配置`) : fail(`env ${k} 未配置`);
 }
 
 console.log(`\n══ 结果: ${passed} 通过 / ${failed} 失败 ══`);

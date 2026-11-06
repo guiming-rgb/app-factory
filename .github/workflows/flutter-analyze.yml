@@ -1,33 +1,39 @@
-name: Flutter Analyze
+name: Generated Apps
+
+# 生成物真实门禁：全部 spec × 三栈，工具链缺失算失败。
+# Flutter 版本和 docker/flutter-sandbox、publish-app.yml 保持一致。
 
 on:
   push:
     branches: [main]
     paths:
       - "lib/flutter-codegen/**"
-      - "templates/flutter-minimal/**"
+      - "lib/wechat-codegen/**"
+      - "lib/harmony-codegen/**"
+      - "lib/app-spec/**"
+      - "lib/codegen/template-renderer.ts"
+      - "templates/**"
+      - "config/industries/**"
+      - "docs/schemas/**"
+      - "scripts/verify-generated-apps.mjs"
+      - "scripts/lib/app-fixtures.mjs"
   pull_request:
     branches: [main]
 
 jobs:
-  analyze:
-    name: Flutter dart analyze
-    runs-on: macos-latest
+  generated-apps:
+    name: verify:generated:strict
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: "npm" }
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: "3.27", channel: stable }
+        with:
+          flutter-version: "3.44.8"
+          channel: stable
+          cache: true
       - run: flutter --version
-
-      - name: 生成测试项目
-        run: |
-          npm ci
-          npx tsx scripts/codegen-flutter.ts \
-            --spec docs/schemas/examples/valid-minimal.json \
-            --out /tmp/flutter-ci
-
-      - name: dart analyze
-        run: |
-          cd /tmp/flutter-ci
-          flutter pub get
-          dart analyze
+      - run: npm ci
+      - run: npm run verify:generated:strict
