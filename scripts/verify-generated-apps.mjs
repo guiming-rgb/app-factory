@@ -220,7 +220,9 @@ function findWxmlMethodCalls(appDir) {
 async function checkWechat(appDir) {
   const { runWechatCompilerValidate } = await import("../lib/sandbox/wechat-compile.ts");
   const result = runWechatCompilerValidate({ appDir });
+  const { runWechatFlows } = await import("./lib/wechat-flow-check.mjs");
   const bindingErrors = [
+    ...(await runWechatFlows(appDir)),
     ...findWxmlMethodCalls(appDir),
     ...findMissingWxmlHandlers(appDir),
     ...findPlaceholders(appDir, ".wxml", (line) => line.startsWith("<!--")),
