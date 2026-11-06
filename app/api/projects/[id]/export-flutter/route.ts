@@ -5,6 +5,7 @@ import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { getApiUser } from "@/lib/auth/api-user";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
+import { CodegenQuotaError } from "@/lib/billing/project-codegen-entitlement";
 import { ensureEffectiveCodegenArtifact } from "@/lib/codegen/effective-artifact";
 
 export const runtime = "nodejs";
@@ -75,7 +76,10 @@ export async function GET(
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Flutter 导出失败";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: err instanceof CodegenQuotaError ? 403 : 500 },
+    );
   }
 }
 
@@ -129,6 +133,9 @@ export async function POST(
     return GET(req, { params });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Flutter 导出失败";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: err instanceof CodegenQuotaError ? 403 : 500 },
+    );
   }
 }

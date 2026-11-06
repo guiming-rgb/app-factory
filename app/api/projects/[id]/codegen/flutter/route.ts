@@ -44,7 +44,7 @@ export async function POST(
       run.metadata as { desktopGha?: { status?: string; message?: string } } | null
     )?.desktopGha;
     const active = run.status === "queued" || run.status === "running";
-    if (!active) await recordProjectCodegenUsage(entitlement.workspaceId);
+    if (!active) await recordProjectCodegenUsage(entitlement);
     const message =
       active
         ? "已有 Flutter 生成任务进行中，本次请求未重复启动 executor"

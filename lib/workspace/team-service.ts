@@ -424,7 +424,7 @@ export async function inviteUser(
 
   // TODO: 发送邀请邮件（placeholder — 对接 Resend / SendGrid）
   console.log(
-    `[workspace:invite] 邀请 ${normalizedEmail} 加入 ${workspaceId}（角色：${role}，令牌：${token}）`
+    `[workspace:invite] 邀请 ${normalizedEmail} 加入 ${workspaceId}（角色：${role}）`
   );
 
   return data as WorkspaceInvite;
@@ -480,7 +480,7 @@ export async function acceptInvite(
  */
 export async function acceptInviteForUser(
   inviteToken: string,
-  userId: string
+  user: { id: string; email?: string | null }
 ): Promise<Workspace> {
   const { data: invite, error } = await getSupabaseAdmin()
     .from("workspace_invites")
@@ -497,6 +497,11 @@ export async function acceptInviteForUser(
 
   const inv = invite as WorkspaceInvite;
 
+  // 令牌泄露也不能让别人顶替受邀人，角色可能是 admin
+  if (user.email?.toLowerCase() !== inv.email.toLowerCase()) {
+    throw new Error("这封邀请不是发给当前账号的，无法接受");
+  }
+
   if (inv.status !== "pending") {
     throw new Error(`邀请状态为 ${inv.status}，无法接受`);
   }
@@ -509,7 +514,7 @@ export async function acceptInviteForUser(
   }
 
   // 添加为成员
-  await addMember(inv.workspace_id, userId, inv.role);
+  await addMember(inv.workspace_id, user.id, inv.role);
 
   // 标记邀请为已接受
   const { error: updateError } = await getSupabaseAdmin()

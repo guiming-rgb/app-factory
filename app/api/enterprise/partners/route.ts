@@ -6,6 +6,7 @@
  * PATCH /api/enterprise/partners — update partner status / payout
  */
 
+import { requireAdmin } from "@/lib/auth/require-admin";
 import { NextRequest, NextResponse } from "next/server";
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import {
@@ -21,38 +22,6 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-/**
- * Require enterprise admin or owner role.
- */
-async function requireAdmin() {
-  const user = await getApiUser();
-  if (!user) {
-    return { ok: false as const, response: unauthorizedResponse() };
-  }
-
-  const { getSupabaseAdmin } = await import("@/lib/supabase");
-  const supabase = getSupabaseAdmin();
-  const { data: membership } = await supabase
-    .from("workspace_members")
-    .select("role")
-    .eq("user_id", user.id)
-    .in("role", ["owner", "admin"])
-    .limit(1)
-    .maybeSingle();
-
-  if (!membership) {
-    return {
-      ok: false as const,
-      response: NextResponse.json(
-        { error: "需要企业管理员权限" },
-        { status: 403 }
-      ),
-    };
-  }
-
-  return { ok: true as const, user };
-}
 
 /**
  * GET: List partners, optionally filtered by status.
@@ -138,7 +107,6 @@ export async function POST(req: NextRequest) {
       type?: unknown;
       email?: unknown;
       website?: unknown;
-      commissionRate?: unknown;
     };
 
     if (!body.name || !body.type || !body.email) {
@@ -166,24 +134,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (body.commissionRate !== undefined) {
-      const rate = Number(body.commissionRate);
-      if (rate < 0 || rate > 100) {
-        return NextResponse.json(
-          { error: "commissionRate 必须在 0 到 100 之间" },
-          { status: 400 }
-        );
-      }
-    }
-
     const partner = await registerPartner({
       name: String(body.name).trim(),
       type: type as "agency" | "freelancer" | "platform",
       email,
       website: body.website ? String(body.website).trim() : undefined,
-      commissionRate: body.commissionRate
-        ? Number(body.commissionRate)
-        : undefined,
     });
 
     return NextResponse.json(partner, { status: 201 });

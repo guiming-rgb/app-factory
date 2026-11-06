@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { getApiUser } from "@/lib/auth/api-user";
+import { CodegenQuotaError } from "@/lib/billing/project-codegen-entitlement";
 import { ensureEffectiveCodegenArtifact } from "@/lib/codegen/effective-artifact";
 
 export const runtime = "nodejs";
@@ -70,6 +71,9 @@ export async function GET(
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "鸿蒙导出失败";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: err instanceof CodegenQuotaError ? 403 : 500 },
+    );
   }
 }

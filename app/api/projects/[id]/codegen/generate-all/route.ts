@@ -84,7 +84,7 @@ export async function POST(
     const billableRuns = runs.filter(
       (run) => run.status !== "queued" && run.status !== "running",
     ).length;
-    await recordProjectCodegenUsage(entitlement.workspaceId, billableRuns);
+    await recordProjectCodegenUsage(entitlement, billableRuns);
 
     return NextResponse.json(
       {

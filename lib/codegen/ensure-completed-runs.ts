@@ -1,3 +1,7 @@
+import {
+  recordProjectCodegenUsage,
+  requireCodegenEntitlement,
+} from "@/lib/billing/project-codegen-entitlement";
 import type { CodegenRunRow, CodegenTarget } from "@/lib/codegen/runs";
 import {
   createCodegenRun,
@@ -47,6 +51,7 @@ export async function ensureCompletedCodegenRun(input: {
   const existing = latestCompleted(runs, input.target);
   if (existing) return existing;
 
+  const entitlement = await requireCodegenEntitlement(input.projectId);
   const run = await createCodegenRun({
     projectId: input.projectId,
     target: input.target
@@ -63,6 +68,7 @@ export async function ensureCompletedCodegenRun(input: {
       `${input.target} codegen 未 completed：${done?.log ?? done?.status ?? "unknown"}`
     );
   }
+  await recordProjectCodegenUsage(entitlement);
   return done;
 }
 

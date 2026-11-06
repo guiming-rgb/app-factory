@@ -27,6 +27,10 @@ export async function POST(req: NextRequest) {
     const template = getTemplateById(templateId);
     if (!template) return NextResponse.json({ error: "模板不存在" }, { status: 404 });
 
+    const { tryConsumeQuota } = await import("@/lib/auth/quota");
+    const quota = await tryConsumeQuota(auth.user.id, "project");
+    if (!quota.ok) return NextResponse.json({ error: quota.message }, { status: 403 });
+
     const title = body.title || template.name;
     const { data, error } = await getSupabaseAdmin().from("projects").insert({
       title,

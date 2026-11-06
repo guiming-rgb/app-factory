@@ -940,6 +940,23 @@ describe("2. Flutter dart analyze 门禁", () => {
     ).rejects.toThrow();
   });
 
+  it("代码生成阶段抛错时 run 必须标记 failed，不能卡在 running", async () => {
+    const { generateFlutterProject } = await import("@/lib/flutter-codegen/generate");
+    const { markCodegenRunFailed } = await import("@/lib/codegen/runs");
+    vi.mocked(generateFlutterProject).mockRejectedValueOnce(new Error("屏幕类型没有生成器：x"));
+    vi.mocked(markCodegenRunFailed).mockClear();
+
+    const { FlutterExecutor } = await import("@/lib/codegen/execute-flutter");
+    await expect(
+      new FlutterExecutor().execute({ projectId: "proj-pipeline", runId: "flutter-generate-throws" }),
+    ).rejects.toThrow("屏幕类型没有生成器");
+
+    expect(markCodegenRunFailed).toHaveBeenCalledWith(
+      "flutter-generate-throws",
+      expect.stringContaining("屏幕类型没有生成器"),
+    );
+  });
+
   it("Docker analyze 环境类型应正确映射", async () => {
     // FlutterExecutor.buildGateMetadata 中的环境检测
     const { hasDocker } = await import("@/lib/sandbox/flutter");

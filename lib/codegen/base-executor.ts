@@ -198,20 +198,19 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
   async execute(input: CodegenExecutorInput): Promise<unknown> {
     const { projectId, runId, userId } = input;
 
-    // Pre-flight: 清理过期运行 + 标记启动
-    await this.preFlight(projectId, runId);
-    await this.throwIfCancellationRequested(runId);
+    // 前置阶段抛错时 run 也要落到 failed，否则卡在 running，45 分钟内无法重试
+    const { project, built, spec, quality, codegen } = await this.prepareRun(
+      projectId,
+      runId,
+    ).catch(async (err: unknown) => {
+      const message = err instanceof Error ? err.message : `${this.target} codegen 失败`;
+      await markCodegenRunFailed(runId, message).catch((markErr) =>
+        console.warn("[BaseExecutor] markCodegenRunFailed:", markErr),
+      );
+      await this.onError(err);
+      throw err;
+    });
 
-    // Stage 1-2: 获取项目 + 解析 Spec
-    const { project, built } = await this.fetchAndResolve(projectId, runId);
-    await this.throwIfCancellationRequested(runId);
-
-    // Stage 3: 验证 Spec
-    const { spec, quality } = this.validateAndAssess(built, runId);
-
-    // Stage 4: 代码生成
-    const codegen = await this.generateCode(spec);
-    await this.throwIfCancellationRequested(runId);
     const state: PipelineState<TGate> = {
       contract: this,
       projectId,
@@ -240,6 +239,8 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
     };
 
     try {
+      await this.throwIfCancellationRequested(runId);
+
       // Stage 5: SQL DDL（可选）
       state.sqlArtifactPath = await this.generateSQL(runId, spec);
 
@@ -306,6 +307,19 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
   }
 
   // ---- 管线阶段方法 ---- //
+
+  /** Stage 0-4：到代码生成为止。之后的阶段由 execute 的 try 兜底 */
+  private async prepareRun(projectId: string, runId: string) {
+    await this.preFlight(projectId, runId);
+    await this.throwIfCancellationRequested(runId);
+
+    const { project, built } = await this.fetchAndResolve(projectId, runId);
+    await this.throwIfCancellationRequested(runId);
+
+    const { spec, quality } = this.validateAndAssess(built, runId);
+    const codegen = await this.generateCode(spec);
+    return { project, built, spec, quality, codegen };
+  }
 
   private async preFlight(projectId: string, runId: string): Promise<void> {
     const { cleanupStaleCodegenRuns } = await import("@/lib/codegen/stale-runs");

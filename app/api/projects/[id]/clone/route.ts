@@ -23,6 +23,10 @@ export async function POST(
     const body = await req.json().catch(() => ({}));
     const newTitle = (typeof body.title === "string" && body.title.trim()) ? body.title.trim() : `${access.project.title} (副本)`;
 
+    const { tryConsumeQuota } = await import("@/lib/auth/quota");
+    const quota = await tryConsumeQuota(access.project.owner_id, "project");
+    if (!quota.ok) return NextResponse.json({ error: quota.message }, { status: 403 });
+
     const supabase = getSupabaseAdmin();
 
     // 创建新项目

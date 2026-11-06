@@ -1,4 +1,8 @@
 import type { SpecBuildResult } from "@/lib/app-spec/from-report";
+import {
+  recordProjectCodegenUsage,
+  requireCodegenEntitlement,
+} from "@/lib/billing/project-codegen-entitlement";
 import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 import {
   tryReadLatestCompletedArtifact,
@@ -54,10 +58,12 @@ export async function ensureEffectiveCodegenArtifact(input: {
     return { status: "ready", cache: "hit", artifact: cached };
   }
 
+  const entitlement = await requireCodegenEntitlement(input.projectId);
   const run = await runTarget(input.target, input.projectId, input.userId);
   if (run.status === "queued" || run.status === "running") {
     return { status: "active", run };
   }
+  await recordProjectCodegenUsage(entitlement);
 
   const generated = await tryReadLatestCompletedArtifact({
     projectId: input.projectId,

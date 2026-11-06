@@ -1,3 +1,4 @@
+import { withCodegenEntitlement } from "@/lib/billing/project-codegen-entitlement";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createHash } from "crypto";
@@ -105,19 +106,19 @@ export async function POST(req: NextRequest) {
             const { runFlutterCodegenSync } = await import(
               "@/lib/codegen/run-flutter-sync"
             );
-            return await runFlutterCodegenSync({ projectId });
+            return await withCodegenEntitlement(projectId, () => runFlutterCodegenSync({ projectId }));
           }
           case "wechat": {
             const { runWechatCodegenSync } = await import(
               "@/lib/codegen/run-wechat-sync"
             );
-            return await runWechatCodegenSync({ projectId });
+            return await withCodegenEntitlement(projectId, () => runWechatCodegenSync({ projectId }));
           }
           case "harmony": {
             const { runHarmonyCodegenSync } = await import(
               "@/lib/codegen/run-harmony-sync"
             );
-            return await runHarmonyCodegenSync({ projectId });
+            return await withCodegenEntitlement(projectId, () => runHarmonyCodegenSync({ projectId }));
           }
           // unreachable due to isValidTarget filter
         }

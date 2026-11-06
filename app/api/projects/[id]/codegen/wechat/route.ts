@@ -38,7 +38,7 @@ export async function POST(
 
     const run = await runWechatCodegenSync({ projectId, userId: user?.id });
     const active = run.status === "queued" || run.status === "running";
-    if (!active) await recordProjectCodegenUsage(entitlement.workspaceId);
+    if (!active) await recordProjectCodegenUsage(entitlement);
 
     return NextResponse.json({
       success: true,

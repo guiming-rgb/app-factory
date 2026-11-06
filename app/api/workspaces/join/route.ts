@@ -48,8 +48,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const userId = user?.id ?? "__no_auth__";
-    const workspace = await acceptInviteForUser(token.trim(), userId);
+    const workspace = await acceptInviteForUser(token.trim(), {
+      id: user?.id ?? "__no_auth__",
+      email: user?.email,
+    });
 
     return NextResponse.json({
       ok: true,
