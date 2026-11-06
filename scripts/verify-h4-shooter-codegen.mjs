@@ -37,8 +37,7 @@ const wx = fs.readFileSync(
   `${TMP}/app-factory-h4-wechat/pages/index/index.wxml`,
   "utf8"
 );
-assert(!wx.includes("列表占位"), "wechat 仍为占位");
-assert(wx.includes("wx:for"), "wechat 无列表");
+assert(wx.includes("entity-list.wxml"), "wechat 列表页没走共享模板");
 console.log("✓ 小程序 对战列表");
 
 runCodegen("scripts/codegen-flutter.ts", `${TMP}/app-factory-h4-flutter`);
@@ -54,8 +53,7 @@ const ets = fs.readFileSync(
   `${TMP}/app-factory-h4-harmony/entry/src/main/ets/pages/Index.ets`,
   "utf8"
 );
-assert(ets.includes("ForEach"), "harmony 无列表");
-assert(ets.includes("pages/EntityDetail"), "harmony 无详情路由");
+assert(ets.includes("EntityListView"), "harmony 没走实体列表");
 assert(
   fs.existsSync(`${TMP}/app-factory-h4-harmony/entry/src/main/ets/pages/EntityDetail.ets`),
   "harmony 无 EntityDetail.ets"

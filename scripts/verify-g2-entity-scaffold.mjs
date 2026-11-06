@@ -42,11 +42,19 @@ const wechatJs = fs.readFileSync(
   `${TMP}/app-factory-g2-wechat/pages/index/index.js`,
   "utf8"
 );
-assert(!wechatWxml.includes("列表占位"), "wechat 仍为列表占位");
-assert(wechatWxml.includes("wx:for"), "wechat 缺少列表 ForEach");
-assert(wechatJs.includes("items:"), "wechat 缺少 items 数据");
-assert(wechatJs.includes("loadItems"), "wechat 缺少 Supabase loadItems");
-assert(wechatJs.includes("onTapItem"), "wechat 缺少详情导航 onTapItem");
+const wechatList = fs.readFileSync(
+  `${TMP}/app-factory-g2-wechat/templates/entity-list.wxml`,
+  "utf8"
+);
+const wechatRuntime = fs.readFileSync(
+  `${TMP}/app-factory-g2-wechat/utils/entity-page.js`,
+  "utf8"
+);
+assert(wechatWxml.includes("entity-list.wxml"), "wechat 列表页没走共享模板");
+assert(wechatList.includes("wx:for"), "wechat 缺少列表 wx:for");
+assert(wechatJs.includes("listPage"), "wechat 列表页没走运行时");
+assert(wechatJs.includes('"entity": "match"'), "wechat 列表页没绑定实体");
+assert(wechatRuntime.includes("onTapRow"), "wechat 缺少详情导航 onTapRow");
 assert(
   fs.existsSync(`${TMP}/app-factory-g2-wechat/pages/entity-detail/entity-detail.js`),
   "wechat 缺少 entity-detail 页"
@@ -73,23 +81,20 @@ const harmonyIndex = fs.readFileSync(
   `${TMP}/app-factory-g2-harmony/entry/src/main/ets/pages/Index.ets`,
   "utf8"
 );
-assert(harmonyIndex.includes("ForEach"), "harmony Index 无 ForEach 列表");
-assert(!harmonyIndex.includes("justifyContent(FlexAlign.Center)"), "harmony 仍为居中占位");
-assert(harmonyIndex.includes("loadItems"), "harmony 缺少 loadItems");
-assert(
-  harmonyIndex.includes("@ohos.net.http") || harmonyIndex.includes("http.createHttp"),
-  "harmony 缺少 Supabase HTTP"
+const harmonyRuntime = fs.readFileSync(
+  `${TMP}/app-factory-g2-harmony/entry/src/main/ets/runtime/EntityViews.ets`,
+  "utf8"
 );
-assert(harmonyIndex.includes("/rest/v1/"), "harmony 缺少 PostgREST 路径");
-assert(
-  !harmonyIndex.includes("待接 Supabase"),
-  "harmony fallback 仍含过时文案"
+const harmonyConfig = fs.readFileSync(
+  `${TMP}/app-factory-g2-harmony/entry/src/main/ets/utils/SupabaseConfig.ets`,
+  "utf8"
 );
-assert(
-  harmonyIndex.includes("router.pushUrl") &&
-    harmonyIndex.includes("pages/EntityDetail"),
-  "harmony 列表缺少详情导航"
-);
+assert(harmonyIndex.includes("Tabs("), "harmony Index 没有底部 Tab");
+assert(harmonyIndex.includes("EntityListView"), "harmony Index 没走实体列表");
+assert(harmonyRuntime.includes("ForEach"), "harmony 运行时无列表");
+assert(harmonyRuntime.includes("pages/EntityDetail"), "harmony 列表缺少详情导航");
+assert(harmonyConfig.includes("@ohos.net.http"), "harmony 缺少 HTTP 客户端");
+assert(harmonyConfig.includes("/rest/v1/"), "harmony 缺少 PostgREST 路径");
 const harmonyDetail = fs.readFileSync(
   `${TMP}/app-factory-g2-harmony/entry/src/main/ets/pages/EntityDetail.ets`,
   "utf8"
@@ -104,8 +109,8 @@ assert(
   harmonyPages.src.includes("pages/EntityDetail"),
   "harmony main_pages 无 EntityDetail"
 );
-assert(harmonyDetail.includes("router.getParams"), "harmony 详情无 getParams");
-assert(harmonyDetail.includes("/rest/v1/"), "harmony 详情无 PostgREST");
+assert(harmonyDetail.includes("EntityDetailView"), "harmony 详情没走运行时");
+assert(harmonyDetail.includes("routeParam('id')"), "harmony 详情没读路由参数");
 console.log("✓ 鸿蒙 Index 列表 + EntityDetail + Supabase REST");
 
 console.log("\n✅ verify:g2:entity-scaffold 通过\n");

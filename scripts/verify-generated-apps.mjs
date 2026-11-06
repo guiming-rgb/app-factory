@@ -296,12 +296,62 @@ function checkHarmony(appDir) {
       }
     }
   }
+  for (const file of walk(ets, ".ets")) {
+    const rel = relative(ets, file);
+    const code = readFileSync(file, "utf8")
+      .split("\n")
+      .filter((line) => !isCodeComment(line.trim()))
+      .join("\n");
+    for (const [route] of code.matchAll(/pages\/[A-Z]\w*/g)) {
+      if (!pages.includes(route)) errors.push(`${rel} 路由未注册：${route}`);
+    }
+  }
   errors.push(
+    ...findArkTsViolations(ets, pages),
     ...findPlaceholders(ets, ".ets", isCodeComment),
     ...findEmptyHandlers(ets, ".ets", /\.onClick\(\(\)\s*=>\s*\{\s*\}\)/),
     ...findUnreachableScreens(appDir),
   );
   return { status: errors.length === 0 ? "passed" : "failed", errors: [...new Set(errors)] };
+}
+
+/** 没有 hvigor 时能查到的 ArkTS 严格模式硬错误。这不等于编译通过 */
+const ARKTS_RULES = [
+  [/\{\s*\.\.\.\w/, "对象展开"],
+  [/\bas any\b|:\s*any\b/, "any 类型"],
+  [/Array<\{|:\s*\{\s*\w+\??\s*:\s*(string|number|boolean)\b/, "对象字面量类型"],
+  [/\bfetch\(/, "全局 fetch 不存在，要用 @ohos.net.http"],
+  [/^\s*var\s/, "var"],
+  [/\b(const|let)\s*[[{]/, "解构"],
+  [/\{\s*\[[^\]]+\]\s*:/, "计算属性名"],
+];
+
+/** 只查编译会走到的文件：页面和入口 Ability 的 import 闭包 */
+function arkTsReachable(ets, pages) {
+  const queue = [...pages.map((page) => join(ets, `${page}.ets`)), join(ets, "entryability/EntryAbility.ets")];
+  const seen = new Set();
+  while (queue.length > 0) {
+    const file = queue.pop();
+    if (seen.has(file) || !existsSync(file)) continue;
+    seen.add(file);
+    for (const [, target] of readFileSync(file, "utf8").matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
+      queue.push(`${normalize(join(dirname(file), target))}.ets`);
+    }
+  }
+  return [...seen];
+}
+
+function findArkTsViolations(ets, pages) {
+  const errors = [];
+  for (const file of arkTsReachable(ets, pages)) {
+    readFileSync(file, "utf8").split("\n").forEach((line, index) => {
+      if (isCodeComment(line.trim())) return;
+      for (const [pattern, label] of ARKTS_RULES) {
+        if (pattern.test(line)) errors.push(`${relative(ets, file)}:${index + 1} ArkTS 不允许：${label}`);
+      }
+    });
+  }
+  return errors;
 }
 
 /** 解析 IndustryServices.ets：service 名 → 方法名集合 */
@@ -428,7 +478,7 @@ async function main() {
   process.exit(failed.length > 0 ? 1 : 0);
 }
 
-export { checkHarmony, findMissingWxmlHandlers, findPlaceholders, findWxmlMethodCalls };
+export { checkHarmony, findArkTsViolations, findMissingWxmlHandlers, findPlaceholders, findWxmlMethodCalls };
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().catch((err) => {

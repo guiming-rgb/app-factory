@@ -159,8 +159,9 @@ async function main() {
       // 验证 game/payment 页面有 service import
       if (ind === "game" || ind === "payment") {
         const pagesDir = join(hDir, "entry/src/main/ets/pages");
-        const hasServiceImport = grepDir(pagesDir, "IndustryServices");
-        ok(`  鸿蒙 ${ind} 页面引用 service`, hasServiceImport ? "✓" : "✗");
+        const usesRuntime = grepDir(pagesDir, "EntityViews");
+        if (usesRuntime) ok(`  鸿蒙 ${ind} 页面走实体运行时`);
+        else fail(`  鸿蒙 ${ind} 页面走实体运行时`, "pages 里没有 EntityViews");
       }
       // 清理
       const hTmpRoot = hDir.split("/").slice(0, -1).join("/");

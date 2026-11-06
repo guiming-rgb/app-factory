@@ -1,0 +1,183 @@
+import preferences from '@ohos.data.preferences'
+import common from '@ohos.app.ability.common'
+import { RequestOptions, SupabaseConfig } from '../utils/SupabaseConfig'
+import { EntityDef, EntityRegistry } from './EntitySchema'
+import { text } from './EntityFormat'
+
+export class ListQuery {
+  whereField: string = ''
+  whereValue: string = ''
+  search: string = ''
+  orderBy: string = 'created_at'
+  ascending: boolean = false
+  limit: number = 20
+  offset: number = 0
+}
+
+function queryOf(limit: number): ListQuery {
+  const query = new ListQuery()
+  query.limit = limit
+  return query
+}
+
+function copyRow(row: Record<string, Object>): Record<string, Object> {
+  const copy: Record<string, Object> = {}
+  Object.keys(row).forEach((key: string) => {
+    copy[key] = row[key]
+  })
+  return copy
+}
+
+/**
+ * App 的唯一数据入口。配了 Supabase 走云端；
+ * 没配走本机存储，装上就能完整使用，数据只留在这台设备。
+ */
+export class EntityStore {
+  private static prefs: preferences.Preferences | null = null
+
+  static async init(context: common.Context): Promise<void> {
+    EntityStore.prefs = await preferences.getPreferences(context, 'entity_store')
+  }
+
+  static isCloud(): boolean {
+    return SupabaseConfig.isConfigured()
+  }
+
+  private static async readTable(table: string): Promise<Array<Record<string, Object>>> {
+    const prefs = EntityStore.prefs
+    if (prefs === null) throw new Error('本机存储尚未初始化')
+    const raw = await prefs.get(`table:${table}`, '') as string
+    if (raw.length === 0) return EntityRegistry.seedFor(table).map(copyRow)
+    return JSON.parse(raw) as Array<Record<string, Object>>
+  }
+
+  private static async writeTable(table: string, rows: Array<Record<string, Object>>): Promise<void> {
+    const prefs = EntityStore.prefs
+    if (prefs === null) throw new Error('本机存储尚未初始化')
+    await prefs.put(`table:${table}`, JSON.stringify(rows))
+    await prefs.flush()
+  }
+
+  private static newId(): string {
+    return `local-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000000000).toString(36)}`
+  }
+
+  private static eq(value: string): string {
+    return `eq.${encodeURIComponent(value)}`
+  }
+
+  private static async cloudRows(path: string, options?: RequestOptions): Promise<Array<Record<string, Object>>> {
+    const result = await SupabaseConfig.request(path, options)
+    return result === null ? [] : result as Array<Record<string, Object>>
+  }
+
+  static async list(entity: EntityDef, query: ListQuery): Promise<Array<Record<string, Object>>> {
+    const term = query.search.trim().toLowerCase()
+    if (EntityStore.isCloud()) {
+      const parts: string[] = [
+        'select=*',
+        `order=${query.orderBy}.${query.ascending ? 'asc' : 'desc'}`,
+        `limit=${query.limit}`,
+        `offset=${query.offset}`
+      ]
+      if (query.whereField.length > 0) parts.push(`${query.whereField}=${EntityStore.eq(query.whereValue)}`)
+      if (term.length > 0 && entity.searchFields.length > 0) {
+        const pattern = encodeURIComponent(term.replace(/,/g, ' '))
+        const clauses = entity.searchFields.map((name: string) => `${name}.ilike.*${pattern}*`)
+        parts.push(`or=(${clauses.join(',')})`)
+      }
+      return EntityStore.cloudRows(`${entity.table}?${parts.join('&')}`)
+    }
+    const rows = await EntityStore.readTable(entity.table)
+    const matched = rows.filter((row: Record<string, Object>) => {
+      if (query.whereField.length > 0 && text(row, query.whereField) !== query.whereValue) return false
+      if (term.length === 0) return true
+      return entity.searchFields.some((name: string) => text(row, name).toLowerCase().includes(term))
+    })
+    matched.sort((a: Record<string, Object>, b: Record<string, Object>) => {
+      const order = text(a, query.orderBy).localeCompare(text(b, query.orderBy))
+      return query.ascending ? order : -order
+    })
+    return matched.slice(query.offset, query.offset + query.limit)
+  }
+
+  static async get(entity: EntityDef, id: string): Promise<Record<string, Object> | null> {
+    if (EntityStore.isCloud()) {
+      const rows = await EntityStore.cloudRows(`${entity.table}?select=*&id=${EntityStore.eq(id)}&limit=1`)
+      return rows.length > 0 ? rows[0] : null
+    }
+    const rows = await EntityStore.readTable(entity.table)
+    const row = rows.find((item: Record<string, Object>) => text(item, 'id') === id)
+    return row === undefined ? null : row
+  }
+
+  static async insert(entity: EntityDef, values: Record<string, Object>): Promise<Record<string, Object>> {
+    if (EntityStore.isCloud()) {
+      const options = new RequestOptions()
+      options.method = 'POST'
+      options.body = values
+      const rows = await EntityStore.cloudRows(entity.table, options)
+      return rows.length > 0 ? rows[0] : values
+    }
+    const now = new Date().toISOString()
+    const row = copyRow(values)
+    row['id'] = EntityStore.newId()
+    row['created_at'] = now
+    row['updated_at'] = now
+    const rows = await EntityStore.readTable(entity.table)
+    rows.push(row)
+    await EntityStore.writeTable(entity.table, rows)
+    return row
+  }
+
+  static async update(entity: EntityDef, id: string, values: Record<string, Object>): Promise<void> {
+    if (EntityStore.isCloud()) {
+      const body = copyRow(values)
+      body['id'] = id
+      const options = new RequestOptions()
+      options.method = 'POST'
+      options.upsert = true
+      options.body = body
+      await EntityStore.cloudRows(`${entity.table}?on_conflict=id`, options)
+      return
+    }
+    const rows = await EntityStore.readTable(entity.table)
+    rows.forEach((row: Record<string, Object>) => {
+      if (text(row, 'id') !== id) return
+      Object.keys(values).forEach((key: string) => {
+        row[key] = values[key]
+      })
+      row['updated_at'] = new Date().toISOString()
+    })
+    await EntityStore.writeTable(entity.table, rows)
+  }
+
+  static async remove(entity: EntityDef, id: string): Promise<void> {
+    if (EntityStore.isCloud()) {
+      const options = new RequestOptions()
+      options.method = 'DELETE'
+      await EntityStore.cloudRows(`${entity.table}?id=${EntityStore.eq(id)}`, options)
+      return
+    }
+    const rows = await EntityStore.readTable(entity.table)
+    await EntityStore.writeTable(entity.table, rows.filter((row: Record<string, Object>) => text(row, 'id') !== id))
+  }
+
+  static async count(entity: EntityDef): Promise<number> {
+    const rows = await EntityStore.list(entity, queryOf(100000))
+    return rows.length
+  }
+
+  /** 删除当前用户在所有业务表里的数据 */
+  static async deleteAllMyData(): Promise<void> {
+    for (const entity of EntityRegistry.all()) {
+      if (EntityStore.isCloud()) {
+        const options = new RequestOptions()
+        options.method = 'DELETE'
+        await EntityStore.cloudRows(`${entity.table}?id=not.is.null`, options)
+      } else {
+        await EntityStore.writeTable(entity.table, [])
+      }
+    }
+  }
+}

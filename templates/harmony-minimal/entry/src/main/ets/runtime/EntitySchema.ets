@@ -1,0 +1,115 @@
+/**
+ * 实体声明。generated/AppSchema.ets 在启动时写入，页面和动作都从这里取。
+ */
+export class FieldDef {
+  name: string
+  label: string
+  kind: string
+  required: boolean
+  target: string
+  options: string[]
+  inForm: boolean
+
+  constructor(name: string, label: string, kind: string, required: boolean, target: string,
+    options: string[], inForm: boolean) {
+    this.name = name
+    this.label = label
+    this.kind = kind
+    this.required = required
+    this.target = target
+    this.options = options
+    this.inForm = inForm
+  }
+}
+
+export class EntityChild {
+  table: string
+  foreignKey: string
+  label: string
+
+  constructor(table: string, foreignKey: string, label: string) {
+    this.table = table
+    this.foreignKey = foreignKey
+    this.label = label
+  }
+}
+
+export class EntityDef {
+  table: string = ''
+  label: string = ''
+  titleField: string = ''
+  subtitleField: string = ''
+  imageField: string = ''
+  priceField: string = ''
+  statusField: string = ''
+  dateField: string = ''
+  fields: FieldDef[] = []
+  children: EntityChild[] = []
+  searchFields: string[] = []
+  detailPage: string = ''
+  formPage: string = ''
+  listPage: string = ''
+
+  field(name: string): FieldDef | undefined {
+    return this.fields.find((item: FieldDef) => item.name === name)
+  }
+}
+
+/** 业务动作，来自 App Spec。values 里以 $ 开头的字符串取当前记录的字段，$now 是当前时间 */
+export class EntityAction {
+  label: string = ''
+  kind: string = 'navigate'
+  target: string = ''
+  values: Record<string, Object> = {}
+  mergeOn: string = ''
+  increment: string = ''
+  route: string = ''
+  message: string = ''
+  confirm: string = ''
+  whenField: string = ''
+  whenValue: string = ''
+}
+
+export class DashboardMetric {
+  label: string
+  table: string
+  route: string
+
+  constructor(label: string, table: string, route: string) {
+    this.label = label
+    this.table = table
+    this.route = route
+  }
+}
+
+export class MenuEntry {
+  label: string
+  route: string
+
+  constructor(label: string, route: string) {
+    this.label = label
+    this.route = route
+  }
+}
+
+export class EntityRegistry {
+  private static tables: Map<string, EntityDef> = new Map<string, EntityDef>()
+  private static seeds: Map<string, Array<Record<string, Object>>> = new Map<string, Array<Record<string, Object>>>()
+
+  static register(entity: EntityDef, seed: Array<Record<string, Object>>): void {
+    EntityRegistry.tables.set(entity.table, entity)
+    EntityRegistry.seeds.set(entity.table, seed)
+  }
+
+  static byTable(table: string): EntityDef | undefined {
+    return EntityRegistry.tables.get(table)
+  }
+
+  static all(): EntityDef[] {
+    return Array.from(EntityRegistry.tables.values())
+  }
+
+  static seedFor(table: string): Array<Record<string, Object>> {
+    return EntityRegistry.seeds.get(table) ?? []
+  }
+}

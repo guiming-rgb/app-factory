@@ -147,8 +147,9 @@ async function main() {
       const detailJs = join(wResult.outputDir, "pages", "entity-detail", "entity-detail.js");
       if (existsSync(detailJs)) {
         const js = readFileSync(detailJs, "utf8");
-        check("微信 detail 含 .get(", js.includes(".get("));
-        check("微信 detail 含 industry service", js.includes("Service") && js.includes("services/industry"));
+        const runtime = readFileSync(join(wResult.outputDir, "utils", "entity-page.js"), "utf8");
+        check("微信 detail 走运行时", js.includes("detailPage"));
+        check("微信 detail 按 id 读数据", runtime.includes("store.get(this.entity, this.itemId)"));
       }
       const formScreen = spec.screens.find(s => s.type === "form");
       if (formScreen) {
@@ -156,7 +157,9 @@ async function main() {
         const formJs = join(wResult.outputDir, "pages", safe, `${safe}.js`);
         if (existsSync(formJs)) {
           const js = readFileSync(formJs, "utf8");
-          check("微信 form 含 .create(", js.includes(".create("));
+          const runtime = readFileSync(join(wResult.outputDir, "utils", "entity-page.js"), "utf8");
+          check("微信 form 走运行时", js.includes("formPage"));
+          check("微信 form 写入数据", runtime.includes("store.insert(this.entity"));
         }
       }
       if (ind === "game") {
@@ -183,7 +186,7 @@ async function main() {
       }
       if (ind === "game" || ind === "payment") {
         const pagesDir = join(hResult.outputDir, "entry/src/main/ets/pages");
-        check("鸿蒙 页面引用 IndustryServices", grepDir(pagesDir, "IndustryServices"));
+        check("鸿蒙 页面走实体运行时", grepDir(pagesDir, "EntityViews"));
       }
       await rm(hResult.outputDir.split("/").slice(0, -1).join("/"), { recursive: true, force: true }).catch(() => {});
     } catch (e) {

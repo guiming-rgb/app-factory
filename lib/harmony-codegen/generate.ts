@@ -3,24 +3,20 @@ import path from "path";
 import os from "os";
 
 import { countCodegenScreens } from "@/lib/app-spec/resolve-codegen-screens";
-import type { AppSpec } from "@/lib/app-spec/types";
+import { isTodoAppSpec } from "@/lib/app-spec/detect-todo-app";
+import { normalizeSpecForCodegen } from "@/lib/app-spec/entity-presentation";
 import { renderGeneratedSupabaseReadme } from "@/lib/app-spec/supabase-readme";
 import { validateAppSpec } from "@/lib/app-spec/validate";
-import { resolveCodegenScreens } from "@/lib/app-spec/resolve-codegen-screens";
 import { zipDirectory } from "@/lib/codegen/zip";
-import { hasPlatformTemplate, renderWidgetTemplate } from "@/lib/codegen/template-renderer";
-import {
-  buildHarmonyMainPagesJson,
-  emitHarmonyPageEts,
-  findEntityListScreen,
-  harmonyPageComponentName
-} from "./emit";
-import {
-  emitHarmonyEntityDetailEts,
-  HARMONY_ENTITY_DETAIL_COMPONENT
-} from "./emit-entity-detail";
-import { resolveEntityForScreen } from "@/lib/app-spec/entity-scaffold";
 import { resolveBackendTarget } from "@/lib/app-spec/backend-target";
+import {
+  buildHarmonyContext,
+  emitGenericHarmonyPages,
+  emitHarmonyIndexEts,
+  emitHarmonySchemaEts,
+  emitHarmonyScreenPage
+} from "./emit-entity-pages";
+import { emitHarmonyTodoIndexEts } from "./emit-todo";
 
 const TEMPLATE_DIR = path.join(process.cwd(), "templates", "harmony-minimal");
 
@@ -34,66 +30,14 @@ function harmonyBundleName(appName: string): string {
   return slug || "app_factory";
 }
 
+/** 这些工具模块没有调用方，用的 API 也没验证过，接入时再生成 */
+const SKIP_FILES = new Set(["OfflineSync.ets", "PushKit.ets", "IAPService.ets", "AnalyticsService.ets"]);
+
 async function copyTemplate(destDir: string): Promise<void> {
-  await fs.cp(TEMPLATE_DIR, destDir, { recursive: true });
-}
-
-async function emitHarmonyScreens(
-  appDir: string,
-  spec: AppSpec,
-  industry: string = "generic"
-): Promise<number> {
-  const screens = resolveCodegenScreens(spec);
-  const pagesDir = path.join(appDir, "entry/src/main/ets/pages");
-
-  for (let i = 0; i < screens.length; i++) {
-    const screen = screens[i];
-    const componentName = harmonyPageComponentName(screen.id, i);
-    const filePath = path.join(pagesDir, `${componentName}.ets`);
-
-    // 扩展页面类型路由
-    if (screen.type === "dashboard" || screen.type === "card_grid" || screen.type === "calendar" || screen.type === "chart" || screen.type === "kanban" || screen.type === "onboarding" || screen.type === "game" || screen.type === "payment") {
-      const ext = await import("./emit-extended");
-      let content: string;
-      if (screen.type === "dashboard") content = ext.emitHarmonyDashboard(screen, spec);
-      else if (screen.type === "card_grid") content = ext.emitHarmonyCardGrid(screen, spec);
-      else if (screen.type === "calendar") content = ext.emitHarmonyCalendar(screen, spec);
-      else if (screen.type === "chart") content = ext.emitHarmonyChart(screen);
-      else if (screen.type === "kanban") content = ext.emitHarmonyKanban(screen);
-      else if (screen.type === "onboarding") content = ext.emitHarmonyOnboarding(screen);
-      else if (screen.type === "game") content = ext.emitHarmonyGame();
-      else content = ext.emitHarmonyPayment();
-      await fs.writeFile(filePath, content, "utf8");
-    } else {
-      // P3-P2: Mustache 优先 — 有行业模板时走渲染，否则 fallback 裸字符串
-      const hasMustache =
-        industry !== "generic" &&
-        (await hasPlatformTemplate("harmony-ets", industry));
-      if (hasMustache) {
-        const ctx = { industry, displayName: spec.displayName, tableName: screen.entity || "items", primaryColor: "#0D9488", titleField: "title", primaryKey: "id", hasImage: false, screenTitle: screen.title };
-        try {
-          const rendered = await renderWidgetTemplate(`${industry}_ets`, ctx as any);
-          await fs.writeFile(filePath, rendered, "utf8");
-        } catch (err) {
-          console.warn(
-            `[harmony-codegen] Mustache 渲染失败 (industry=${industry}, screen=${screen.id}):`,
-            err
-          );
-          throw err;
-        }
-      } else {
-        await fs.writeFile(filePath, emitHarmonyPageEts(screen, componentName, { entry: true, spec }), "utf8");
-      }
-    }
-  }
-
-  const mainPagesPath = path.join(
-    appDir,
-    "entry/src/main/resources/base/profile/main_pages.json"
-  );
-  await fs.writeFile(mainPagesPath, buildHarmonyMainPagesJson(spec), "utf8");
-
-  return screens.length;
+  await fs.cp(TEMPLATE_DIR, destDir, {
+    recursive: true,
+    filter: (source) => !source.endsWith(".mustache") && !SKIP_FILES.has(path.basename(source))
+  });
 }
 
 export type HarmonyCodegenResult = {
@@ -111,7 +55,7 @@ export async function generateHarmonyProject(
   if (!validation.ok) {
     throw new Error(`App Spec 校验失败：${validation.errors.join("; ")}`);
   }
-  const spec = validation.spec;
+  const spec = normalizeSpecForCodegen(validation.spec);
   const bundleName = harmonyBundleName(spec.appName);
 
   const { detectIndustry } = await import("@/lib/app-spec/industry");
@@ -196,88 +140,49 @@ export async function generateHarmonyProject(
     .replace("__SUPABASE_ANON_KEY__", sbKey || "");
   await fs.writeFile(supabaseConfigPath, supabaseConfig, "utf8");
 
-  // 替换 Index.ets 模板占位符
-  const indexPath = path.join(appDir, "entry/src/main/ets/pages/Index.ets");
-  let indexContent = await fs.readFile(indexPath, "utf8");
-  indexContent = indexContent.replace(/__DISPLAY_NAME__/g, spec.displayName);
-  await fs.writeFile(indexPath, indexContent, "utf8");
-
-  const emitted = await emitHarmonyScreens(appDir, spec, industry);
-
-  const listScreen = findEntityListScreen(spec);
-  if (listScreen) {
-    const entity = resolveEntityForScreen(spec, listScreen);
-    if (entity) {
-      const pagesDir = path.join(appDir, "entry/src/main/ets/pages");
-      await fs.writeFile(
-        path.join(pagesDir, `${HARMONY_ENTITY_DETAIL_COMPONENT}.ets`),
-        emitHarmonyEntityDetailEts(entity),
-        "utf8"
-      );
-    }
-  }
-
-  // Auth 页面
-  const { emitHarmonyLoginPage, emitHarmonyRegisterPage } = await import("./emit-auth");
   const pagesDir = path.join(appDir, "entry/src/main/ets/pages");
+  await fs.rm(path.join(pagesDir, "industry"), { recursive: true, force: true });
+
+  const context = buildHarmonyContext(spec);
+  const generatedDir = path.join(appDir, "entry/src/main/ets/generated");
+  await fs.mkdir(generatedDir, { recursive: true });
+  await fs.writeFile(path.join(generatedDir, "AppSchema.ets"), emitHarmonySchemaEts(context), "utf8");
+
+  const todoMode = isTodoAppSpec(spec);
   await fs.writeFile(
-    path.join(pagesDir, "Login.ets"),
-    emitHarmonyLoginPage(spec.displayName),
-    "utf8"
-  );
-  await fs.writeFile(
-    path.join(pagesDir, "Register.ets"),
-    emitHarmonyRegisterPage(spec.displayName),
+    path.join(pagesDir, "Index.ets"),
+    todoMode ? emitHarmonyTodoIndexEts(spec.displayName) : emitHarmonyIndexEts(context),
     "utf8"
   );
 
-  // Form 页面（为 form 类型的 screen 生成）
-  const formScreens = spec.screens.filter((s) => s.type === "form");
-  for (const screen of formScreens) {
-    const { emitHarmonyFormPage } = await import("./emit-form");
-    const componentName = harmonyPageComponentName(screen.id, formScreens.indexOf(screen) + 100);
-    await fs.writeFile(
-      path.join(pagesDir, `${componentName}.ets`),
-      emitHarmonyFormPage(screen, spec, componentName),
-      "utf8"
-    );
+  const routes = ["pages/Index"];
+  const tabIds = new Set(context.tabs.map((s) => s.id));
+  const routedPages = [
+    ...spec.screens.filter((s) => !tabIds.has(s.id)).map((s) => emitHarmonyScreenPage(s, context)),
+    ...emitGenericHarmonyPages()
+  ];
+  for (const { component, source } of routedPages) {
+    await fs.writeFile(path.join(pagesDir, `${component}.ets`), source, "utf8");
+    routes.push(`pages/${component}`);
   }
 
-  // 更新 main_pages.json（添加 auth 和 form 页面）
-  const mainPagesPath = path.join(appDir, "entry/src/main/resources/base/profile/main_pages.json");
-  const existingPages = JSON.parse(await fs.readFile(mainPagesPath, "utf8")) as { src: string[] };
-  const extraRoutes = ["pages/Login", "pages/Register"];
-  for (const screen of formScreens) {
-    const componentName = harmonyPageComponentName(screen.id, formScreens.indexOf(screen) + 100);
-    extraRoutes.push(`pages/${componentName}`);
-  }
-  for (const route of extraRoutes) {
-    if (!existingPages.src.includes(route)) {
-      existingPages.src.push(route);
-    }
-  }
-  const { closeHarmonyPageLinks } = await import("./close-page-links");
-  const linkedTables = await closeHarmonyPageLinks({
-    pagesDir,
-    registered: existingPages.src,
-    spec,
-    industry
-  });
-  await fs.writeFile(mainPagesPath, JSON.stringify(existingPages, null, 2) + "\n", "utf8");
-  if (linkedTables.length > 0) {
-    await fs.writeFile(
-      path.join(sqlDir, "002_linked_pages.sql"),
-      generateCreateTableDDL({ ...spec, entities: linkedTables }).fullSql,
-      "utf8"
-    );
-  }
+  const { emitHarmonyLoginPage, emitHarmonyRegisterPage } = await import("./emit-auth");
+  await fs.writeFile(path.join(pagesDir, "Login.ets"), emitHarmonyLoginPage(spec.displayName), "utf8");
+  await fs.writeFile(path.join(pagesDir, "Register.ets"), emitHarmonyRegisterPage(spec.displayName), "utf8");
+  routes.push("pages/Login", "pages/Register");
+
+  await fs.writeFile(
+    path.join(appDir, "entry/src/main/resources/base/profile/main_pages.json"),
+    JSON.stringify({ src: [...new Set(routes)] }, null, 2) + "\n",
+    "utf8"
+  );
 
   return {
     outputDir: appDir,
     appName: spec.appName,
     displayName: spec.displayName,
     bundleName,
-    screenCount: emitted
+    screenCount
   };
 }
 

@@ -145,7 +145,7 @@ const CHOICE_FIELD = /^(status|stage|state)$/;
 const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
 const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
-const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|followed|save|watch_record|attendance/;
+const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|followed|save|watch_record|attendance|chat/;
 
 const DEFAULT_OPTIONS: Record<string, string[]> = {
   status: ["pending", "in_progress", "completed", "cancelled"],
@@ -412,4 +412,41 @@ export function seedRowsFor(entity: PresentedEntity): Array<Record<string, SeedV
     rows.push(row);
   }
   return rows;
+}
+
+/** 聊天表由 DDL 单独建，微信和鸿蒙按普通实体展示：聊天列表 → 消息列表 */
+export function chatEntities(): PresentedEntity[] {
+  const base = {
+    dateField: "created_at",
+    ownerField: "owner_id",
+    icon: "Icons.chat_bubble_outline",
+  };
+  const id: PresentedField = { name: "id", label: "ID", kind: "text", required: false, options: [], inForm: false };
+  const created: PresentedField = { name: "created_at", label: "时间", kind: "dateTime", required: false, options: [], inForm: false };
+  return [
+    {
+      ...base,
+      name: "chat_room",
+      table: "chat_rooms",
+      label: "聊天",
+      titleField: "name",
+      fields: [id, { name: "name", label: "名称", kind: "text", required: true, options: [], inForm: true }, created],
+      children: [{ table: "chat_messages", foreignKey: "room_id", label: "消息" }],
+    },
+    {
+      ...base,
+      name: "chat_message",
+      table: "chat_messages",
+      label: "消息",
+      titleField: "content",
+      ownerField: "user_id",
+      fields: [
+        id,
+        { name: "room_id", label: "聊天", kind: "relation", required: false, target: "chat_rooms", options: [], inForm: true },
+        { name: "content", label: "内容", kind: "longText", required: true, options: [], inForm: true },
+        created,
+      ],
+      children: [],
+    },
+  ];
 }

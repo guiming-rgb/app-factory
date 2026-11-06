@@ -1,6 +1,7 @@
 import type { AppSpec, AppSpecAction, AppSpecScreen } from "@/lib/app-spec/types";
 import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
 import {
+  chatEntities,
   isUserDataEntity,
   presentEntities,
   seedRowsFor,
@@ -69,7 +70,8 @@ function findCartSetup(spec: AppSpec, entities: PresentedEntity[]): CartSetup | 
 }
 
 export function buildWechatContext(spec: AppSpec): WechatPageContext {
-  const entities = presentEntities(spec);
+  const hasChat = spec.screens.some((s) => s.type === "chat");
+  const entities = [...presentEntities(spec), ...(hasChat ? chatEntities() : [])];
   return { spec, entities, cart: findCartSetup(spec, entities) };
 }
 
@@ -331,6 +333,8 @@ export function wechatPageFiles(screen: AppSpecScreen, context: WechatPageContex
     case "list":
     case "card_grid":
       return listFiles(screen, context);
+    case "chat":
+      return listFiles({ ...screen, entity: "chat_room" }, context);
     case "detail":
       return detailFiles(screen, context);
     case "form":

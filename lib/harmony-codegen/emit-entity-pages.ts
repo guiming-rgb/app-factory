@@ -1,0 +1,429 @@
+import type { AppSpec, AppSpecAction, AppSpecScreen } from "@/lib/app-spec/types";
+import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
+import {
+  chatEntities,
+  isUserDataEntity,
+  presentEntities,
+  seedRowsFor,
+  type PresentedEntity,
+  type SeedValue
+} from "@/lib/app-spec/entity-presentation";
+import { harmonyPageComponentName } from "./emit";
+
+/**
+ * 鸿蒙页面生成器。逻辑在模板的 runtime/ 里，生成物只声明绑定的实体和动作。
+ * 所有 Tab 放在 pages/Index 的 Tabs 里，其余屏幕各自是路由页。
+ */
+
+type CartSetup = {
+  cart: PresentedEntity;
+  order: PresentedEntity;
+  priceField: string;
+  quantityField: string;
+  totalField: string;
+  statusField?: string;
+  addressField?: string;
+  checkoutScreen: AppSpecScreen;
+  orderList?: AppSpecScreen;
+};
+
+export type HarmonyPageContext = {
+  spec: AppSpec;
+  entities: PresentedEntity[];
+  tabs: AppSpecScreen[];
+  cart?: CartSetup;
+};
+
+function quote(text: string): string {
+  return `'${text.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\n/g, "\\n")}'`;
+}
+
+function pascal(name: string): string {
+  return name.split(/[^a-z0-9]+/i).filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("");
+}
+
+function sameEntity(screen: AppSpecScreen, entity: PresentedEntity): boolean {
+  return screen.entity?.toLowerCase() === entity.name.toLowerCase();
+}
+
+function firstScreen(spec: AppSpec, entity: PresentedEntity, type: string): AppSpecScreen | undefined {
+  return spec.screens.find((s) => s.type === type && sameEntity(s, entity));
+}
+
+function findEntity(context: HarmonyPageContext, name?: string): PresentedEntity | undefined {
+  if (!name) return undefined;
+  return context.entities.find((e) => e.name.toLowerCase() === name.toLowerCase());
+}
+
+/** 非 Tab 屏幕的路由；Tab 屏幕切到 Index 的对应标签 */
+function screenRoute(screen: AppSpecScreen, context: HarmonyPageContext): string {
+  const tab = context.tabs.findIndex((s) => s.id === screen.id);
+  if (tab >= 0) return `pages/Index?tab=${tab}`;
+  return `pages/${harmonyPageComponentName(screen.id, 1)}`;
+}
+
+function screenById(id: string, context: HarmonyPageContext): AppSpecScreen | undefined {
+  return context.spec.screens.find((s) => s.id === id);
+}
+
+function findCartSetup(spec: AppSpec, entities: PresentedEntity[]): CartSetup | undefined {
+  const checkoutScreen = spec.screens.find((s) => s.type === "payment");
+  const cart = entities.find((e) => /cart|basket/.test(e.name.toLowerCase()));
+  const order = entities.find((e) => /order/.test(e.name.toLowerCase()) && e.priceField);
+  if (!checkoutScreen || !cart || !order || !cart.priceField || !order.priceField) return undefined;
+  const quantityField = cart.fields.find((f) => /^(qty|quantity|count)$/.test(f.name))?.name;
+  if (!quantityField) return undefined;
+  return {
+    cart,
+    order,
+    priceField: cart.priceField,
+    quantityField,
+    totalField: order.fields.find((f) => /^(total|total_price|amount)$/.test(f.name))?.name ?? order.priceField,
+    statusField: order.statusField,
+    addressField: order.fields.find((f) => f.name === "address")?.name,
+    checkoutScreen,
+    orderList: firstScreen(spec, order, "list")
+  };
+}
+
+export function buildHarmonyContext(spec: AppSpec): HarmonyPageContext {
+  const hasChat = spec.screens.some((s) => s.type === "chat");
+  const entities = [...presentEntities(spec), ...(hasChat ? chatEntities() : [])];
+  return { spec, entities, tabs: resolveTabScreens(spec), cart: findCartSetup(spec, entities) };
+}
+
+function seedLiteral(value: SeedValue): string {
+  if (typeof value === "string") return quote(value);
+  if (Array.isArray(value)) return `[${value.map(quote).join(", ")}]`;
+  if (typeof value === "object") return `daysFromNow(${value.daysFromNow})`;
+  return String(value);
+}
+
+function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): string {
+  const { spec } = context;
+  const fn = `entity${pascal(entity.name)}`;
+  const list = firstScreen(spec, entity, "list");
+  const detail = firstScreen(spec, entity, "detail");
+  const form = firstScreen(spec, entity, "form");
+  const pagePath = (screen?: AppSpecScreen) =>
+    screen && !context.tabs.some((t) => t.id === screen.id) ? screenRoute(screen, context) : "";
+  const fields = entity.fields.map((f) => {
+    const options = `[${f.options.map(quote).join(", ")}]`;
+    return `  e.fields.push(new FieldDef(${quote(f.name)}, ${quote(f.label)}, ${quote(f.kind)}, ${f.required}, ${quote(f.target ?? "")}, ${options}, ${f.inForm}))`;
+  });
+  const children = entity.children.map(
+    (c) => `  e.children.push(new EntityChild(${quote(c.table)}, ${quote(c.foreignKey)}, ${quote(c.label)}))`
+  );
+  const search = entity.fields
+    .filter((f) => f.kind === "text" || f.kind === "longText")
+    .map((f) => f.name)
+    .slice(0, 3);
+  return `function ${fn}(): EntityDef {
+  const e = new EntityDef()
+  e.table = ${quote(entity.table)}
+  e.label = ${quote(entity.label)}
+  e.titleField = ${quote(entity.titleField)}
+  e.subtitleField = ${quote(entity.subtitleField ?? "")}
+  e.imageField = ${quote(entity.imageField ?? "")}
+  e.priceField = ${quote(entity.priceField ?? "")}
+  e.statusField = ${quote(entity.statusField ?? "")}
+  e.dateField = ${quote(entity.dateField ?? "")}
+  e.detailPage = ${quote(pagePath(detail))}
+  e.formPage = ${quote(pagePath(form))}
+  e.listPage = ${quote(pagePath(list))}
+  e.searchFields = [${search.map(quote).join(", ")}]
+${[...fields, ...children].join("\n")}
+  return e
+}`;
+}
+
+function seedFunction(entity: PresentedEntity): string {
+  const fn = `seed${pascal(entity.name)}`;
+  if (isUserDataEntity(entity)) {
+    return `function ${fn}(): Array<Record<string, Object>> {
+  return []
+}`;
+  }
+  const rows = seedRowsFor(entity).map((row, index) => {
+    const pairs = Object.entries(row).map(([key, value]) => `${quote(key)}: ${seedLiteral(value)}`);
+    return `  const row${index}: Record<string, Object> = { ${pairs.join(", ")} }\n  rows.push(row${index})`;
+  });
+  return `function ${fn}(): Array<Record<string, Object>> {
+  const rows: Array<Record<string, Object>> = []
+${rows.join("\n")}
+  return rows
+}`;
+}
+
+function actionRoute(to: string, context: HarmonyPageContext): string {
+  const [target, query] = to.split("?");
+  if (target.startsWith("new:")) {
+    const entity = findEntity(context, target.slice(4));
+    if (!entity) throw new Error(`动作指向未声明的实体：${target}`);
+    const form = firstScreen(context.spec, entity, "form");
+    const base = form ? `${screenRoute(form, context)}?form=1` : `pages/EntityForm?table=${entity.table}`;
+    return query ? `${base}&${query}` : base;
+  }
+  const screen = screenById(target, context);
+  if (!screen) throw new Error(`动作指向未声明的屏幕：${target}`);
+  const route = screenRoute(screen, context);
+  if (!query) return route;
+  return `${route}${route.includes("?") ? "&" : "?"}${query}`;
+}
+
+function actionLines(action: AppSpecAction, context: HarmonyPageContext, index: number): string {
+  const name = `a${index}`;
+  const lines = [
+    `  const ${name} = new EntityAction()`,
+    `  ${name}.label = ${quote(action.label)}`,
+    `  ${name}.kind = ${quote(action.kind)}`
+  ];
+  const target = findEntity(context, action.entity);
+  if (target) lines.push(`  ${name}.target = ${quote(target.table)}`);
+  for (const [key, value] of Object.entries(action.values ?? {})) {
+    const literal = typeof value === "string" ? quote(value) : JSON.stringify(value);
+    lines.push(`  ${name}.values[${quote(key)}] = ${literal}`);
+  }
+  if (action.mergeOn) lines.push(`  ${name}.mergeOn = ${quote(action.mergeOn)}`);
+  if (action.increment) lines.push(`  ${name}.increment = ${quote(action.increment)}`);
+  if (action.to) lines.push(`  ${name}.route = ${quote(actionRoute(action.to, context))}`);
+  if (action.message) lines.push(`  ${name}.message = ${quote(action.message)}`);
+  if (action.confirm) lines.push(`  ${name}.confirm = ${quote(action.confirm)}`);
+  const when = Object.entries(action.when ?? {})[0];
+  if (when) {
+    lines.push(`  ${name}.whenField = ${quote(when[0])}`);
+    lines.push(`  ${name}.whenValue = ${quote(when[1])}`);
+  }
+  lines.push(`  list.push(${name})`);
+  return lines.join("\n");
+}
+
+function secondaryScreens(context: HarmonyPageContext): AppSpecScreen[] {
+  const { spec } = context;
+  const tabIds = new Set(context.tabs.map((s) => s.id));
+  return spec.screens
+    .filter((s) => !tabIds.has(s.id))
+    .filter((s) => !["detail", "tabRoot", "placeholder"].includes(s.type))
+    .filter((s) => !(context.cart && s.type === "payment"))
+    .filter((s) => {
+      if (s.type !== "form") return true;
+      const entity = findEntity(context, s.entity);
+      return !entity || !firstScreen(spec, entity, "list");
+    });
+}
+
+export function emitHarmonySchemaEts(context: HarmonyPageContext): string {
+  const { entities, spec } = context;
+  const actionCases = spec.screens
+    .filter((s) => (s.actions ?? []).length > 0)
+    .map((s) => `  if (screenId === ${quote(s.id)}) {
+${(s.actions ?? []).map((a, i) => actionLines(a, context, i)).join("\n")}
+  }`)
+    .join("\n");
+  const menu = secondaryScreens(context)
+    .map((s) => `    new MenuEntry(${quote(s.title)}, ${quote(screenRoute(s, context))}),`)
+    .join("\n");
+  const metrics = [...entities]
+    .sort((a, b) => Number(isUserDataEntity(a)) - Number(isUserDataEntity(b)))
+    .slice(0, 4)
+    .map((entity) => {
+      const list = firstScreen(spec, entity, "list");
+      return `    new DashboardMetric(${quote(`全部${entity.label}`)}, ${quote(entity.table)}, ${quote(list ? screenRoute(list, context) : "")}),`;
+    })
+    .join("\n");
+  return `import {
+  DashboardMetric, EntityAction, EntityChild, EntityDef, EntityRegistry, FieldDef, MenuEntry
+} from '../runtime/EntitySchema'
+
+function daysFromNow(days: number): string {
+  return new Date(Date.now() + days * 86400000).toISOString()
+}
+
+${entities.map((e) => entityFunction(e, context)).join("\n\n")}
+
+${entities.map(seedFunction).join("\n\n")}
+
+export function registerAppSchema(): void {
+${entities.map((e) => `  EntityRegistry.register(entity${pascal(e.name)}(), seed${pascal(e.name)}())`).join("\n")}
+}
+
+export function actionsFor(screenId: string): EntityAction[] {
+  const list: EntityAction[] = []
+${actionCases}
+  return list
+}
+
+export function menuEntries(): MenuEntry[] {
+  return [
+${menu}
+  ]
+}
+
+export function dashboardMetrics(): DashboardMetric[] {
+  return [
+${metrics}
+  ]
+}
+`;
+}
+
+/** 屏幕对应的运行时组件调用。source 决定列表过滤、详情 id 这些值从哪来 */
+function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: boolean): string {
+  const { spec } = context;
+  const refresh = "refreshKey: this.refreshKey";
+  const entity = findEntity(context, screen.type === "chat" ? "chat_room" : screen.entity);
+  if (screen.id === "profile") return "ProfileView({ entries: menuEntries() })";
+  switch (screen.type) {
+    case "list":
+    case "card_grid":
+    case "chat": {
+      if (!entity) throw new Error(`屏幕 ${screen.id} 没有绑定实体`);
+      const cart = context.cart;
+      const isCart = cart?.cart.name === entity.name;
+      const isOrder = cart?.order.name === entity.name;
+      const searchOnly = /search|搜索/.test(`${screen.id}${screen.title}`);
+      const args = [
+        `table: ${quote(entity.table)}`,
+        `title: ${quote(screen.title)}`,
+        `canCreate: ${!isCart && !isOrder && !searchOnly}`,
+        `rowActions: actionsFor(${quote(screen.id)})`,
+        refresh
+      ];
+      if (routed) args.push("whereField: routeParam('whereField')", "whereValue: routeParam('whereValue')");
+      if (isCart && cart) {
+        args.push(
+          `priceField: ${quote(cart.priceField)}`,
+          `quantityField: ${quote(cart.quantityField)}`,
+          `checkoutRoute: ${quote(screenRoute(cart.checkoutScreen, context))}`
+        );
+      }
+      return `EntityListView({ ${args.join(", ")} })`;
+    }
+    case "detail":
+      if (!entity) throw new Error(`屏幕 ${screen.id} 没有绑定实体`);
+      return `EntityDetailView({ table: ${quote(entity.table)}, itemId: routeParam('id'), actions: actionsFor(${quote(screen.id)}), ${refresh} })`;
+    case "form": {
+      if (!entity) throw new Error(`屏幕 ${screen.id} 没有绑定实体`);
+      const next = screen.then ? screenById(screen.then, context) : undefined;
+      return `EntityFormView({ table: ${quote(entity.table)}, itemId: routeParam('id'), initial: routeParams(), nextRoute: ${quote(next ? screenRoute(next, context) : "")} })`;
+    }
+    case "chart":
+    case "calendar":
+    case "kanban": {
+      if (!entity) throw new Error(`屏幕 ${screen.id} 没有绑定实体`);
+      const byDay = screen.type === "calendar";
+      const groupField = byDay
+        ? entity.dateField ?? "created_at"
+        : entity.statusField ?? entity.fields.find((f) => /category|type|group/.test(f.name))?.name ?? entity.titleField;
+      const valueField = screen.type === "chart"
+        ? entity.priceField ?? entity.fields.find((f) => f.kind === "integer" || f.kind === "decimal")?.name ?? ""
+        : "";
+      return `GroupedView({ table: ${quote(entity.table)}, groupField: ${quote(groupField)}, valueField: ${quote(valueField)}, byDay: ${byDay}, ${refresh} })`;
+    }
+    case "payment": {
+      const cart = context.cart;
+      if (cart) {
+        const orders = cart.orderList ? screenRoute(cart.orderList, context) : "";
+        return `CheckoutView({ cartTable: ${quote(cart.cart.table)}, orderTable: ${quote(cart.order.table)}, priceField: ${quote(cart.priceField)}, quantityField: ${quote(cart.quantityField)}, totalField: ${quote(cart.totalField)}, statusField: ${quote(cart.statusField ?? "")}, addressField: ${quote(cart.addressField ?? "")}, ordersRoute: ${quote(orders)} })`;
+      }
+      const table = context.entities.find((e) => /order|payment|transaction/.test(e.name.toLowerCase())) ?? context.entities[0];
+      return `PaymentView({ table: ${quote(table?.table ?? "")} })`;
+    }
+    case "game": {
+      const scores = context.entities.find((e) => /score/.test(e.name.toLowerCase()));
+      return `GameView({ scoreTable: ${quote(scores?.table ?? "")} })`;
+    }
+    default: {
+      const recent = findEntity(context, screen.entity) ?? context.entities[0];
+      return `DashboardView({ metrics: dashboardMetrics(), entries: menuEntries(), recentTable: ${quote(recent?.table ?? "")}, ${refresh} })`;
+    }
+  }
+}
+
+const VIEW_IMPORTS = `import {
+  CheckoutView, DashboardView, EntityDetailView, EntityFormView, EntityListView, GameView,
+  GroupedView, PaymentView, ProfileView
+} from '../runtime/EntityViews'
+import { routeParam, routeParams } from '../runtime/RouteParams'
+import { actionsFor, dashboardMetrics, menuEntries } from '../generated/AppSchema'`;
+
+export function emitHarmonyIndexEts(context: HarmonyPageContext): string {
+  const contents = context.tabs
+    .map((screen) => `      TabContent() {
+        ${viewCall(screen, context, false)}
+      }.tabBar(${quote(screen.title)})`)
+    .join("\n");
+  return `${VIEW_IMPORTS}
+
+@Entry
+@Component
+struct Index {
+  @State refreshKey: number = 0
+  private controller: TabsController = new TabsController()
+
+  onPageShow(): void {
+    this.refreshKey += 1
+    const tab = routeParam('tab')
+    if (tab.length > 0) this.controller.changeIndex(Number(tab))
+  }
+
+  build() {
+    Tabs({ barPosition: BarPosition.End, controller: this.controller }) {
+${contents}
+    }
+    .barMode(BarMode.Fixed)
+    .onChange(() => {
+      this.refreshKey += 1
+    })
+  }
+}
+`;
+}
+
+function routedPage(component: string, title: string, body: string): string {
+  return `${VIEW_IMPORTS}
+
+@Entry
+@Component
+struct ${component} {
+  @State refreshKey: number = 0
+
+  onPageShow(): void {
+    this.refreshKey += 1
+  }
+
+  build() {
+    Column() {
+      Text(${quote(title)}).fontSize(20).fontWeight(FontWeight.Bold).width('100%').padding(16)
+      Column() {
+        ${body}
+      }.layoutWeight(1).width('100%')
+    }.width('100%').height('100%')
+  }
+}
+`;
+}
+
+export function emitHarmonyScreenPage(screen: AppSpecScreen, context: HarmonyPageContext): { component: string; source: string } {
+  const component = harmonyPageComponentName(screen.id, 1);
+  return { component, source: routedPage(component, screen.title, viewCall(screen, context, true)) };
+}
+
+/** 没有声明专门页面的实体走这三个通用页，表名从路由参数取 */
+export function emitGenericHarmonyPages(): Array<{ component: string; source: string }> {
+  const refresh = "refreshKey: this.refreshKey";
+  return [
+    {
+      component: "EntityList",
+      source: routedPage("EntityList", "列表", `EntityListView({ table: routeParam('table'), title: '', whereField: routeParam('whereField'), whereValue: routeParam('whereValue'), ${refresh} })`)
+    },
+    {
+      component: "EntityDetail",
+      source: routedPage("EntityDetail", "详情", `EntityDetailView({ table: routeParam('table'), itemId: routeParam('id'), ${refresh} })`)
+    },
+    {
+      component: "EntityForm",
+      source: routedPage("EntityForm", "编辑", "EntityFormView({ table: routeParam('table'), itemId: routeParam('id'), initial: routeParams() })")
+    }
+  ];
+}
