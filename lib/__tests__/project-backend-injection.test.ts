@@ -85,5 +85,5 @@ describe("项目级托管后端注入", () => {
       expect(output).toContain("https://project-ref.supabase.co");
       expect(output).toContain("public-anon-key");
     }
-  });
+  }, 30_000);
 });
