@@ -42,8 +42,6 @@ vi.mock("@/lib/logger", () => ({
 }));
 
 import { qualityGateBadges } from "@/lib/codegen/format-run-quality";
-import { emitHarmonyPayment } from "@/lib/harmony-codegen/emit-extended";
-import { emitWechatPaymentJs } from "@/lib/wechat-codegen/emit-extended";
 
 describe("第一批核心交付修复", () => {
   beforeEach(() => {
@@ -163,18 +161,6 @@ describe("第一批核心交付修复", () => {
       label: "未经编译验证（compile skipped）",
       tone: "warn",
     });
-  });
-
-  it("pending 支付订单不宣称支付成功", () => {
-    const code = emitWechatPaymentJs();
-    expect(code).toContain('status:"pending"');
-    expect(code).toContain("订单已创建，待支付通道确认");
-    expect(code).not.toContain('title:"支付成功"');
-
-    const harmonyCode = emitHarmonyPayment();
-    expect(harmonyCode).toContain('status: "pending"');
-    expect(harmonyCode).toContain("订单已创建，待支付通道确认");
-    expect(harmonyCode).not.toContain("支付成功");
   });
 
   it("真实微信 requestPayment 成功分支仍可显示支付成功", () => {

@@ -116,7 +116,7 @@ ${verify}    expect(id, isNotEmpty);
 
 function checkoutTest(context: PageContext): string {
   const cart = context.cart;
-  if (!cart) return "";
+  if (!cart) return amountPaymentTest(context);
   const address = cart.addressField
     ? `    await tester.enterText(find.widgetWithText(TextField, "收货地址"), "测试地址");\n`
     : "";
@@ -136,6 +136,45 @@ ${address}    await tester.tap(find.text("提交订单"));
     expect(await countRows(tester, ${entityConst(cart.order)}), orders + 1);
     expect(await countRows(tester, ${entityConst(cart.cart)}), 0);
   });`;
+}
+
+function amountPaymentTest(context: PageContext): string {
+  const screen = context.spec.screens.find((s) => s.type === "payment");
+  if (!screen) return "";
+  const order = context.entities.find((e) => /order|payment|transaction/.test(e.name.toLowerCase()) && e.priceField);
+  if (!order) return "";
+  const orders = context.spec.screens.find((s) => s.type === "list" && s.entity?.toLowerCase() === order.name.toLowerCase());
+  const paymentRoute = quote(routePath(screen.id));
+  const status = order.statusField
+    ? `    expect(created[${quote(order.statusField)}], "unpaid");\n`
+    : "";
+  const destination = orders
+    ? `    expect(router.state.uri.path, ${quote(routePath(orders.id))});\n`
+    : `    expect(router.state.uri.path, ${paymentRoute});\n    expect(tester.widget<TextField>(amountInput).controller!.text, isEmpty);\n`;
+  return `  testWidgets("金额下单拒绝无效数值并生成订单", (tester) async {
+    final router = await boot(tester);
+    final before = await countRows(tester, ${entityConst(order)});
+    unawaited(openRouteWith(router, ${paymentRoute}));
+    await settle(tester);
+    final amountInput = find.widgetWithText(TextField, "金额");
+    for (final invalid in [List.filled(400, "9").join(), "Infinity", "NaN"]) {
+      await tester.enterText(amountInput, invalid);
+      await tester.tap(find.text("创建订单"));
+      await settle(tester);
+      expect(find.text("请输入有效金额"), findsOneWidget);
+      expect(await countRows(tester, ${entityConst(order)}), before);
+      expect(router.state.uri.path, ${paymentRoute});
+    }
+    await tester.enterText(amountInput, "12.34");
+    await tester.tap(find.text("创建订单"));
+    await settle(tester);
+    expect(find.textContaining("创建失败"), findsNothing);
+    expect(await countRows(tester, ${entityConst(order)}), before + 1);
+    final saved = await tester.runAsync(() => AppRepository.list(${entityConst(order)}, limit: 1));
+    expect(saved, hasLength(1));
+    final created = saved!.single;
+    expect(created[${quote(order.priceField ?? "amount")}], 12.34);
+${status}${destination}  });`;
 }
 
 function sortTest(screen: AppSpecScreen, context: PageContext): string {

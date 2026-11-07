@@ -330,8 +330,11 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
         const orders = cart.orderList ? screenRoute(cart.orderList, context) : "";
         return `CheckoutView({ cartTable: ${quote(cart.cart.table)}, orderTable: ${quote(cart.order.table)}, priceField: ${quote(cart.priceField)}, quantityField: ${quote(cart.quantityField)}, totalField: ${quote(cart.totalField)}, statusField: ${quote(cart.statusField ?? "")}, addressField: ${quote(cart.addressField ?? "")}, ordersRoute: ${quote(orders)} })`;
       }
-      const table = context.entities.find((e) => /order|payment|transaction/.test(e.name.toLowerCase())) ?? context.entities[0];
-      return `PaymentView({ table: ${quote(table?.table ?? "")} })`;
+      const order = context.entities.find((e) => /order|payment|transaction/.test(e.name.toLowerCase()) && e.priceField);
+      if (!order) throw new Error("支付屏幕没有可写入的订单实体");
+      const list = context.spec.screens.find((s) => s.type === "list" && s.entity?.toLowerCase() === order.name.toLowerCase());
+      const orders = list ? screenRoute(list, context) : "";
+      return `PaymentView({ table: ${quote(order.table)}, amountField: ${quote(order.priceField ?? "amount")}, statusField: ${quote(order.statusField ?? "")}, ordersRoute: ${quote(orders)} })`;
     }
     case "game": {
       const scores = context.entities.find((e) => /score/.test(e.name.toLowerCase()));
@@ -345,7 +348,7 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
 }
 
 const VIEW_IMPORTS = `import {
-  ChatRoomsView, ChatRoomView, CheckoutView, DashboardView, EntityDetailView, EntityFormView, EntityListView, GameView,
+  CheckoutView, DashboardView, EntityDetailView, EntityFormView, EntityListView, GameView,
   GroupedView, PaymentView, ProfileView
 } from '../runtime/EntityViews'
 import { routeParam, routeParams } from '../runtime/RouteParams'
@@ -357,7 +360,7 @@ export function emitHarmonyIndexEts(context: HarmonyPageContext): string {
         ${viewCall(screen, context, false)}
       }.tabBar(${quote(screen.title)})`)
     .join("\n");
-  return `${VIEW_IMPORTS}
+  return `${viewImports(contents)}
 
 @Entry
 @Component
@@ -384,8 +387,14 @@ ${contents}
 `;
 }
 
+/** ChatViews.ets 只在有聊天的 App 里，别的页面不能引用它 */
+function viewImports(body: string): string {
+  if (!body.includes("ChatRoom")) return VIEW_IMPORTS;
+  return `import { ChatRoomsView, ChatRoomView } from '../runtime/ChatViews'\n${VIEW_IMPORTS}`;
+}
+
 function routedPage(component: string, title: string, body: string): string {
-  return `${VIEW_IMPORTS}
+  return `${viewImports(body)}
 
 @Entry
 @Component

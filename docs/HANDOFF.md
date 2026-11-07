@@ -1,8 +1,9 @@
 # HANDOFF — App 生产工厂接力单
 
-> **最后更新**：2026-08-23（Phase 0 研究/战略/一线比对，已落地）
-> **审计待办真源**：[audit-merged-checklist-2026-07-05.md](./audit-merged-checklist-2026-07-05.md)
-> **审计报告**：[audit-2026-07-05-v3.md](./audit-2026-07-05-v3.md) · [audit-2026-07-05-supplement.md](./audit-2026-07-05-supplement.md)
+> **最后更新**：2026-11-06（全链条审视：三栈实体运行时，分支 `audit/2026-11-05-full-chain`，未合并）
+> **当前唯一进度依据**：[继续审计-唯一依据.md](../../审核输出/继续审计-唯一依据.md)；完整上下文见 [2026-11-06-Codex工作交接单.md](../../审核输出/2026-11-06-Codex工作交接单.md)。
+> **历史审计待办**：[audit-merged-checklist-2026-07-05.md](./audit-merged-checklist-2026-07-05.md)
+> **历史审计报告**：[audit-2026-07-05-v3.md](./audit-2026-07-05-v3.md) · [audit-2026-07-05-supplement.md](./audit-2026-07-05-supplement.md)
 > **配套**：[ONE_PAGER.md](./ONE_PAGER.md) · [产品路径一览.md](./产品路径一览.md) · [Claude共享记忆-总索引.md](./Claude共享记忆-总索引.md)
 
 ## 当前产品契约（2026-07-11）
@@ -12,6 +13,8 @@
 - **验证边界**：鸿蒙仅结构验证；微信/Flutter 编译依赖环境，可能诚实标为 `skipped`，不得显示为 build passed。
 - **发行边界**：需要平台账号、AppID/包名、签名、商店资料、隐私合规及支付/后端配置；不承诺零改动一键上架。
 - **OPEN**：真实支付端到端确认与商户配置；鸿蒙 `hvigor`/DevEco 编译门禁。
+- **生成架构（2026-11-06）**：三栈都使用模板中的实体运行时，生成的页面是声明式配置，页面与 DDL 的表和字段均来自 Spec；没配 Supabase 时走本地存储。行业列表、详情、表单页不再使用（此前检查发现它们用的 67 张表里 26 张不在 DDL 里）。业务流程写在 `lib/app-spec/template-flows.ts`，Spec 字段 `screen.actions`、`screen.then`、`screen.sort`、`entity.public`、`entity.catalog`。
+- **门禁（2026-11-06）**：`verify:generated:strict` 对 43 个规格三栈检查，Flutter 真实运行流程测试，微信用模拟 wx 真实执行页面逻辑，鸿蒙只有结构和 ArkTS 规则。`verify:ddl` 在 PGlite 上真实执行迁移并用多身份验证 RLS。门禁全绿不等于产品合格，上线判断还要看截图和读流程。
 
 ## 历史进度（勾选记录；不代表当前发行就绪）
 

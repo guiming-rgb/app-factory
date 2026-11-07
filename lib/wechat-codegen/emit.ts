@@ -1,5 +1,4 @@
 import type { AppSpec, AppSpecScreen } from "@/lib/app-spec/types";
-import { resolveEntityForScreen } from "@/lib/app-spec/entity-scaffold";
 import { resolveCodegenScreens } from "@/lib/app-spec/resolve-codegen-screens";
 import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
 import { isListScreen } from "@/lib/app-spec/resolve-list-screen";
@@ -126,14 +125,6 @@ export function listScreenFromSpec(spec: AppSpec): AppSpecScreen | undefined {
   );
 }
 
-export function patchIndexWxml(content: string, title: string): string {
-  const safe = title.replace(/</g, "").slice(0, 80);
-  return content.replace(
-    /<view class="empty">[^<]*<\/view>/,
-    `<view class="empty">${safe} — 列表占位（App Spec 生成）</view>`
-  );
-}
-
 export function patchIndexJsonTitle(
   content: string,
   title: string
@@ -158,44 +149,6 @@ export function patchProjectConfigName(
     json.appid = appId.trim();
   }
   return JSON.stringify(json, null, 2) + "\n";
-}
-
-export function emitGeneratedPageWxml(
-  screen: AppSpecScreen,
-  spec?: AppSpec
-): string {
-  const title = screen.title.replace(/</g, "");
-  const safeId = screen.id.replace(/</g, "");
-  if (spec) {
-    const entity = resolveEntityForScreen(spec, screen);
-    if (entity && screen.type === "detail") {
-      const fields = entity.fields
-        .slice(0, 6)
-        .map((f) => `<view class="muted">${f.name}: ${f.type}</view>`)
-        .join("\n      ");
-      return `<view class="page">
-  <view class="card">
-    <view class="todo-title">${title}</view>
-    <view class="muted">${entity.name} 详情 · Spec 字段</view>
-  </view>
-  <view class="card">
-    ${fields}
-    <view class="muted">接 Backend 后可绑定真实数据</view>
-  </view>
-</view>
-`;
-    }
-  }
-  return `<view class="page">
-  <view class="card">
-    <view class="empty">${title} — 占位（App Spec: ${safeId}）</view>
-  </view>
-</view>
-`;
-}
-
-export function emitGeneratedPageJs(): string {
-  return "Page({});\n";
 }
 
 export function emitGeneratedPageJson(screen: AppSpecScreen): string {

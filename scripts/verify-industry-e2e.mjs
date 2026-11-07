@@ -7,6 +7,7 @@ import { existsSync, readFileSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { rm } from "fs/promises";
+import { runWechatFlows } from "./lib/wechat-flow-check.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
@@ -168,7 +169,9 @@ async function main() {
       }
       if (ind === "payment") {
         const payJs = readFileSync(join(wResult.outputDir, "pages", "checkout", "checkout.js"), "utf8");
-        check("微信 paymentService", payJs.includes("paymentService"));
+        check("微信 金额下单页走运行时", payJs.includes("amountPaymentPage"));
+        const flowErrors = await runWechatFlows(wResult.outputDir);
+        check("微信 金额下单流程", flowErrors.length === 0, flowErrors.join("; "));
       }
       await rm(wResult.outputDir.split("/").slice(0, -1).join("/"), { recursive: true, force: true }).catch(() => {});
     } catch (e) {

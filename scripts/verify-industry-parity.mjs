@@ -15,6 +15,7 @@ import { rm } from "fs/promises";
 import { spawnSync } from "child_process";
 
 import { ALL_INDUSTRIES, buildIndustrySpec } from "./lib/app-fixtures.mjs";
+import { runWechatFlows } from "./lib/wechat-flow-check.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
@@ -31,6 +32,10 @@ const buildSpec = (industry) => buildIndustrySpec(industry, "parity");
 
 function ok(label, detail = "") { console.log(`  ✓ ${label}${detail ? " — " + detail : ""}`); passed++; }
 function fail(label, detail = "") { console.error(`  ✗ ${label}${detail ? " — " + detail : ""}`); failed++; }
+function check(label, condition, detail = "") {
+  if (condition) ok(label, detail);
+  else fail(label, detail);
+}
 
 
 
@@ -94,17 +99,11 @@ async function main() {
       const fDir = fResult.outputDir;
       // 验证行业模板被拷贝
       const fFeatureDir = join(fDir, "lib", "features", ind);
-      const hasFeatureDir = existsSync(fFeatureDir);
-      if (hasFeatureDir) {
-        ok("  行业模板存在", ind);
-      }
+      check("  行业模板存在", existsSync(fFeatureDir), ind);
       // 验证 app_router 引用行业组件
       const routerFile = join(fDir, "lib", "router", "app_router.dart");
-      if (existsSync(routerFile)) {
-        const routerContent = readFileSync(routerFile, "utf8");
-        // 简单验证：router 包含页面导入
-        ok("  router 含 imports", routerContent.includes("import"));
-      }
+      const routerContent = readFileSync(routerFile, "utf8");
+      check("  router 含 imports", routerContent.includes("import"));
       // 清理
       const fTmpRoot = fDir.split("/").slice(0, -1).join("/");
       await rm(fTmpRoot, { recursive: true, force: true }).catch(() => {});
@@ -119,24 +118,22 @@ async function main() {
       const wDir = wResult.outputDir;
       // 验证 industry.json 存在且正确
       const indJsonPath = join(wDir, "industry.json");
-      if (existsSync(indJsonPath)) {
-        const indJson = JSON.parse(readFileSync(indJsonPath, "utf8"));
-        ok("  industry.json", indJson.industry);
-      }
-      // 验证 service 引用 — 搜索 pages/ 下是否有 require("../../services/industry")
+      const indJson = JSON.parse(readFileSync(indJsonPath, "utf8"));
+      check("  industry.json", indJson.industry === ind, indJson.industry);
+      // 实体页面走共享运行时，游戏等专用页面仍可引用行业服务。
       const pagesDir = join(wDir, "pages");
-      if (existsSync(pagesDir)) {
-        const hasServiceRef = grepDir(pagesDir, "services/industry");
-        ok("  pages 引用 industry service", hasServiceRef ? "✓" : "未检测到（可能无 form 页）");
-      }
+      check("  pages 引用运行时或行业服务",
+        grepDir(pagesDir, "utils/entity-page") || grepDir(pagesDir, "services/industry"));
       // 验证 game/payment 页面产物
       if (ind === "game") {
         const gameJs = readFileSync(join(wDir, "pages", "play", "play.js"), "utf8");
-        ok("  game JS 含 gameService", gameJs.includes("gameService"));
+        check("  game JS 含 gameService", gameJs.includes("gameService"));
       }
       if (ind === "payment") {
         const payJs = readFileSync(join(wDir, "pages", "checkout", "checkout.js"), "utf8");
-        ok("  payment JS 含 paymentService", payJs.includes("paymentService"));
+        check("  payment JS 走金额下单运行时", payJs.includes("amountPaymentPage"));
+        const flowErrors = await runWechatFlows(wDir);
+        check("  payment 金额下单流程", flowErrors.length === 0, flowErrors.join("; "));
       }
       // 清理
       const wTmpRoot = wDir.split("/").slice(0, -1).join("/");
@@ -152,10 +149,8 @@ async function main() {
       const hDir = hResult.outputDir;
       // 验证 IndustryServices.ets 存在
       const servicesPath = join(hDir, "entry/src/main/ets/services/IndustryServices.ets");
-      if (existsSync(servicesPath)) {
-        const svcContent = readFileSync(servicesPath, "utf8");
-        ok("  IndustryServices.ets", `含 ${ind}Service=${svcContent.includes(ind + "Service")}`);
-      }
+      const svcContent = readFileSync(servicesPath, "utf8");
+      check("  IndustryServices.ets", svcContent.includes(ind + "Service"), ind + "Service");
       // 验证 game/payment 页面有 service import
       if (ind === "game" || ind === "payment") {
         const pagesDir = join(hDir, "entry/src/main/ets/pages");
@@ -210,39 +205,19 @@ async function main() {
     }
   }
 
-  // ── 最终矩阵源头验证 ──
-  console.log("\n── 源头文件验证 ──\n");
-  const dartEmit = readFileSync(join(ROOT, "lib/flutter-codegen/dart-emit.ts"), "utf8");
-  ok("pageWidgetRef → detectIndustry", dartEmit.includes("detectIndustry"));
-  ok("pageWidgetRef → resolveIndustryPageRef", dartEmit.includes("resolveIndustryPageRef"));
-
-  const indRef = readFileSync(join(ROOT, "lib/flutter-codegen/industry-page-ref.ts"), "utf8");
-  ok("INDUSTRY_PAGE_CLASSES 覆盖 19 行业", Object.keys(
-    { finance:1,crm:1,fitness:1,ecommerce:1,education:1,social:1,food:1,hotel:1,recruitment:1,property:1,video:1,weather:1,sports:1,photo:1,dating:1,medical:1,blog:1,game:1,payment:1 }
-  ).every(k => indRef.includes(k)));
-
-  const wxExt = readFileSync(join(ROOT, "lib/wechat-codegen/emit-extended.ts"), "utf8");
-  ok("微信 game JS 调用 gameService", wxExt.includes("gameService"));
-  ok("微信 payment JS 调用 paymentService", wxExt.includes("paymentService"));
-
-  const detailEmit = readFileSync(join(ROOT, "lib/wechat-codegen/emit-entity-detail.ts"), "utf8");
-  ok("微信 detail emit 含 industry require", detailEmit.includes("wechatIndustryRequireLine"));
-  ok("微信 detail emit 含 .get(", detailEmit.includes(".get("));
-
-  const hExt = readFileSync(join(ROOT, "lib/harmony-codegen/emit-extended.ts"), "utf8");
-  ok("鸿蒙 game emit 含 IndustryServices import", hExt.includes("import { gameService }"));
-  ok("鸿蒙 payment emit 含 IndustryServices import", hExt.includes("import { paymentService }"));
-
-  const hServices = readFileSync(join(ROOT, "lib/harmony-codegen/emit-industry-services.ts"), "utf8");
-  ok("鸿蒙 IndustryServices 含 gameService", hServices.includes("gameService"));
-  ok("鸿蒙 IndustryServices 含 paymentService", hServices.includes("paymentService"));
+  // 服务名由配置动态生成，验证 emitter 输出而非源码中的字面量。
+  console.log("\n── 行业服务生成验证 ──\n");
+  const { emitHarmonyIndustryServicesEts } = await import("../lib/harmony-codegen/emit-industry-services.ts");
+  const hServices = emitHarmonyIndustryServicesEts("game");
+  check("鸿蒙 IndustryServices 含 gameService", hServices.includes("gameService"));
+  check("鸿蒙 IndustryServices 含 paymentService", hServices.includes("paymentService"));
 
   // ── 能力矩阵 doc 验证 ──
   console.log("\n── 文档状态验证 ──\n");
   const matrix = readFileSync(join(ROOT, "docs/模板能力矩阵.md"), "utf8");
-  ok("矩阵版本 v4", matrix.includes("v4"));
-  ok("矩阵 game 微信 ✅ 脚手架", matrix.includes("game") && matrix.includes("✅ 脚手架"));
-  ok("矩阵 payment 鸿蒙 ✅ 脚手架", matrix.includes("payment") && matrix.includes("✅ 脚手架"));
+  check("矩阵版本 v4", matrix.includes("v4"));
+  check("矩阵 game 微信 ✅ 脚手架", matrix.includes("game") && matrix.includes("✅ 脚手架"));
+  check("矩阵 payment 鸿蒙 ✅ 脚手架", matrix.includes("payment") && matrix.includes("✅ 脚手架"));
 
   console.log(`\n══ 结果: ${passed} 通过 / ${failed} 失败 ══`);
   if (failed) process.exit(1);

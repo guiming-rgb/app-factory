@@ -64,6 +64,9 @@ export async function generateHarmonyProject(
   const outRoot = await fs.mkdtemp(path.join(os.tmpdir(), "app-factory-harmony-"));
   const appDir = path.join(outRoot, bundleName);
   await copyTemplate(appDir);
+  if (!spec.screens.some((s) => s.type === "chat")) {
+    await fs.rm(path.join(appDir, "entry/src/main/ets/runtime/ChatViews.ets"));
+  }
 
   const { emitHarmonyIndustryServicesEts } = await import("./emit-industry-services");
   const servicesDir = path.join(appDir, "entry/src/main/ets/services");

@@ -262,7 +262,7 @@ class _EntityPaymentViewState extends State<EntityPaymentView> {
 
   Future<void> _submit() async {
     final amount = double.tryParse(_amount.text.trim());
-    if (amount == null || amount <= 0) {
+    if (amount == null || !amount.isFinite || amount <= 0) {
       setState(() => _error = "请输入有效金额");
       return;
     }

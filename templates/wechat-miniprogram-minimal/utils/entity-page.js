@@ -405,10 +405,50 @@ function checkoutPage(config) {
         await store.insert(this.order, values);
         for (const row of this.rawRows) await store.remove(this.cart, row.id);
         wx.showToast({ title: "订单已提交", icon: "success" });
-        if (config.ordersPage) wx.redirectTo({ url: `/${config.ordersPage}` });
+        if (config.ordersPage) replacePage(config.ordersPage);
         else wx.navigateBack();
       } catch (error) {
         this.setData({ error: `提交失败：${error.message}` });
+      } finally {
+        this.setData({ saving: false });
+      }
+    }
+  };
+}
+
+/** tabBar 页面不能 redirectTo */
+function replacePage(page) {
+  if (schema.tabPages.includes(page)) wx.switchTab({ url: `/${page}` });
+  else wx.redirectTo({ url: `/${page}` });
+}
+
+/** 没有购物车的 App：输入金额直接下单 */
+function amountPaymentPage(config) {
+  return {
+    data: { amount: "", saving: false, error: "" },
+    onLoad() {
+      this.order = schema.entities[config.order];
+      setTitle(config.title);
+    },
+    onAmountInput(event) {
+      this.setData({ amount: event.detail.value });
+    },
+    async onSubmit() {
+      const amount = Number(this.data.amount);
+      if (!Number.isFinite(amount) || !(amount > 0)) {
+        this.setData({ error: "请输入有效金额" });
+        return;
+      }
+      this.setData({ saving: true, error: "" });
+      try {
+        const values = { [config.amountField]: amount };
+        if (config.statusField) values[config.statusField] = "unpaid";
+        await store.insert(this.order, values);
+        wx.showToast({ title: "订单已创建", icon: "success" });
+        if (config.ordersPage) replacePage(config.ordersPage);
+        else this.setData({ amount: "" });
+      } catch (error) {
+        this.setData({ error: `创建失败：${error.message}` });
       } finally {
         this.setData({ saving: false });
       }
@@ -558,5 +598,6 @@ function chatRoomPage() {
 }
 
 module.exports = {
-  listPage, detailPage, formPage, dashboardPage, checkoutPage, groupedPage, chatRoomsPage, chatRoomPage, firstImage
+  listPage, detailPage, formPage, dashboardPage, checkoutPage, amountPaymentPage, groupedPage,
+  chatRoomsPage, chatRoomPage, firstImage
 };

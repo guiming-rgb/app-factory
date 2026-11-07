@@ -10,6 +10,14 @@ function installRuntime(appDir) {
   const storage = new Map();
   const nav = [];
   const toasts = [];
+  // tabBar 页面只能 switchTab，navigateTo 和 redirectTo 在真机上会失败
+  const appJson = JSON.parse(readFileSync(join(appDir, "app.json"), "utf8"));
+  const tabs = new Set((appJson.tabBar?.list ?? []).map((tab) => tab.pagePath));
+  const misused = [];
+  const pushPage = (options) => {
+    if (tabs.has(routeTarget(options.url))) misused.push(options.url);
+    nav.push(options.url);
+  };
   globalThis.wx = {
     getStorageSync: (key) => (storage.has(key) ? JSON.parse(storage.get(key)) : ""),
     setStorageSync: (key, value) => storage.set(key, JSON.stringify(value)),
@@ -19,8 +27,8 @@ function installRuntime(appDir) {
     showModal: (options) => options.success?.({ confirm: true }),
     setNavigationBarTitle: () => {},
     stopPullDownRefresh: () => {},
-    navigateTo: (options) => nav.push(options.url),
-    redirectTo: (options) => nav.push(options.url),
+    navigateTo: pushPage,
+    redirectTo: pushPage,
     switchTab: (options) => nav.push(options.url),
     navigateBack: () => nav.push("back"),
     request: () => {
@@ -33,7 +41,7 @@ function installRuntime(appDir) {
     captured = options;
   };
   const load = createRequire(join(appDir, "app.js"));
-  return { load, nav, toasts, take: () => captured };
+  return { load, nav, misused, toasts, take: () => captured };
 }
 
 /** 把 Page 配置变成可调用的实例，setData 支持 a[0].b 路径 */
@@ -83,6 +91,9 @@ export async function runWechatFlows(appDir) {
       if (!appJson.pages.includes(target)) errors.push(`${label} 跳到未注册页面：${target}`);
     }
     runtime.nav.length = 0;
+    for (const url of runtime.misused.splice(0)) {
+      errors.push(`${label} 用 navigateTo 或 redirectTo 打开 tabBar 页面：${url}`);
+    }
   };
 
   // 打开每个页面。require 有缓存，Page 只在首次加载时注册，要清掉
@@ -115,6 +126,34 @@ export async function runWechatFlows(appDir) {
       if (page.data.error) errors.push(`${pagePath} 加载失败：${page.data.error}`);
     } catch (error) {
       errors.push(`${pagePath} 打开时抛错：${error.message}`);
+    }
+  }
+
+  const paymentScreen = spec.screens.find((s) => s.type === "payment");
+  const paymentPath = paymentScreen && appJson.pages.find((p) => p.endsWith(`/${paymentScreen.id}`));
+  if (paymentPath) {
+    try {
+      const page = await reload(paymentPath, {});
+      if (page.onAmountInput) {
+        for (const invalid of [
+          { label: "Infinity", value: "Infinity" },
+          { label: "超长数字串", value: "9".repeat(400) },
+        ]) {
+          const beforeInvalid = await store.count(page.order);
+          page.onAmountInput(event({}, invalid.value));
+          await page.onSubmit();
+          if (!page.data.error) errors.push(`金额下单未拒绝${invalid.label}`);
+          if ((await store.count(page.order)) !== beforeInvalid) errors.push(`非法金额${invalid.label}写入了订单`);
+        }
+        const before = await store.count(page.order);
+        page.onAmountInput(event({}, "12.5"));
+        await page.onSubmit();
+        if (page.data.error) errors.push(`金额下单失败：${page.data.error}`);
+        if ((await store.count(page.order)) !== before + 1) errors.push("金额下单没有写入订单");
+        checkNav("金额下单后");
+      }
+    } catch (error) {
+      errors.push(`金额下单抛错：${error.message}`);
     }
   }
 

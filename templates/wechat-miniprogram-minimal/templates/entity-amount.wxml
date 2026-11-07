@@ -1,0 +1,9 @@
+<view class="entity-form">
+  <view class="entity-form-item">
+    <view class="entity-field-label">金额（元）</view>
+    <input class="entity-input" type="digit" value="{{amount}}" bindinput="onAmountInput" />
+  </view>
+  <view class="entity-subtitle">未接入在线支付，提交后订单状态为待支付</view>
+  <view class="entity-error" wx:if="{{error}}">{{error}}</view>
+  <button class="entity-submit" type="primary" loading="{{saving}}" bindtap="onSubmit">创建订单</button>
+</view>

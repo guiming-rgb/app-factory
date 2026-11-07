@@ -310,9 +310,31 @@ function groupedFiles(screen: AppSpecScreen, context: WechatPageContext): Wechat
   };
 }
 
-function checkoutFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPageFiles | null {
+function amountPaymentFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPageFiles {
+  const order = context.entities.find((e) => /order|payment|transaction/.test(e.name.toLowerCase()) && e.priceField);
+  if (!order) throw new Error("支付屏幕没有可写入的订单实体");
+  return {
+    path: wechatPagePath(screen.id),
+    title: screen.title,
+    wxml: include("amount"),
+    js: page("amountPaymentPage", {
+      title: screen.title,
+      order: order.name.toLowerCase(),
+      amountField: order.priceField,
+      statusField: order.statusField,
+      ordersPage: orderListPage(order, context)
+    })
+  };
+}
+
+function orderListPage(order: PresentedEntity, context: WechatPageContext): string | undefined {
+  const list = firstScreen(context.spec, order, "list");
+  return list ? wechatPagePath(list.id) : undefined;
+}
+
+function checkoutFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPageFiles {
   const cart = context.cart;
-  if (!cart) return null;
+  if (!cart) return amountPaymentFiles(screen, context);
   return {
     path: wechatPagePath(screen.id),
     title: screen.title,

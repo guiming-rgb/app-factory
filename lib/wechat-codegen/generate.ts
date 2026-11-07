@@ -43,7 +43,7 @@ async function copyTemplate(destDir: string): Promise<void> {
   await fs.cp(TEMPLATE_DIR, destDir, { recursive: true });
 }
 
-/** 游戏、引导页和没有购物车的支付页有专门的生成器 */
+/** 游戏和引导页有专门的生成器 */
 async function writeSpecialPage(appDir: string, screen: AppSpecScreen): Promise<void> {
   const pagePath = wechatPagePath(screen.id);
   const fileBase = path.join(appDir, pagePath);
@@ -51,8 +51,7 @@ async function writeSpecialPage(appDir: string, screen: AppSpecScreen): Promise<
   const ext = await import("./emit-extended");
   const content = {
     onboarding: { wxml: ext.emitWechatOnboardingWxml(), js: ext.emitWechatOnboardingJs(), wxss: ext.emitWechatChartOnboardingWxss() },
-    game: { wxml: ext.emitWechatGameWxml(), js: ext.emitWechatGameJs(), wxss: ext.emitWechatGamePaymentWxss() },
-    payment: { wxml: ext.emitWechatPaymentWxml(), js: ext.emitWechatPaymentJs(), wxss: ext.emitWechatGamePaymentWxss() }
+    game: { wxml: ext.emitWechatGameWxml(), js: ext.emitWechatGameJs(), wxss: ext.emitWechatGamePaymentWxss() }
   }[screen.type];
   if (!content) throw new Error(`屏幕类型没有生成器：${screen.type}`);
   await fs.writeFile(`${fileBase}.wxml`, content.wxml, "utf8");
