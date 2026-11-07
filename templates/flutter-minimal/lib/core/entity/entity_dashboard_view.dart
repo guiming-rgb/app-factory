@@ -5,17 +5,15 @@ import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
 import "entity_navigation.dart";
 import "entity_schema.dart";
-import "entity_statistics.dart";
 
 class DashboardMetric {
   const DashboardMetric({
     required this.label,
-    this.table = "",
+    required this.table,
     this.sumField,
     this.money = false,
     this.icon = Icons.insights_outlined,
     this.route,
-    this.terms = const [],
   });
 
   final String label;
@@ -26,7 +24,6 @@ class DashboardMetric {
   final bool money;
   final IconData icon;
   final String? route;
-  final List<AggregateTerm> terms;
 }
 
 class DashboardEntry {
@@ -45,32 +42,24 @@ class EntityDashboardView extends StatefulWidget {
     this.metrics = const [],
     this.entries = const [],
     this.recentTable,
-    this.route,
   });
 
   final String title;
   final List<DashboardMetric> metrics;
   final List<DashboardEntry> entries;
   final String? recentTable;
-  final String? route;
 
   @override
   State<EntityDashboardView> createState() => _EntityDashboardViewState();
 }
 
-class _EntityDashboardViewState extends State<EntityDashboardView>
-    with StatisticsRouteRefresh<EntityDashboardView> {
-  @override
-  String? get statisticsRoute => widget.route;
-  @override
-  Future<void> reloadStatistics() => _load();
+class _EntityDashboardViewState extends State<EntityDashboardView> {
   List<String> _values = const [];
   List<Map<String, dynamic>> _recent = const [];
   bool _loading = true;
   String? _error;
 
-  EntityDef? get _recentEntity =>
-      EntityRegistry.byTable(widget.recentTable ?? "");
+  EntityDef? get _recentEntity => EntityRegistry.byTable(widget.recentTable ?? "");
 
   @override
   void initState() {
@@ -78,24 +67,16 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
     _load();
   }
 
-  Future<String> _metricValue(
-    DashboardMetric metric,
-    EntityStatistics statistics,
-  ) async {
-    if (metric.terms.isNotEmpty) {
-      final value = await statistics.aggregate(
-        metric.terms,
-        money: metric.money,
-      );
-      return metric.money ? "¥${value.toStringAsFixed(2)}" : value.toString();
-    }
+  Future<String> _metricValue(DashboardMetric metric) async {
     final entity = EntityRegistry.byTable(metric.table);
     if (entity == null) return "—";
     final sumField = metric.sumField;
     if (sumField == null) return "${await AppRepository.count(entity)}";
-    final sum = await statistics.aggregate([
-      AggregateTerm(table: metric.table, sumField: sumField),
-    ], money: metric.money);
+    final rows = await AppRepository.list(entity, limit: 1000);
+    final sum = rows.fold<num>(0, (total, row) {
+      final value = row[sumField];
+      return total + (value is num ? value : num.tryParse("$value") ?? 0);
+    });
     return metric.money ? "¥${sum.toStringAsFixed(2)}" : sum.toStringAsFixed(0);
   }
 
@@ -105,15 +86,11 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
       _error = null;
     });
     try {
-      final statistics = EntityStatistics();
-      final values = await Future.wait(
-        widget.metrics.map((metric) => _metricValue(metric, statistics)),
-      );
+      final values = await Future.wait(widget.metrics.map(_metricValue));
       final recentEntity = _recentEntity;
-      final recent =
-          recentEntity == null
-              ? const <Map<String, dynamic>>[]
-              : await AppRepository.list(recentEntity, limit: 5);
+      final recent = recentEntity == null
+          ? const <Map<String, dynamic>>[]
+          : await AppRepository.list(recentEntity, limit: 5);
       if (!mounted) return;
       setState(() {
         _values = values;
@@ -129,18 +106,13 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
     }
   }
 
-  Future<void> _open(String route) async {
-    await openRoute(context, route);
-    if (mounted) await _load();
-  }
-
   Widget _metricCard(int index, ThemeData theme) {
     final metric = widget.metrics[index];
     final route = metric.route;
     return Card(
       margin: EdgeInsets.zero,
       child: InkWell(
-        onTap: route == null ? null : () => _open(route),
+        onTap: route == null ? null : () => openRoute(context, route),
         child: Padding(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -151,9 +123,7 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
               const SizedBox(height: 8),
               Text(
                 index < _values.length ? _values[index] : "—",
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+                style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -167,17 +137,14 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
 
   Widget _entryTile(DashboardEntry entry, ThemeData theme) {
     return InkWell(
-      onTap: () => _open(entry.route),
+      onTap: () => openRoute(context, entry.route),
       borderRadius: BorderRadius.circular(12),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           CircleAvatar(
             backgroundColor: theme.colorScheme.primaryContainer,
-            child: Icon(
-              entry.icon,
-              color: theme.colorScheme.onPrimaryContainer,
-            ),
+            child: Icon(entry.icon, color: theme.colorScheme.onPrimaryContainer),
           ),
           const SizedBox(height: 6),
           Text(
@@ -210,7 +177,7 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
               overflow: TextOverflow.ellipsis,
             ),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => _open(entity.detailPath("${row["id"]}")),
+            onTap: () => openRoute(context, entity.detailPath("${row["id"]}")),
           ),
       ],
     );
@@ -222,46 +189,45 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
     final error = _error;
     return Scaffold(
       appBar: AppBar(title: Text(widget.title)),
-      body:
-          _loading
-              ? const AppLoadingSkeleton()
-              : error != null
+      body: _loading
+          ? const AppLoadingSkeleton()
+          : error != null
               ? AppErrorCard(message: error, onRetry: _load)
               : RefreshIndicator(
-                onRefresh: _load,
-                child: ListView(
-                  children: [
-                    const LocalModeBanner(),
-                    if (widget.metrics.isNotEmpty)
-                      GridView.builder(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        padding: const EdgeInsets.all(12),
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 2,
-                              childAspectRatio: 1.5,
-                              crossAxisSpacing: 10,
-                              mainAxisSpacing: 10,
-                            ),
-                        itemCount: widget.metrics.length,
-                        itemBuilder: (_, index) => _metricCard(index, theme),
-                      ),
-                    if (widget.entries.isNotEmpty)
-                      GridView.count(
-                        crossAxisCount: 4,
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        children: [
-                          for (final entry in widget.entries)
-                            _entryTile(entry, theme),
-                        ],
-                      ),
-                    _recentSection(theme),
-                  ],
+                  onRefresh: _load,
+                  child: ListView(
+                    children: [
+                      const LocalModeBanner(),
+                      if (widget.metrics.isNotEmpty)
+                        GridView.builder(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          padding: const EdgeInsets.all(12),
+                          gridDelegate:
+                              const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            childAspectRatio: 1.5,
+                            crossAxisSpacing: 10,
+                            mainAxisSpacing: 10,
+                          ),
+                          itemCount: widget.metrics.length,
+                          itemBuilder: (_, index) => _metricCard(index, theme),
+                        ),
+                      if (widget.entries.isNotEmpty)
+                        GridView.count(
+                          crossAxisCount: 4,
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          children: [
+                            for (final entry in widget.entries)
+                              _entryTile(entry, theme),
+                          ],
+                        ),
+                      _recentSection(theme),
+                    ],
+                  ),
                 ),
-              ),
     );
   }
 }

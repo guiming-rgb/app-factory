@@ -1,4 +1,4 @@
-import type { AppSpec, AppSpecAction, AppSpecAggregateTerm, AppSpecScreen } from "@/lib/app-spec/types";
+import type { AppSpec, AppSpecAction, AppSpecScreen } from "@/lib/app-spec/types";
 import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
 import {
   isUserDataEntity,
@@ -111,30 +111,10 @@ function optionalField(name: string, value?: string): string {
   return value ? `\n  ${name}: ${dartString(value)},` : "";
 }
 
-function aggregateTermLiteral(term: AppSpecAggregateTerm, entities: PresentedEntity[]): string {
-  const entity = entities.find((item) => item.name === term.entity);
-  if (!entity) throw new Error(`Unknown aggregate entity: ${term.entity}`);
-  const parts = [`table: ${dartString(entity.table)}`];
-  if (term.sum) parts.push(`sumField: ${dartString(term.sum)}`);
-  if (term.sign === -1) parts.push("sign: -1");
-  for (const key of ["where", "match"] as const) {
-    if (term[key]) parts.push(`${key}: {${Object.entries(term[key]).map(([field, value]) => `${dartString(field)}: ${dartString(value)}`).join(", ")}}`);
-  }
-  if (term.month) parts.push(`monthField: ${dartString(term.month.field)}, monthFrom: ${dartString(term.month.from)}`);
-  return `AggregateTerm(${parts.join(", ")})`;
-}
-
-function entityLiteral(entity: PresentedEntity, spec: AppSpec, entities: PresentedEntity[]): string {
+function entityLiteral(entity: PresentedEntity, spec: AppSpec): string {
   const children = entity.children
     .map((c) => `    EntityChild(${dartString(c.table)}, ${dartString(c.foreignKey)}, ${dartString(c.label)}),`)
     .join("\n");
-  const derived = entity.derived?.map((item) => {
-    const parts = [`field: ${dartString(item.field)}`, `label: ${dartString(item.label)}`,
-      `terms: [${item.terms.map((term) => aggregateTermLiteral(term, entities)).join(", ")}]`];
-    if (item.initial) parts.push(`initial: ${dartString(item.initial)}`);
-    if (item.money) parts.push("money: true");
-    return `    DerivedField(${parts.join(", ")}),`;
-  }).join("\n");
   return `const ${entityConst(entity)} = EntityDef(
   table: ${dartString(entity.table)},
   label: ${dartString(entity.label)},
@@ -146,7 +126,7 @@ ${entity.fields.map(fieldLiteral).join("\n")}
   ],
   children: [
 ${children}
-  ],${derived ? `\n  derived: [\n${derived}\n  ],` : ""}
+  ],
 );`;
 }
 
@@ -175,7 +155,7 @@ export function emitAppSchemaDart(context: Context): string {
 
 import "../core/entity/entity_schema.dart";
 ${hasChat ? 'import "../core/entity/chat_views.dart";\n' : ""}
-${entities.map((e) => entityLiteral(e, spec, entities)).join("\n\n")}
+${entities.map((e) => entityLiteral(e, spec)).join("\n\n")}
 
 String _daysFromNow(int days) =>
     DateTime.now().add(Duration(days: days)).toIso8601String();
@@ -400,16 +380,7 @@ const appMenuIcon = Icons.apps;
 `;
 }
 
-function dashboardMetrics(context: Context, screen: AppSpecScreen): string {
-  if (screen.metrics !== undefined) {
-    return screen.metrics.map((metric) => {
-      const parts = [`label: ${dartString(metric.label)}`,
-        `terms: [${metric.terms.map((term) => aggregateTermLiteral(term, context.entities)).join(", ")}]`];
-      if (metric.money) parts.push("money: true");
-      if (metric.to) parts.push(`route: ${dartString(routePath(metric.to))}`);
-      return `          DashboardMetric(${parts.join(", ")}),`;
-    }).join("\n");
-  }
+function dashboardMetrics(context: Context): string {
   const candidates = [...context.entities]
     .sort((a, b) => Number(isUserDataEntity(a)) - Number(isUserDataEntity(b)))
     .slice(0, 4);
@@ -433,7 +404,6 @@ export function emitDashboardPage(screen: AppSpecScreen, context: Context): stri
   return `import "package:flutter/material.dart";
 
 import "../../core/entity/entity_dashboard_view.dart";
-${screen.metrics?.length ? 'import "../../core/entity/entity_schema.dart";\n' : ""}
 
 class ${className} extends StatelessWidget {
   const ${className}({super.key});
@@ -441,9 +411,8 @@ class ${className} extends StatelessWidget {
   @override
   Widget build(BuildContext context) => EntityDashboardView(
         title: ${dartString(screen.title)},
-        route: ${dartString(routePath(screen.id))},
         metrics: const [
-${dashboardMetrics(context, screen)}
+${dashboardMetrics(context)}
         ],
         entries: const [
 ${entryLiterals(context, "          ")}
@@ -456,10 +425,10 @@ ${entryLiterals(context, "          ")}
 export function emitChartPage(screen: AppSpecScreen, context: Context): string {
   const entity = requireEntity(screen, context);
   const className = flutterPageClassName(screen);
-  const group = screen.chart?.groupBy ?? entity.statusField
+  const group = entity.statusField
     ?? entity.fields.find((f) => /category|type|group/.test(f.name))?.name
     ?? entity.titleField;
-  const value = screen.chart?.sum ?? entity.priceField
+  const value = entity.priceField
     ?? entity.fields.find((f) => f.kind === "integer" || f.kind === "decimal")?.name;
   return `${pageImports(['import "../../core/entity/entity_chart_view.dart";'])}
 
@@ -470,8 +439,7 @@ class ${className} extends StatelessWidget {
   Widget build(BuildContext context) => EntityChartView(
         entity: ${entityConst(entity)},
         title: ${dartString(screen.title)},
-        route: ${dartString(routePath(screen.id))},
-        groupField: ${dartString(group)},${value ? `\n        valueField: ${dartString(value)},` : ""}${screen.chart?.splitBy ? `\n        splitField: ${dartString(screen.chart.splitBy)},` : ""}${screen.chart?.money ? "\n        money: true," : ""}
+        groupField: ${dartString(group)},${value ? `\n        valueField: ${dartString(value)},` : ""}
       );
 }
 `;

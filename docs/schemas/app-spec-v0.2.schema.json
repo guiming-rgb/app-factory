@@ -199,75 +199,6 @@
     "metadata": { "type": "object" }
   },
   "$defs": {
-    "statIdentifier": { "type": "string", "pattern": "^[a-z_][a-z0-9_]*$" },
-    "aggregateTerm": {
-      "type": "object",
-      "required": ["entity"],
-      "properties": {
-        "entity": { "$ref": "#/$defs/statIdentifier" },
-        "sum": { "$ref": "#/$defs/statIdentifier" },
-        "sign": { "enum": [1, -1] },
-        "where": {
-          "type": "object",
-          "propertyNames": { "$ref": "#/$defs/statIdentifier" },
-          "additionalProperties": { "type": "string" }
-        },
-        "match": {
-          "type": "object",
-          "propertyNames": { "$ref": "#/$defs/statIdentifier" },
-          "additionalProperties": { "$ref": "#/$defs/statIdentifier" }
-        },
-        "month": {
-          "type": "object",
-          "required": ["field", "from"],
-          "properties": {
-            "field": { "$ref": "#/$defs/statIdentifier" },
-            "from": { "$ref": "#/$defs/statIdentifier" }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    "aggregateTerms": {
-      "type": "array",
-      "minItems": 1,
-      "items": { "$ref": "#/$defs/aggregateTerm" }
-    },
-    "metric": {
-      "type": "object",
-      "required": ["label", "terms"],
-      "properties": {
-        "label": { "type": "string", "minLength": 1 },
-        "terms": { "$ref": "#/$defs/aggregateTerms" },
-        "money": { "type": "boolean" },
-        "to": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
-      },
-      "additionalProperties": false
-    },
-    "derivedField": {
-      "type": "object",
-      "required": ["field", "label", "terms"],
-      "properties": {
-        "field": { "$ref": "#/$defs/statIdentifier" },
-        "label": { "type": "string", "minLength": 1 },
-        "initial": { "$ref": "#/$defs/statIdentifier" },
-        "terms": { "$ref": "#/$defs/aggregateTerms" },
-        "money": { "type": "boolean" }
-      },
-      "additionalProperties": false
-    },
-    "chart": {
-      "type": "object",
-      "required": ["groupBy", "sum"],
-      "properties": {
-        "groupBy": { "$ref": "#/$defs/statIdentifier" },
-        "sum": { "$ref": "#/$defs/statIdentifier" },
-        "splitBy": { "$ref": "#/$defs/statIdentifier" },
-        "money": { "type": "boolean" }
-      },
-      "additionalProperties": false
-    },
     "entity": {
       "type": "object",
       "required": ["name", "fields"],
@@ -307,8 +238,7 @@
             "additionalProperties": true
           }
         },
-        "relations": { "type": "array" },
-        "derived": { "type": "array", "items": { "$ref": "#/$defs/derivedField" } }
+        "relations": { "type": "array" }
       },
       "additionalProperties": true
     },
@@ -352,9 +282,7 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "entity": { "type": "string" },
-        "metrics": { "type": "array", "items": { "$ref": "#/$defs/metric" } },
-        "chart": { "$ref": "#/$defs/chart" }
+        "entity": { "type": "string" }
       },
       "additionalProperties": true
     }

@@ -1,4 +1,4 @@
-import type { AppSpec, AppSpecAction, AppSpecAggregateTerm, AppSpecScreen } from "@/lib/app-spec/types";
+import type { AppSpec, AppSpecAction, AppSpecScreen } from "@/lib/app-spec/types";
 import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
 import {
   chatEntities,
@@ -80,16 +80,7 @@ function seedLiteral(value: SeedValue): string {
   return JSON.stringify(value);
 }
 
-function statisticTerms(terms: AppSpecAggregateTerm[], context: WechatPageContext): AppSpecAggregateTerm[] {
-  return terms.map((term) => {
-    const entity = findEntity(context, term.entity);
-    if (!entity) throw new Error(`统计引用未声明的实体：${term.entity}`);
-    return { ...term, entity: entity.table };
-  });
-}
-
-function entityLiteral(entity: PresentedEntity, context: WechatPageContext): string {
-  const { spec } = context;
+function entityLiteral(entity: PresentedEntity, spec: AppSpec): string {
   const list = firstScreen(spec, entity, "list");
   const detail = firstScreen(spec, entity, "detail");
   const form = firstScreen(spec, entity, "form");
@@ -110,7 +101,6 @@ function entityLiteral(entity: PresentedEntity, context: WechatPageContext): str
       .map((f) => f.name)
       .slice(0, 3),
     fields: entity.fields,
-    derived: entity.derived?.map((item) => ({ ...item, terms: statisticTerms(item.terms, context) })),
     children: entity.children,
     listPage: list ? wechatPagePath(list.id) : undefined,
     detailPage: detail ? wechatPagePath(detail.id) : undefined,
@@ -139,7 +129,7 @@ function menuEntries(context: WechatPageContext): Array<{ label: string; page: s
 export function emitWechatSchemaJs(context: WechatPageContext): string {
   const { entities, spec } = context;
   const entries = entities
-    .map((e) => `  ${JSON.stringify(e.name.toLowerCase())}: ${entityLiteral(e, context)}`)
+    .map((e) => `  ${JSON.stringify(e.name.toLowerCase())}: ${entityLiteral(e, spec)}`)
     .join(",\n");
   const seed = entities
     .filter((e) => !isUserDataEntity(e))
@@ -270,12 +260,7 @@ function formFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPag
 }
 
 function dashboardFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPageFiles {
-  const metrics = screen.metrics !== undefined ? screen.metrics.map((metric) => ({
-    label: metric.label,
-    terms: statisticTerms(metric.terms, context),
-    money: metric.money,
-    page: metric.to ? wechatPagePath(metric.to) : undefined
-  })) : [...context.entities]
+  const metrics = [...context.entities]
     .sort((a, b) => Number(isUserDataEntity(a)) - Number(isUserDataEntity(b)))
     .slice(0, 4)
     .map((entity) => {
@@ -320,8 +305,7 @@ function groupedFiles(screen: AppSpecScreen, context: WechatPageContext): Wechat
       title: screen.title,
       groupField,
       valueField,
-      byDay,
-      chart: screen.chart
+      byDay
     })
   };
 }

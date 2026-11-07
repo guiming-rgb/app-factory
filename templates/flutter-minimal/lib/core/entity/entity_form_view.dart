@@ -6,7 +6,6 @@ import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
 import "entity_navigation.dart";
 import "entity_schema.dart";
-import "entity_statistics.dart";
 
 class EntityFormView extends StatefulWidget {
   const EntityFormView({
@@ -126,7 +125,6 @@ class _EntityFormViewState extends State<EntityFormView> {
     try {
       final id = widget.itemId;
       final values = _collect();
-      EntityStatistics.validateFormValues(_entity, values);
       if (id != null && id.isNotEmpty) {
         await AppRepository.update(_entity, id, values);
       } else {
@@ -153,27 +151,15 @@ class _EntityFormViewState extends State<EntityFormView> {
     if (field.kind == FieldKind.integer && int.tryParse(text) == null) {
       return "请输入整数";
     }
-    final numeric =
-        field.kind == FieldKind.decimal ||
+    final numeric = field.kind == FieldKind.decimal ||
         field.kind == FieldKind.money ||
         field.kind == FieldKind.rating;
-    if (numeric) {
-      final value = double.tryParse(text);
-      if (value == null || !value.isFinite) return "请输入有限数字";
-    }
-    if (_entity.derived.any(
-          (derived) =>
-              derived.terms.any((term) => term.monthFrom == field.name),
-        ) &&
-        !EntityStatistics.isValidMonth(text)) {
-      return "请输入 YYYY-MM 格式的有效月份";
-    }
+    if (numeric && double.tryParse(text) == null) return "请输入数字";
     return null;
   }
 
   Future<void> _pickDate(FieldDef field) async {
-    final initial =
-        DateTime.tryParse("${_values[field.name]}") ?? DateTime.now();
+    final initial = DateTime.tryParse("${_values[field.name]}") ?? DateTime.now();
     final date = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -188,13 +174,7 @@ class _EntityFormViewState extends State<EntityFormView> {
         initialTime: TimeOfDay.fromDateTime(initial),
       );
       if (time != null) {
-        picked = DateTime(
-          date.year,
-          date.month,
-          date.day,
-          time.hour,
-          time.minute,
-        );
+        picked = DateTime(date.year, date.month, date.day, time.hour, time.minute);
       }
     }
     if (mounted) {
@@ -242,10 +222,8 @@ class _EntityFormViewState extends State<EntityFormView> {
           validator: (value) => _validate(field, value),
         );
       default:
-        final long =
-            field.kind == FieldKind.longText || field.kind == FieldKind.json;
-        final numeric =
-            field.kind == FieldKind.integer ||
+        final long = field.kind == FieldKind.longText || field.kind == FieldKind.json;
+        final numeric = field.kind == FieldKind.integer ||
             field.kind == FieldKind.decimal ||
             field.kind == FieldKind.money ||
             field.kind == FieldKind.rating;
@@ -255,10 +233,9 @@ class _EntityFormViewState extends State<EntityFormView> {
             labelText: field.label,
             hintText: field.kind == FieldKind.image ? "图片链接" : null,
           ),
-          keyboardType:
-              numeric
-                  ? const TextInputType.numberWithOptions(decimal: true)
-                  : (long ? TextInputType.multiline : TextInputType.text),
+          keyboardType: numeric
+              ? const TextInputType.numberWithOptions(decimal: true)
+              : (long ? TextInputType.multiline : TextInputType.text),
           maxLines: long ? 4 : 1,
           validator: (value) => _validate(field, value),
         );
@@ -270,45 +247,39 @@ class _EntityFormViewState extends State<EntityFormView> {
     final error = _error;
     return Scaffold(
       appBar: AppBar(title: Text(widget.title)),
-      body:
-          _loading
-              ? const AppLoadingSkeleton()
-              : Form(
-                key: _formKey,
-                child: ListView(
-                  padding: const EdgeInsets.all(16),
-                  children: [
-                    const LocalModeBanner(),
-                    for (final field in _entity.formFields) ...[
-                      _input(field),
-                      const SizedBox(height: 12),
-                    ],
-                    if (error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Text(
-                          error,
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
-                      ),
-                    FilledButton(
-                      onPressed: _saving ? null : _submit,
-                      child:
-                          _saving
-                              ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                              : const Text("保存"),
-                    ),
+      body: _loading
+          ? const AppLoadingSkeleton()
+          : Form(
+              key: _formKey,
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  const LocalModeBanner(),
+                  for (final field in _entity.formFields) ...[
+                    _input(field),
+                    const SizedBox(height: 12),
                   ],
-                ),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        error,
+                        style: TextStyle(color: Theme.of(context).colorScheme.error),
+                      ),
+                    ),
+                  FilledButton(
+                    onPressed: _saving ? null : _submit,
+                    child: _saving
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Text("保存"),
+                  ),
+                ],
               ),
+            ),
     );
   }
 }
@@ -339,10 +310,9 @@ class _RelationPickerState extends State<_RelationPicker> {
     super.initState();
     _target = EntityRegistry.byTable(widget.field.target ?? "");
     final target = _target;
-    _rows =
-        target == null
-            ? Future.value(const [])
-            : AppRepository.list(target, limit: 200);
+    _rows = target == null
+        ? Future.value(const [])
+        : AppRepository.list(target, limit: 200);
   }
 
   @override

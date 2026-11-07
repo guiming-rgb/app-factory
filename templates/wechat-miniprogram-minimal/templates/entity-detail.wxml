@@ -11,7 +11,6 @@
   </swiper>
   <view class="entity-card">
     <view class="entity-heading">{{view.title}}</view>
-    <view class="entity-field-label" wx:if="{{view.priceLabel}}">{{view.priceLabel}}</view>
     <view class="entity-price-large" wx:if="{{view.price && view.price !== '—'}}">{{view.price}}</view>
     <view class="entity-status" wx:if="{{view.status}}">{{view.status}}</view>
   </view>

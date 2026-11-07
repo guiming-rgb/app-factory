@@ -1,50 +1,12 @@
 import { promptAction, router } from '@kit.ArkUI'
 import {
-  ChartConfig, DashboardMetric, EntityAction, EntityChild, EntityDef, EntityRegistry, FieldDef, MenuEntry
+  DashboardMetric, EntityAction, EntityChild, EntityDef, EntityRegistry, FieldDef, MenuEntry
 } from './EntitySchema'
 import { ListQuery, EntityStore } from './EntityStore'
 import { isVisible, openRoute, runAction } from './EntityActions'
 import {
   formatValue, parseInput, rowImage, rowPrice, rowStatus, rowSubtitle, rowTitle, statusLabel, text
 } from './EntityFormat'
-import { EntityStatistics, StatisticsGroup, unavailableStatistics, validateStatisticsForm } from './EntityStatistics'
-
-function shownField(entity: EntityDef, row: Record<string, Object>, name: string): string {
-  if (entity.derivedField(name) !== undefined) return text(row, name)
-  const field = entity.field(name)
-  return field === undefined ? '' : formatValue(field, row)
-}
-
-function shownPrice(entity: EntityDef, row: Record<string, Object>): string {
-  return entity.derivedField(entity.priceField) === undefined ? rowPrice(entity, row)
-    : shownField(entity, row, entity.priceField)
-}
-
-function shownSubtitle(entity: EntityDef, row: Record<string, Object>): string {
-  const parts: string[] = []
-  if (entity.subtitleField.length > 0 && text(row, entity.subtitleField).length > 0) {
-    parts.push(shownField(entity, row, entity.subtitleField))
-  }
-  if (entity.dateField.length > 0 && text(row, entity.dateField).length > 0) {
-    parts.push(shownField(entity, row, entity.dateField))
-  }
-  return parts.join(' · ')
-}
-
-function shownLabel(entity: EntityDef, field: FieldDef): string {
-  return entity.derivedField(field.name)?.label ?? field.label
-}
-
-function shownDerivedSummary(entity: EntityDef, row: Record<string, Object>): string {
-  const parts: string[] = []
-  for (const field of entity.derived) {
-    if (field.field === entity.titleField || field.field === entity.subtitleField
-      || field.field === entity.priceField || field.field === entity.dateField
-      || field.field === entity.statusField) continue
-    parts.push(`${field.label}：${text(row, field.field)}`)
-  }
-  return parts.join(' · ')
-}
 
 const PRIMARY: string = '#0d9488'
 export const MUTED: string = '#6b7280'
@@ -101,22 +63,17 @@ export struct EntityListView {
   checkoutRoute: string = ''
   @Prop @Watch('load') refreshKey: number = 0
   @State rows: Array<Record<string, Object>> = []
-  @State displayRows: Array<Record<string, Object>> = []
-  @State statisticsError: string = ''
   @State search: string = ''
   @State loading: boolean = true
   @State errorText: string = ''
-  private loadVersion: number = 0
 
   aboutToAppear(): void {
     this.load()
   }
 
   async load(): Promise<void> {
-    const version = ++this.loadVersion
     this.loading = true
     this.errorText = ''
-    this.statisticsError = ''
     try {
       const query = new ListQuery()
       query.whereField = this.whereField
@@ -125,30 +82,12 @@ export struct EntityListView {
       query.orderBy = this.orderBy
       query.ascending = this.ascending
       query.limit = 50
-      const entity = requireEntity(this.table)
-      const rows = await EntityStore.list(entity, query)
-      let displayRows: Array<Record<string, Object>> = []
-      let statisticsError = ''
-      try {
-        const statistics = new EntityStatistics()
-        for (const row of rows) displayRows.push(await statistics.present(entity, row))
-      } catch (error) {
-        statisticsError = String(error)
-        displayRows = rows.map((row: Record<string, Object>) => unavailableStatistics(entity, row))
-      }
-      if (version !== this.loadVersion) return
-      this.rows = rows
-      this.displayRows = displayRows
-      this.statisticsError = statisticsError
+      this.rows = await EntityStore.list(requireEntity(this.table), query)
     } catch (error) {
-      if (version === this.loadVersion) this.errorText = String(error)
+      this.errorText = String(error)
     } finally {
-      if (version === this.loadVersion) this.loading = false
+      this.loading = false
     }
-  }
-
-  displayRow(row: Record<string, Object>): Record<string, Object> {
-    return this.displayRows.find((shown: Record<string, Object>) => text(shown, 'id') === text(row, 'id')) ?? row
   }
 
   total(): string {
@@ -173,11 +112,11 @@ export struct EntityListView {
             .width(56).height(56).borderRadius(8).margin({ right: 12 })
         }
         Column() {
-          Text(rowTitle(requireEntity(this.table), this.displayRow(row))).fontSize(16).fontWeight(FontWeight.Medium).maxLines(1)
-          Text(shownSubtitle(requireEntity(this.table), this.displayRow(row))).fontSize(12).fontColor(MUTED).margin({ top: 4 }).maxLines(1)
+          Text(rowTitle(requireEntity(this.table), row)).fontSize(16).fontWeight(FontWeight.Medium).maxLines(1)
+          Text(rowSubtitle(requireEntity(this.table), row)).fontSize(12).fontColor(MUTED).margin({ top: 4 }).maxLines(1)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Column() {
-          Text(shownPrice(requireEntity(this.table), this.displayRow(row))).fontSize(15).fontColor(PRIMARY).fontWeight(FontWeight.Bold)
+          Text(rowPrice(requireEntity(this.table), row)).fontSize(15).fontColor(PRIMARY).fontWeight(FontWeight.Bold)
           Text(rowStatus(requireEntity(this.table), row)).fontSize(12).fontColor('#0f766e')
         }.alignItems(HorizontalAlign.End)
       }
@@ -185,13 +124,6 @@ export struct EntityListView {
       .onClick(() => {
         openRoute(detailRoute(requireEntity(this.table), text(row, 'id')), row)
       })
-      if (shownDerivedSummary(requireEntity(this.table), this.displayRow(row)).length > 0) {
-        Text(shownDerivedSummary(requireEntity(this.table), this.displayRow(row)))
-          .fontSize(13).fontColor(MUTED).width('100%').margin({ top: 8 })
-          .onClick(() => {
-            openRoute(detailRoute(requireEntity(this.table), text(row, 'id')), row)
-          })
-      }
       Row() {
         ForEach(this.rowActions, (action: EntityAction) => {
           if (isVisible(action, row)) {
@@ -217,9 +149,6 @@ export struct EntityListView {
             this.search = value
             this.load()
           })
-        if (this.statisticsError.length > 0) {
-          Text(this.statisticsError).fontSize(14).fontColor(Color.Red).margin(8)
-        }
         if (this.loading) {
           LoadingProgress().width(32).height(32).margin(24)
         } else if (this.errorText.length > 0) {
@@ -267,58 +196,34 @@ export struct EntityDetailView {
   actions: EntityAction[] = []
   @Prop @Watch('load') refreshKey: number = 0
   @State row: Record<string, Object> = {}
-  @State displayRow: Record<string, Object> = {}
-  @State statisticsError: string = ''
   @State found: boolean = false
   @State loading: boolean = true
   @State errorText: string = ''
-  private loadVersion: number = 0
 
   aboutToAppear(): void {
     this.load()
   }
 
   async load(): Promise<void> {
-    const version = ++this.loadVersion
     this.loading = true
     this.errorText = ''
-    this.statisticsError = ''
     try {
-      const entity = requireEntity(this.table)
-      const row = await EntityStore.get(entity, this.itemId)
-      let shown: Record<string, Object> = {}
-      let statisticsError = ''
-      if (row !== null) {
-        try {
-          shown = await new EntityStatistics().present(entity, row)
-        } catch (error) {
-          statisticsError = String(error)
-          shown = unavailableStatistics(entity, row)
-        }
-      }
-      if (version !== this.loadVersion) return
+      const row = await EntityStore.get(requireEntity(this.table), this.itemId)
       this.found = row !== null
       if (row !== null) this.row = row
-      this.displayRow = shown
-      this.statisticsError = statisticsError
     } catch (error) {
-      if (version === this.loadVersion) this.errorText = String(error)
+      this.errorText = String(error)
     } finally {
-      if (version === this.loadVersion) this.loading = false
+      this.loading = false
     }
   }
 
   bodyFields(): FieldDef[] {
     const entity = requireEntity(this.table)
-    return entity.fields.filter((field: FieldDef) => (field.inForm || entity.derivedField(field.name) !== undefined)
+    return entity.fields.filter((field: FieldDef) => field.inForm
       && field.kind !== 'image' && field.kind !== 'gallery'
       && field.name !== entity.titleField && field.name !== entity.priceField
       && field.name !== entity.statusField)
-  }
-
-  priceLabel(): string {
-    const entity = requireEntity(this.table)
-    return entity.derivedField(entity.priceField)?.label ?? ''
   }
 
   async onAction(action: EntityAction): Promise<void> {
@@ -348,27 +253,21 @@ export struct EntityDetailView {
       } else {
         Scroll() {
           Column() {
-            if (this.statisticsError.length > 0) {
-              Text(this.statisticsError).fontSize(14).fontColor(Color.Red).margin({ bottom: 12 })
-            }
             if (requireEntity(this.table).videoField.length > 0) {
               Video({ src: text(this.row, requireEntity(this.table).videoField) })
                 .width('100%').height(220).controls(true)
             } else if (rowImage(requireEntity(this.table), this.row).length > 0) {
               Image(rowImage(requireEntity(this.table), this.row)).width('100%').height(220).objectFit(ImageFit.Cover)
             }
-            Text(rowTitle(requireEntity(this.table), this.displayRow))
+            Text(rowTitle(requireEntity(this.table), this.row))
               .fontSize(22).fontWeight(FontWeight.Bold).width('100%').margin({ top: 12 })
-            if (this.priceLabel().length > 0) {
-              Text(this.priceLabel()).fontSize(14).fontColor(MUTED).width('100%').margin({ top: 8 })
-            }
-            Text(shownPrice(requireEntity(this.table), this.displayRow))
+            Text(rowPrice(requireEntity(this.table), this.row))
               .fontSize(22).fontColor(PRIMARY).fontWeight(FontWeight.Bold).width('100%').margin({ top: 8 })
             Text(rowStatus(requireEntity(this.table), this.row)).fontSize(13).fontColor('#0f766e').width('100%')
             ForEach(this.bodyFields(), (field: FieldDef) => {
               Row() {
-                Text(shownLabel(requireEntity(this.table), field)).fontSize(14).fontColor(MUTED).layoutWeight(1)
-                Text(shownField(requireEntity(this.table), this.displayRow, field.name)).fontSize(14).textAlign(TextAlign.End).layoutWeight(2)
+                Text(field.label).fontSize(14).fontColor(MUTED).layoutWeight(1)
+                Text(formatValue(field, this.row)).fontSize(14).textAlign(TextAlign.End).layoutWeight(2)
               }.width('100%').padding({ top: 10, bottom: 10 })
             }, (field: FieldDef) => field.name)
             ForEach(requireEntity(this.table).children, (child: EntityChild) => {
@@ -427,7 +326,7 @@ export struct EntityFormView {
 
   async prepare(): Promise<void> {
     const entity = requireEntity(this.table)
-    const fields = entity.fields.filter((field: FieldDef) => entity.formField(field))
+    const fields = entity.fields.filter((field: FieldDef) => field.inForm)
     const existing = this.itemId.length > 0 ? await EntityStore.get(entity, this.itemId) : null
     const labels: Record<string, string[]> = {}
     const ids: Record<string, string[]> = {}
@@ -475,12 +374,6 @@ export struct EntityFormView {
     const problem = this.missingField()
     if (problem.length > 0) {
       this.errorText = problem
-      return
-    }
-    try {
-      validateStatisticsForm(requireEntity(this.table), this.values)
-    } catch (error) {
-      this.errorText = String(error)
       return
     }
     this.saving = true
@@ -580,39 +473,21 @@ export struct DashboardView {
   @Prop @Watch('load') refreshKey: number = 0
   @State counts: string[] = []
   @State recent: Array<Record<string, Object>> = []
-  @State loading: boolean = true
-  @State errorText: string = ''
-  private loadVersion: number = 0
 
   aboutToAppear(): void {
     this.load()
   }
 
   async load(): Promise<void> {
-    const version = ++this.loadVersion
-    this.loading = true
-    this.errorText = ''
-    try {
-      const counts: string[] = []
-      const statistics = new EntityStatistics()
-      for (const metric of this.metrics) counts.push(await statistics.metric(metric))
-      let recent: Array<Record<string, Object>> = []
-      if (this.recentTable.length > 0) {
-        const query = new ListQuery()
-        query.limit = 5
-        recent = await EntityStore.list(requireEntity(this.recentTable), query)
-      }
-      if (version !== this.loadVersion) return
-      this.counts = counts
-      this.recent = recent
-    } catch (error) {
-      if (version === this.loadVersion) {
-        this.counts = []
-        this.recent = []
-        this.errorText = String(error)
-      }
-    } finally {
-      if (version === this.loadVersion) this.loading = false
+    const counts: string[] = []
+    for (const metric of this.metrics) {
+      counts.push(`${await EntityStore.count(requireEntity(metric.table))}`)
+    }
+    this.counts = counts
+    if (this.recentTable.length > 0) {
+      const query = new ListQuery()
+      query.limit = 5
+      this.recent = await EntityStore.list(requireEntity(this.recentTable), query)
     }
   }
 
@@ -620,13 +495,7 @@ export struct DashboardView {
     Scroll() {
       Column() {
         LocalModeBanner()
-        if (this.loading) {
-          LoadingProgress().width(32).height(32).margin(24)
-        } else if (this.errorText.length > 0) {
-          Text(this.errorText).fontSize(14).fontColor(Color.Red).margin(12)
-          Button('重试').onClick(() => { this.load() })
-        } else {
-          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
           ForEach(this.metrics, (metric: DashboardMetric, index: number) => {
             Column() {
               Text(this.counts[index] ?? '—').fontSize(24).fontWeight(FontWeight.Bold).fontColor(PRIMARY)
@@ -639,9 +508,8 @@ export struct DashboardView {
                 openRoute(metric.route, row)
               }
             })
-          }, (metric: DashboardMetric, index: number) => String(index))
-          }.padding(12)
-        }
+          }, (metric: DashboardMetric) => metric.table)
+        }.padding(12)
         ForEach(this.entries, (entry: MenuEntry) => {
           Text(`${entry.label} 〉`)
             .fontSize(15).fontColor('#0f766e').width('100%').padding(12)
@@ -662,6 +530,12 @@ export struct DashboardView {
   }
 }
 
+class GroupView {
+  key: string = ''
+  total: string = ''
+  rows: Array<Record<string, Object>> = []
+}
+
 /** 报表、日历、看板都按分组列表展示 */
 @Component
 export struct GroupedView {
@@ -669,75 +543,43 @@ export struct GroupedView {
   groupField: string = ''
   valueField: string = ''
   byDay: boolean = false
-  chart: ChartConfig = new ChartConfig()
   @Prop @Watch('load') refreshKey: number = 0
-  @State groups: StatisticsGroup[] = []
-  @State loading: boolean = true
-  @State errorText: string = ''
-  private loadVersion: number = 0
+  @State groups: GroupView[] = []
 
   aboutToAppear(): void {
     this.load()
   }
 
   async load(): Promise<void> {
-    const version = ++this.loadVersion
-    this.loading = true
-    this.errorText = ''
-    try {
-      if (this.chart.groupBy.length > 0) {
-        const groups = await new EntityStatistics().chart(requireEntity(this.table), this.chart)
-        if (version === this.loadVersion) this.groups = groups
-        return
-      }
-      const query = new ListQuery()
-      query.limit = 500
-      const rows = await EntityStore.list(requireEntity(this.table), query)
-      const groups: Map<string, StatisticsGroup> = new Map<string, StatisticsGroup>()
-      const sums: Map<string, number> = new Map<string, number>()
-      rows.forEach((row: Record<string, Object>) => {
-        const raw = text(row, this.groupField)
-        const key = this.byDay ? raw.substring(0, 10) : statusLabel(raw.length > 0 ? raw : '未分类')
-        const group = groups.get(key) ?? new StatisticsGroup()
-        group.key = key
-        group.label = key
-        group.rows.push(row)
-        groups.set(key, group)
-        const amount = this.valueField.length > 0 ? Number(text(row, this.valueField)) : 1
-        sums.set(key, (sums.get(key) ?? 0) + amount)
-      })
-      const list = Array.from(groups.values())
-      list.forEach((group: StatisticsGroup) => {
-        group.total = (sums.get(group.key) ?? 0).toFixed(this.valueField.length > 0 ? 2 : 0)
-      })
-      if (version === this.loadVersion) this.groups = list
-    } catch (error) {
-      if (version === this.loadVersion) {
-        this.groups = []
-        this.errorText = String(error)
-      }
-    } finally {
-      if (version === this.loadVersion) this.loading = false
-    }
+    const query = new ListQuery()
+    query.limit = 500
+    const rows = await EntityStore.list(requireEntity(this.table), query)
+    const groups: Map<string, GroupView> = new Map<string, GroupView>()
+    const sums: Map<string, number> = new Map<string, number>()
+    rows.forEach((row: Record<string, Object>) => {
+      const raw = text(row, this.groupField)
+      const key = this.byDay ? raw.substring(0, 10) : statusLabel(raw.length > 0 ? raw : '未分类')
+      const group = groups.get(key) ?? new GroupView()
+      group.key = key
+      group.rows.push(row)
+      groups.set(key, group)
+      const amount = this.valueField.length > 0 ? Number(text(row, this.valueField)) : 1
+      sums.set(key, (sums.get(key) ?? 0) + amount)
+    })
+    const list = Array.from(groups.values())
+    list.forEach((group: GroupView) => {
+      group.total = (sums.get(group.key) ?? 0).toFixed(this.valueField.length > 0 ? 2 : 0)
+    })
+    this.groups = list
   }
 
   build() {
-    Column() {
-      LocalModeBanner()
-      if (this.loading) {
-        LoadingProgress().width(32).height(32).margin(24)
-      } else if (this.errorText.length > 0) {
-        Text(this.errorText).fontSize(14).fontColor(Color.Red).margin(12)
-        Button('重试').onClick(() => { this.load() })
-      } else if (this.groups.length === 0) {
-        Text('还没有可统计的数据').fontSize(14).fontColor(MUTED).margin(24)
-      } else {
-        List() {
-      ForEach(this.groups, (group: StatisticsGroup) => {
+    List() {
+      ForEach(this.groups, (group: GroupView) => {
         ListItem() {
           Column() {
             Row() {
-              Text(group.label).fontSize(16).fontWeight(FontWeight.Bold).layoutWeight(1)
+              Text(group.key).fontSize(16).fontWeight(FontWeight.Bold).layoutWeight(1)
               Text(group.total).fontSize(15).fontColor(PRIMARY)
             }.width('100%').margin({ bottom: 6 })
             ForEach(group.rows, (row: Record<string, Object>) => {
@@ -749,10 +591,8 @@ export struct GroupedView {
             }, (row: Record<string, Object>) => text(row, 'id'))
           }.padding(12).margin({ bottom: 8 }).backgroundColor(Color.White).borderRadius(12)
         }
-      }, (group: StatisticsGroup) => group.key)
-        }.padding(12).layoutWeight(1)
-      }
-    }.width('100%').height('100%').backgroundColor('#f5f5f5')
+      }, (group: GroupView) => group.key)
+    }.padding(12).width('100%').height('100%').backgroundColor('#f5f5f5')
   }
 }
 

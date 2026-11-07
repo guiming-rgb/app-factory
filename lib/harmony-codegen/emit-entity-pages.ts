@@ -1,4 +1,4 @@
-import type { AppSpec, AppSpecAction, AppSpecAggregateTerm, AppSpecMetric, AppSpecScreen } from "@/lib/app-spec/types";
+import type { AppSpec, AppSpecAction, AppSpecScreen } from "@/lib/app-spec/types";
 import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
 import {
   chatEntities,
@@ -99,44 +99,6 @@ function seedLiteral(value: SeedValue): string {
   return String(value);
 }
 
-function termLines(name: string, term: AppSpecAggregateTerm, context: HarmonyPageContext): string[] {
-  const entity = findEntity(context, term.entity);
-  if (!entity) throw new Error(`统计项引用不存在的实体：${term.entity}`);
-  const lines = [
-    `  const ${name} = new AggregateTerm(${quote(entity.table)})`,
-    `  ${name}.sum = ${quote(term.sum ?? "")}`,
-    `  ${name}.sign = ${term.sign ?? 1}`
-  ];
-  for (const [key, value] of Object.entries(term.where ?? {})) lines.push(`  ${name}.where[${quote(key)}] = ${quote(value)}`);
-  for (const [key, value] of Object.entries(term.match ?? {})) lines.push(`  ${name}.match[${quote(key)}] = ${quote(value)}`);
-  if (term.month) {
-    lines.push(
-      `  const ${name}Month = new AggregateMonth()`,
-      `  ${name}Month.field = ${quote(term.month.field)}`,
-      `  ${name}Month.from = ${quote(term.month.from)}`,
-      `  ${name}.month = ${name}Month`
-    );
-  }
-  return lines;
-}
-
-function metricLines(metric: AppSpecMetric, index: number, context: HarmonyPageContext): string {
-  const name = `metric${index}`;
-  const target = metric.to ? screenById(metric.to, context) : undefined;
-  const lines = [
-    `  const ${name} = new DashboardMetric()`,
-    `  ${name}.label = ${quote(metric.label)}`,
-    `  ${name}.money = ${metric.money === true}`,
-    `  ${name}.route = ${quote(target ? screenRoute(target, context) : "")}`
-  ];
-  metric.terms.forEach((term, termIndex) => {
-    const termName = `${name}Term${termIndex}`;
-    lines.push(...termLines(termName, term, context), `  ${name}.terms.push(${termName})`);
-  });
-  lines.push(`  list.push(${name})`);
-  return lines.join("\n");
-}
-
 function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): string {
   const { spec } = context;
   const fn = `entity${pascal(entity.name)}`;
@@ -152,22 +114,6 @@ function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): s
   const children = entity.children.map(
     (c) => `  e.children.push(new EntityChild(${quote(c.table)}, ${quote(c.foreignKey)}, ${quote(c.label)}))`
   );
-  const derived = (entity.derived ?? []).flatMap((field, index) => {
-    const name = `derived${index}`;
-    const lines = [
-      `  const ${name} = new DerivedField()`,
-      `  ${name}.field = ${quote(field.field)}`,
-      `  ${name}.label = ${quote(field.label)}`,
-      `  ${name}.initial = ${quote(field.initial ?? "")}`,
-      `  ${name}.money = ${field.money === true}`
-    ];
-    field.terms.forEach((term, termIndex) => {
-      const termName = `${name}Term${termIndex}`;
-      lines.push(...termLines(termName, term, context), `  ${name}.terms.push(${termName})`);
-    });
-    lines.push(`  e.derived.push(${name})`);
-    return lines;
-  });
   const search = entity.fields
     .filter((f) => f.kind === "text" || f.kind === "longText")
     .map((f) => f.name)
@@ -188,7 +134,7 @@ function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): s
   e.formPage = ${quote(pagePath(form))}
   e.listPage = ${quote(pagePath(list))}
   e.searchFields = [${search.map(quote).join(", ")}]
-${[...fields, ...children, ...derived].join("\n")}
+${[...fields, ...children].join("\n")}
   return e
 }`;
 }
@@ -287,28 +233,8 @@ ${(s.actions ?? []).map((a, i) => actionLines(a, context, i)).join("\n")}
       return `    new DashboardMetric(${quote(`全部${entity.label}`)}, ${quote(entity.table)}, ${quote(list ? screenRoute(list, context) : "")}),`;
     })
     .join("\n");
-  const metricCases = spec.screens.filter((screen) => screen.metrics !== undefined).map((screen) => `  if (screenId === ${quote(screen.id)}) {
-    const list: DashboardMetric[] = []
-${(screen.metrics ?? []).map((metric, index) => metricLines(metric, index, context)).join("\n")}
-    return list
-  }`).join("\n");
-  const chartCases = spec.screens.filter((screen) => screen.type === "chart").map((screen) => {
-    const entity = findEntity(context, screen.entity);
-    if (!entity) throw new Error(`屏幕 ${screen.id} 没有绑定实体`);
-    const groupBy = screen.chart?.groupBy ?? entity.statusField
-      ?? entity.fields.find((field) => /category|type|group/.test(field.name))?.name ?? entity.titleField;
-    const sum = screen.chart?.sum ?? entity.priceField
-      ?? entity.fields.find((field) => field.kind === "integer" || field.kind === "decimal")?.name ?? "";
-    return `  if (screenId === ${quote(screen.id)}) {
-    chart.groupBy = ${quote(groupBy)}
-    chart.sum = ${quote(sum)}
-    chart.splitBy = ${quote(screen.chart?.splitBy ?? "")}
-    chart.money = ${screen.chart?.money === true}
-  }`;
-  }).join("\n");
   return `import {
-  AggregateMonth, AggregateTerm, ChartConfig, DashboardMetric, DerivedField,
-  EntityAction, EntityChild, EntityDef, EntityRegistry, FieldDef, MenuEntry
+  DashboardMetric, EntityAction, EntityChild, EntityDef, EntityRegistry, FieldDef, MenuEntry
 } from '../runtime/EntitySchema'
 
 function daysFromNow(days: number): string {
@@ -335,17 +261,10 @@ ${menu}
   ]
 }
 
-export function dashboardMetrics(screenId: string): DashboardMetric[] {
-${metricCases}
+export function dashboardMetrics(): DashboardMetric[] {
   return [
 ${metrics}
   ]
-}
-
-export function chartFor(screenId: string): ChartConfig {
-  const chart = new ChartConfig()
-${chartCases}
-  return chart
 }
 `;
 }
@@ -403,8 +322,7 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
       const valueField = screen.type === "chart"
         ? entity.priceField ?? entity.fields.find((f) => f.kind === "integer" || f.kind === "decimal")?.name ?? ""
         : "";
-      const chart = screen.type === "chart" ? `, chart: chartFor(${quote(screen.id)})` : "";
-      return `GroupedView({ table: ${quote(entity.table)}, groupField: ${quote(groupField)}, valueField: ${quote(valueField)}, byDay: ${byDay}${chart}, ${refresh} })`;
+      return `GroupedView({ table: ${quote(entity.table)}, groupField: ${quote(groupField)}, valueField: ${quote(valueField)}, byDay: ${byDay}, ${refresh} })`;
     }
     case "payment": {
       const cart = context.cart;
@@ -424,7 +342,7 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
     }
     default: {
       const recent = findEntity(context, screen.entity) ?? context.entities[0];
-      return `DashboardView({ metrics: dashboardMetrics(${quote(screen.id)}), entries: menuEntries(), recentTable: ${quote(recent?.table ?? "")}, ${refresh} })`;
+      return `DashboardView({ metrics: dashboardMetrics(), entries: menuEntries(), recentTable: ${quote(recent?.table ?? "")}, ${refresh} })`;
     }
   }
 }
@@ -434,7 +352,7 @@ const VIEW_IMPORTS = `import {
   GroupedView, PaymentView, ProfileView
 } from '../runtime/EntityViews'
 import { routeParam, routeParams } from '../runtime/RouteParams'
-import { actionsFor, chartFor, dashboardMetrics, menuEntries } from '../generated/AppSchema'`;
+import { actionsFor, dashboardMetrics, menuEntries } from '../generated/AppSchema'`;
 
 export function emitHarmonyIndexEts(context: HarmonyPageContext): string {
   const contents = context.tabs

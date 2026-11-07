@@ -74,42 +74,6 @@ export type AppSpecAction = {
   when?: Record<string, string>;
 };
 
-/** 有限统计项；match/month 仅在实体行的派生显示中使用。 */
-export type AppSpecAggregateTerm = {
-  entity: string;
-  /** 省略时计数，否则求和。 */
-  sum?: string;
-  sign?: 1 | -1;
-  where?: Record<string, string>;
-  /** 查询实体字段 → 当前行字段。 */
-  match?: Record<string, string>;
-  /** 日期字段按当前行 from 字段保存的 YYYY-MM 匹配。 */
-  month?: { field: string; from: string };
-};
-
-export type AppSpecMetric = {
-  label: string;
-  terms: AppSpecAggregateTerm[];
-  money?: boolean;
-  to?: string;
-};
-
-/** 只覆盖展示副本，不修改存储值或增加数据库字段。 */
-export type AppSpecDerivedField = {
-  field: string;
-  label: string;
-  initial?: string;
-  terms: AppSpecAggregateTerm[];
-  money?: boolean;
-};
-
-export type AppSpecChart = {
-  groupBy: string;
-  sum: string;
-  splitBy?: string;
-  money?: boolean;
-};
-
 export type AppSpecScreen = {
   id: string;
   title: string;
@@ -121,9 +85,6 @@ export type AppSpecScreen = {
   then?: string;
   /** 列表的排序，缺省按创建时间倒序 */
   sort?: AppSpecScreenSort;
-  /** 未声明时保留自动计数；显式空数组表示不显示指标。 */
-  metrics?: AppSpecMetric[];
-  chart?: AppSpecChart;
 };
 
 export type AppSpecScreenSort = {
