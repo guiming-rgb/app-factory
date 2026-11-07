@@ -152,6 +152,7 @@ const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
 const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
 const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|followed|save|watch_record|attendance|chat/;
+const FINANCIAL_USER_DATA_ENTITIES = new Set(["account", "transaction", "budget"]);
 
 /** 用户自己的收藏、购物车，不算记录的子内容 */
 const PERSONAL_ENTITY = /cart|bookmark|favorite|like|save|followed|watch_record|attendance/;
@@ -318,7 +319,8 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
 
 /** 用户自己产生的数据开局为空，目录型数据才放演示内容 */
 export function isUserDataEntity(entity: PresentedEntity): boolean {
-  return !entity.readOnly && USER_DATA_ENTITY.test(entity.name.toLowerCase());
+  const name = entity.name.toLowerCase();
+  return !entity.readOnly && (USER_DATA_ENTITY.test(name) || FINANCIAL_USER_DATA_ENTITIES.has(name));
 }
 
 const NEEDS_ENTITY = new Set(["list", "detail", "form", "card_grid", "calendar", "chart", "kanban"]);

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
-import { normalizeSpecForCodegen, presentEntities } from "@/lib/app-spec/entity-presentation";
+import { isUserDataEntity, normalizeSpecForCodegen, presentEntities, seedRowsFor } from "@/lib/app-spec/entity-presentation";
 import { parseEntities, type AppSpecEntity } from "@/lib/app-spec/entity-scaffold";
 import { mergeSpecWithMinimal } from "@/lib/app-spec/merge-spec";
 import { normalizeDerivedFields, normalizeMetrics } from "@/lib/app-spec/statistics";
+import { getTemplateById, TEMPLATE_LIBRARY } from "@/lib/app-spec/template-library";
 import type { AppSpec, AppSpecAggregateTerm } from "@/lib/app-spec/types";
 import { validateAppSpec } from "@/lib/app-spec/validate";
+import { emitAppSchemaDart } from "@/lib/flutter-codegen/emit-entity-pages";
 
 function baseSpec(version = "0.2.0"): AppSpec {
   return {
@@ -257,5 +259,119 @@ describe("derived display fields", () => {
     const presented = presentEntities(spec).find((item) => item.name === "budget")!;
     expect(presented.fields.find((item) => item.name === "spent")!.inForm).toBe(false);
     expect(presented.fields.find((item) => item.name === "opening_spent")!.inForm).toBe(true);
+  });
+});
+
+describe("financial template statistics", () => {
+  function templateSpec(id: string): AppSpec {
+    return normalizeSpecForCodegen(getTemplateById(id)!.spec);
+  }
+
+  it("shows income and expense amounts on the finance overview instead of record counts", () => {
+    const home = templateSpec("finance_tracker").screens.find((screen) => screen.id === "home")!;
+    expect(home.metrics).toHaveLength(2);
+    for (const type of ["income", "expense"]) {
+      const metric = home.metrics!.find((item) => item.terms.some((item) => item.where?.type === type))!;
+      expect(metric).toMatchObject({ money: true, to: "transaction_list" });
+      expect(metric.label).toMatch(type === "income" ? /收入/ : /支出/);
+      expect(metric.terms).toHaveLength(1);
+      expect(metric.terms[0]).toMatchObject({ entity: "transaction", sum: "amount", where: { type } });
+      expect(metric.terms[0].sign ?? 1).toBe(1);
+    }
+  });
+
+  it("adds income and subtracts expense only for the current account, retaining its opening balance", () => {
+    const account = entity(templateSpec("finance_tracker"), "account");
+    expect(account.derived).toHaveLength(1);
+    const balance = account.derived![0];
+    expect(balance).toMatchObject({ field: "balance", initial: "balance", label: "当前余额", money: true });
+    expect(balance.terms.map((item) => ({
+      entity: item.entity, sum: item.sum, type: item.where?.type, sign: item.sign ?? 1, match: item.match
+    })).sort((a, b) => a.type!.localeCompare(b.type!))).toEqual([
+      { entity: "transaction", sum: "amount", type: "expense", sign: -1, match: { account_id: "id" } },
+      { entity: "transaction", sum: "amount", type: "income", sign: 1, match: { account_id: "id" } }
+    ]);
+  });
+
+  it("derives budget usage from expense amounts in the same category and YYYY-MM month", () => {
+    const budget = entity(templateSpec("finance_tracker"), "budget");
+    expect(budget.derived).toHaveLength(1);
+    const spent = budget.derived![0];
+    expect(spent).toMatchObject({ field: "spent", label: "本月已用", money: true });
+    expect(spent.initial).toBeUndefined();
+    expect(spent.terms).toHaveLength(1);
+    expect(spent.terms[0]).toMatchObject({
+      entity: "transaction", sum: "amount", where: { type: "expense" },
+      match: { category: "category" }, month: { field: "date", from: "month" }
+    });
+    expect(spent.terms[0].sign ?? 1).toBe(1);
+  });
+
+  it("keeps income and expense separate even when they share a report category", () => {
+    const report = templateSpec("finance_tracker").screens.find((screen) => screen.id === "report")!;
+    expect(report).toMatchObject({
+      entity: "transaction", type: "chart",
+      chart: { groupBy: "category", sum: "amount", splitBy: "type", money: true }
+    });
+    const transaction = entity(templateSpec("finance_tracker"), "transaction");
+    expect(transaction.fields.find((field) => field.name === "type")!.options).toEqual(["expense", "income"]);
+  });
+
+  it("excludes pending payments from the completed net amount and subtracts outgoing transfers", () => {
+    const balance = templateSpec("payment").screens.find((screen) => screen.id === "balance")!;
+    const net = balance.metrics!.find((metric) => metric.terms.length === 3)!;
+    expect(net).toMatchObject({ money: true, to: "transaction_list" });
+    expect(net.label).toMatch(/已完成/);
+    expect(net.terms.map((item) => ({
+      entity: item.entity, sum: item.sum, where: item.where, sign: item.sign ?? 1
+    })).sort((a, b) => a.where!.type.localeCompare(b.where!.type))).toEqual([
+      { entity: "transaction", sum: "amount", where: { type: "expense", status: "completed" }, sign: -1 },
+      { entity: "transaction", sum: "amount", where: { type: "income", status: "completed" }, sign: 1 },
+      { entity: "transaction", sum: "amount", where: { type: "transfer", status: "completed" }, sign: -1 }
+    ]);
+    expect(entity(templateSpec("payment"), "transaction").fields.find((field) => field.name === "status")!.options)
+      .toEqual(["pending", "completed"]);
+  });
+
+  it("requires the budget month, edits the opening balance, and keeps calculated usage out of forms", () => {
+    const presented = presentEntities(templateSpec("finance_tracker"));
+    const account = presented.find((item) => item.name === "account")!;
+    const budget = presented.find((item) => item.name === "budget")!;
+    expect(account.fields.find((field) => field.name === "balance"))
+      .toMatchObject({ label: expect.stringMatching(/^初始余额/), inForm: true });
+    expect(budget.fields.find((field) => field.name === "month")).toMatchObject({ required: true, inForm: true });
+    expect(budget.fields.find((field) => field.name === "spent")).toMatchObject({ inForm: false });
+  });
+
+  it.each([
+    ["finance_tracker", ["account", "transaction", "budget"]],
+    ["payment", ["transaction"]]
+  ] as const)("starts %s financial records empty in generated apps", (id, names) => {
+    const spec = templateSpec(id);
+    const entities = presentEntities(spec);
+    const schema = emitAppSchemaDart({ spec, entities });
+    const seeds = schema.split("_seed() => {")[1].split("\n    };")[0];
+    for (const name of names) {
+      const presented = entities.find((item) => item.name === name)!;
+      expect(isUserDataEntity(presented)).toBe(true);
+      expect(seeds).not.toContain(JSON.stringify(presented.table) + ":");
+    }
+  });
+
+  it("preserves automatic statistics and catalogue seed data for other templates", () => {
+    for (const template of TEMPLATE_LIBRARY.filter((item) => !["finance_tracker", "payment"].includes(item.id))) {
+      const spec = normalizeSpecForCodegen(template.spec);
+      for (const screen of spec.screens) {
+        expect(screen.metrics, `${template.id}.${screen.id} metrics`).toBeUndefined();
+        expect(screen.chart, `${template.id}.${screen.id} chart`).toBeUndefined();
+      }
+      expect(parseEntities(spec).every((item) => item.derived === undefined)).toBe(true);
+    }
+    const spec = templateSpec("ecommerce");
+    const entities = presentEntities(spec);
+    const product = entities.find((item) => item.name === "product")!;
+    expect(isUserDataEntity(product)).toBe(false);
+    expect(seedRowsFor(product).length).toBeGreaterThan(0);
+    expect(emitAppSchemaDart({ spec, entities }).split("_seed() => {")[1]).toContain(JSON.stringify(product.table) + ":");
   });
 });
