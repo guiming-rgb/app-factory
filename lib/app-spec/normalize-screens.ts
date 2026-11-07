@@ -159,6 +159,18 @@ function normalizeOneScreen(
     screen.entity = fallback.entity;
   }
 
+  // 保留原始形状供后续 JSON Schema 拒绝无效配置，不能删掉过滤条件后继续生成。
+  if (Object.prototype.hasOwnProperty.call(obj, "metrics")) {
+    screen.metrics = obj.metrics as AppSpec["screens"][number]["metrics"];
+  } else if (fallback.id === screenId && fallback.metrics !== undefined) {
+    screen.metrics = fallback.metrics;
+  }
+  if (Object.prototype.hasOwnProperty.call(obj, "chart")) {
+    screen.chart = obj.chart as AppSpec["screens"][number]["chart"];
+  } else if (fallback.id === screenId && fallback.chart !== undefined) {
+    screen.chart = fallback.chart;
+  }
+
   return screen;
 }
 

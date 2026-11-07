@@ -8,6 +8,7 @@ import "entity_actions.dart";
 import "entity_format.dart";
 import "entity_navigation.dart";
 import "entity_schema.dart";
+import "entity_statistics.dart";
 
 enum EntityListLayout { list, grid }
 
@@ -41,19 +42,27 @@ class EntityListView extends StatefulWidget {
     BuildContext context,
     List<Map<String, dynamic>> rows,
     VoidCallback reload,
-  )? footerBuilder;
+  )?
+  footerBuilder;
 
   @override
   State<EntityListView> createState() => _EntityListViewState();
 }
 
-class _EntityListViewState extends State<EntityListView> {
+class _EntityListViewState extends State<EntityListView>
+    with StatisticsRouteRefresh<EntityListView> {
+  @override
+  String get statisticsRoute => _entity.listPath;
+  @override
+  Future<void> reloadStatistics() => _load();
   static const _pageSize = 20;
 
   final _scroll = ScrollController();
   final _search = TextEditingController();
   Timer? _debounce;
   List<Map<String, dynamic>> _rows = [];
+  final Map<String, Map<String, dynamic>> _display = {};
+  EntityStatistics _statistics = EntityStatistics();
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
@@ -84,6 +93,7 @@ class _EntityListViewState extends State<EntityListView> {
   }
 
   Future<void> _load() async {
+    final statistics = EntityStatistics();
     setState(() {
       _loading = true;
       _error = null;
@@ -97,8 +107,14 @@ class _EntityListViewState extends State<EntityListView> {
         ascending: widget.ascending,
         limit: _pageSize,
       );
+      final display = await statistics.displayRows(_entity, rows);
       if (!mounted) return;
       setState(() {
+        _statistics = statistics;
+        _display.clear();
+        for (final row in display) {
+          _display["${row["id"]}"] = row;
+        }
         _rows = rows;
         _hasMore = rows.length == _pageSize;
         _loading = false;
@@ -124,11 +140,17 @@ class _EntityListViewState extends State<EntityListView> {
         limit: _pageSize,
         offset: _rows.length,
       );
+      final display = await _statistics.displayRows(_entity, rows);
       if (!mounted) return;
       setState(() {
         _rows = [..._rows, ...rows];
+        for (final row in display) {
+          _display["${row["id"]}"] = row;
+        }
         _hasMore = rows.length == _pageSize;
       });
+    } catch (error) {
+      if (mounted) setState(() => _error = "$error");
     } finally {
       if (mounted) setState(() => _loadingMore = false);
     }
@@ -153,20 +175,21 @@ class _EntityListViewState extends State<EntityListView> {
     final title = "${row[_entity.titleField] ?? ""}";
     final answer = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text("删除这条记录？"),
-        content: Text(title),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text("取消"),
+      builder:
+          (dialogContext) => AlertDialog(
+            title: const Text("删除这条记录？"),
+            content: Text(title),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text("取消"),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text("删除"),
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text("删除"),
-          ),
-        ],
-      ),
     );
     if (answer != true) return false;
     await AppRepository.remove(_entity, "${row["id"]}");
@@ -188,6 +211,13 @@ class _EntityListViewState extends State<EntityListView> {
       final field = _entity.field(date);
       if (field != null) parts.add(formatValue(field, row[date]));
     }
+    for (final derived in _entity.derived) {
+      if (derived.field != _entity.priceField) {
+        parts.add(
+          "${derived.label}：${EntityStatistics.displayValue(_entity, derived.field, row[derived.field])}",
+        );
+      }
+    }
     return parts.join(" · ");
   }
 
@@ -195,13 +225,23 @@ class _EntityListViewState extends State<EntityListView> {
     final children = <Widget>[];
     final price = _entity.priceField;
     if (price != null && row[price] != null) {
-      children.add(Text(
-        formatValue(_entity.field(price)!, row[price]),
-        style: TextStyle(
-          fontWeight: FontWeight.w600,
-          color: Theme.of(context).colorScheme.primary,
+      if (_entity.derivedField(price) != null) {
+        children.add(
+          Text(
+            _entity.displayLabel(price),
+            style: Theme.of(context).textTheme.labelSmall,
+          ),
+        );
+      }
+      children.add(
+        Text(
+          EntityStatistics.displayValue(_entity, price, row[price]),
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: Theme.of(context).colorScheme.primary,
+          ),
         ),
-      ));
+      );
     }
     final status = _entity.statusField;
     if (status != null && row[status] != null) {
@@ -224,7 +264,8 @@ class _EntityListViewState extends State<EntityListView> {
   }
 
   Widget _rowActionBar(Map<String, dynamic> row) {
-    final actions = widget.rowActions.where((a) => a.isVisibleFor(row)).toList();
+    final actions =
+        widget.rowActions.where((a) => a.isVisibleFor(row)).toList();
     if (actions.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -236,8 +277,12 @@ class _EntityListViewState extends State<EntityListView> {
               avatar: Icon(action.icon, size: 16),
               label: Text(action.label),
               onPressed: () async {
-                final changed =
-                    await runEntityAction(context, action, _entity, row);
+                final changed = await runEntityAction(
+                  context,
+                  action,
+                  _entity,
+                  row,
+                );
                 if (changed && mounted) await _load();
               },
             ),
@@ -247,11 +292,15 @@ class _EntityListViewState extends State<EntityListView> {
   }
 
   Widget _listTile(Map<String, dynamic> row) {
+    final display = _display["${row["id"]}"] ?? row;
     final hasImage = _entity.imageField != null;
-    final subtitle = _subtitle(row);
+    final subtitle = _subtitle(display);
     return Dismissible(
       key: ValueKey("${row["id"]}"),
-      direction: _entity.readOnly ? DismissDirection.none : DismissDirection.endToStart,
+      direction:
+          _entity.readOnly
+              ? DismissDirection.none
+              : DismissDirection.endToStart,
       background: Container(
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 24),
@@ -263,25 +312,31 @@ class _EntityListViewState extends State<EntityListView> {
         child: Column(
           children: [
             ListTile(
-              leading: hasImage
-                  ? ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: EntityImage(
-                        url: _imageUrl(row),
-                        size: 56,
-                        icon: _entity.icon,
-                      ),
-                    )
-                  : CircleAvatar(child: Icon(_entity.icon, size: 20)),
+              leading:
+                  hasImage
+                      ? ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: EntityImage(
+                          url: _imageUrl(display),
+                          size: 56,
+                          icon: _entity.icon,
+                        ),
+                      )
+                      : CircleAvatar(child: Icon(_entity.icon, size: 20)),
               title: Text(
-                "${row[_entity.titleField] ?? "未命名"}",
+                "${display[_entity.titleField] ?? "未命名"}",
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              subtitle: subtitle.isEmpty
-                  ? null
-                  : Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis),
-              trailing: _trailing(row),
+              subtitle:
+                  subtitle.isEmpty
+                      ? null
+                      : Text(
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+              trailing: _trailing(display),
               onTap: () => _open(row),
             ),
             _rowActionBar(row),
@@ -292,6 +347,7 @@ class _EntityListViewState extends State<EntityListView> {
   }
 
   Widget _gridCard(Map<String, dynamic> row) {
+    final display = _display["${row["id"]}"] ?? row;
     final theme = Theme.of(context);
     final price = _entity.priceField;
     return Card(
@@ -304,7 +360,7 @@ class _EntityListViewState extends State<EntityListView> {
           children: [
             AspectRatio(
               aspectRatio: 1.3,
-              child: EntityImage(url: _imageUrl(row), icon: _entity.icon),
+              child: EntityImage(url: _imageUrl(display), icon: _entity.icon),
             ),
             Padding(
               padding: const EdgeInsets.all(10),
@@ -312,15 +368,15 @@ class _EntityListViewState extends State<EntityListView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    "${row[_entity.titleField] ?? "未命名"}",
+                    "${display[_entity.titleField] ?? "未命名"}",
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleSmall,
                   ),
                   const SizedBox(height: 4),
-                  if (price != null && row[price] != null)
+                  if (price != null && display[price] != null)
                     Text(
-                      formatValue(_entity.field(price)!, row[price]),
+                      "${_entity.derivedField(price) == null ? "" : "${_entity.displayLabel(price)}："}${EntityStatistics.displayValue(_entity, price, display[price])}",
                       style: TextStyle(
                         fontWeight: FontWeight.w700,
                         color: theme.colorScheme.primary,
@@ -328,7 +384,7 @@ class _EntityListViewState extends State<EntityListView> {
                     )
                   else
                     Text(
-                      _subtitle(row),
+                      _subtitle(display),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall,
@@ -406,14 +462,15 @@ class _EntityListViewState extends State<EntityListView> {
           if (footer != null && !_loading) footer(context, _rows, _load),
         ],
       ),
-      floatingActionButton: _canCreate
-          ? FloatingActionButton(
-        heroTag: null,
-              onPressed: _create,
-              tooltip: "添加${_entity.label}",
-              child: const Icon(Icons.add),
-            )
-          : null,
+      floatingActionButton:
+          _canCreate
+              ? FloatingActionButton(
+                heroTag: null,
+                onPressed: _create,
+                tooltip: "添加${_entity.label}",
+                child: const Icon(Icons.add),
+              )
+              : null,
     );
   }
 }

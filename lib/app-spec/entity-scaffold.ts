@@ -1,4 +1,5 @@
-import type { AppSpec, AppSpecScreen } from "./types";
+import type { AppSpec, AppSpecDerivedField, AppSpecScreen } from "./types";
+import { normalizeDerivedFields } from "./statistics";
 
 export type AppSpecEntityField = {
   name: string;
@@ -17,6 +18,7 @@ export type AppSpecEntity = {
   /** 目录型数据：用户只读，由运营方在后台维护，比如商品 */
   catalog?: boolean;
   fields: AppSpecEntityField[];
+  derived?: AppSpecDerivedField[];
   relations?: Array<{ target: string; type: string }>;
 };
 
@@ -72,7 +74,9 @@ function asEntity(raw: unknown): AppSpecEntity | null {
     ...(relations.length ? { relations } : {}),
     ...(typeof rec.label === "string" ? { label: rec.label } : {}),
     ...(rec.public === true ? { public: true } : {}),
-    ...(rec.catalog === true ? { catalog: true } : {})
+    ...(rec.catalog === true ? { catalog: true } : {}),
+    // 全部实体收齐后再校验跨实体引用；parseEntities 不向调用方暴露未校验配置。
+    ...(Array.isArray(rec.derived) ? { derived: rec.derived as AppSpecDerivedField[] } : {})
   };
 }
 
@@ -82,7 +86,10 @@ export function parseEntities(spec: AppSpec): AppSpecEntity[] {
     const e = asEntity(raw);
     if (e) out.push(e);
   }
-  return out;
+  return out.map((entity) => entity.derived === undefined ? entity : {
+    ...entity,
+    derived: normalizeDerivedFields(entity.derived, entity, out)
+  });
 }
 
 /** 列表页关联实体；无 entities 时按 screen.entity / 屏 id 合成最小 schema */

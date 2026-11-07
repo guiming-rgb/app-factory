@@ -1,12 +1,12 @@
-import type { AppSpec, AppSpecAction, AppSpecScreen, AppSpecScreenSort } from "./types";
+import type { AppSpec, AppSpecAction, AppSpecChart, AppSpecDerivedField, AppSpecMetric, AppSpecScreen, AppSpecScreenSort } from "./types";
 
 /**
  * 19 套模板的业务流程。模板本身只声明页面和实体，这里把它们串成能走通的流程。
  * 用户只能改自己的行（RLS），所以点赞、收藏这类动作写到用户自己的关联表，不改别人的记录。
  */
 
-type Field = { name: string; type: string; primary?: boolean; options?: string[] };
-type Entity = { name: string; fields: Field[]; relations?: Array<{ target: string; type: string }> };
+type Field = { name: string; type: string; primary?: boolean; required?: boolean; label?: string; options?: string[] };
+type Entity = { name: string; fields: Field[]; derived?: AppSpecDerivedField[]; relations?: Array<{ target: string; type: string }> };
 
 type TemplateFlow = {
   /** 用户产生、所有人可读的内容，比如动态 */
@@ -25,6 +25,9 @@ type TemplateFlow = {
   then?: Record<string, string>;
   sort?: Record<string, AppSpecScreenSort>;
   actions?: Record<string, AppSpecAction[]>;
+  metrics?: Record<string, AppSpecMetric[]>;
+  derived?: Record<string, AppSpecDerivedField[]>;
+  chart?: Record<string, AppSpecChart>;
 };
 
 const id: Field = { name: "id", type: "uuid", primary: true };
@@ -271,9 +274,33 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   finance_tracker: {
-    fields: { transaction: [choice("type", ["expense", "income"])] },
-    bind: { report: "transaction" },
+    fields: {
+      account: [{ ...number("balance"), label: "初始余额（元）" }, choice("currency", ["CNY"])],
+      transaction: [choice("type", ["expense", "income"]), { ...number("amount"), label: "金额（元）" }],
+      budget: [{ ...text("month"), label: "月份（YYYY-MM）", required: true }, { ...number("limit_amount"), label: "预算金额（元）" }],
+    },
+    bind: { home: "transaction", report: "transaction" },
     then: { add_transaction: "transaction_list" },
+    metrics: {
+      home: [
+        { label: "累计支出", terms: [{ entity: "transaction", sum: "amount", where: { type: "expense" } }], money: true, to: "transaction_list" },
+        { label: "累计收入", terms: [{ entity: "transaction", sum: "amount", where: { type: "income" } }], money: true, to: "transaction_list" },
+      ],
+    },
+    derived: {
+      account: [{
+        field: "balance", label: "当前余额", initial: "balance", money: true,
+        terms: [
+          { entity: "transaction", sum: "amount", where: { type: "income" }, match: { account_id: "id" } },
+          { entity: "transaction", sum: "amount", sign: -1, where: { type: "expense" }, match: { account_id: "id" } },
+        ],
+      }],
+      budget: [{
+        field: "spent", label: "本月已用", money: true,
+        terms: [{ entity: "transaction", sum: "amount", where: { type: "expense" }, match: { category: "category" }, month: { field: "date", from: "month" } }],
+      }],
+    },
+    chart: { report: { groupBy: "category", sum: "amount", splitBy: "type", money: true } },
   },
   medical_appointment: {
     catalog: ["department", "doctor"],
@@ -352,10 +379,20 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   payment: {
-    fields: { transaction: [choice("type", ["transfer", "income", "expense"]), choice("status", ["pending", "completed"])] },
+    fields: { transaction: [choice("type", ["transfer", "income", "expense"]), choice("status", ["pending", "completed"]), { ...number("amount"), label: "金额（元）" }] },
     dropScreens: ["qr_code"],
-    bind: { transfer: "transaction" },
+    bind: { balance: "transaction", transfer: "transaction" },
     then: { transfer: "transaction_list" },
+    metrics: {
+      balance: [{
+        label: "已完成交易净额", money: true, to: "transaction_list",
+        terms: [
+          { entity: "transaction", sum: "amount", where: { status: "completed", type: "income" } },
+          { entity: "transaction", sum: "amount", sign: -1, where: { status: "completed", type: "expense" } },
+          { entity: "transaction", sum: "amount", sign: -1, where: { status: "completed", type: "transfer" } },
+        ],
+      }],
+    },
   },
 };
 
@@ -375,9 +412,14 @@ function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
       ...entity,
       fields: [...entity.fields.filter((f) => !names.has(f.name)), ...extra],
       ...visibility(entity.name, flow),
+      ...(flow.derived?.[entity.name] === undefined ? {} : { derived: flow.derived[entity.name] }),
     };
   });
-  const added = (flow.entities ?? []).map((entity) => ({ ...entity, ...visibility(entity.name, flow) }));
+  const added = (flow.entities ?? []).map((entity) => ({
+    ...entity,
+    ...visibility(entity.name, flow),
+    ...(flow.derived?.[entity.name] === undefined ? {} : { derived: flow.derived[entity.name] }),
+  }));
   return [...patched, ...added];
 }
 
@@ -390,6 +432,8 @@ function patchScreens(screens: AppSpecScreen[], flow: TemplateFlow): AppSpecScre
       ...(flow.then?.[screen.id] ? { then: flow.then[screen.id] } : {}),
       ...(flow.sort?.[screen.id] ? { sort: flow.sort[screen.id] } : {}),
       ...(flow.actions?.[screen.id] ? { actions: flow.actions[screen.id] } : {}),
+      ...(flow.metrics?.[screen.id] === undefined ? {} : { metrics: flow.metrics[screen.id] }),
+      ...(flow.chart?.[screen.id] === undefined ? {} : { chart: flow.chart[screen.id] }),
     }));
 }
 

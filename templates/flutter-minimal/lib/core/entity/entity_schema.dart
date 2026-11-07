@@ -51,6 +51,42 @@ class EntityChild {
   final String label;
 }
 
+class AggregateTerm {
+  const AggregateTerm({
+    required this.table,
+    this.sumField,
+    this.sign = 1,
+    this.where = const {},
+    this.match = const {},
+    this.monthField,
+    this.monthFrom,
+  });
+
+  final String table;
+  final String? sumField;
+  final int sign;
+  final Map<String, String> where;
+  final Map<String, String> match;
+  final String? monthField;
+  final String? monthFrom;
+}
+
+class DerivedField {
+  const DerivedField({
+    required this.field,
+    required this.label,
+    required this.terms,
+    this.initial,
+    this.money = false,
+  });
+
+  final String field;
+  final String label;
+  final String? initial;
+  final List<AggregateTerm> terms;
+  final bool money;
+}
+
 class EntityDef {
   const EntityDef({
     required this.table,
@@ -64,6 +100,7 @@ class EntityDef {
     this.dateField,
     this.ownerField = "owner_id",
     this.children = const [],
+    this.derived = const [],
     this.listRoute,
     this.detailRoute,
     this.formRoute,
@@ -82,6 +119,7 @@ class EntityDef {
   final String? dateField;
   final String ownerField;
   final List<EntityChild> children;
+  final List<DerivedField> derived;
   final String? listRoute;
   final String? detailRoute;
   final String? formRoute;
@@ -97,13 +135,26 @@ class EntityDef {
     return null;
   }
 
+  DerivedField? derivedField(String name) {
+    for (final item in derived) {
+      if (item.field == name) return item;
+    }
+    return null;
+  }
+
+  String displayLabel(String name) =>
+      derivedField(name)?.label ?? field(name)?.label ?? name;
+
   List<FieldDef> get formFields => fields.where((f) => f.inForm).toList();
 
-  List<String> get searchFields => fields
-      .where((f) => f.kind == FieldKind.text || f.kind == FieldKind.longText)
-      .map((f) => f.name)
-      .take(3)
-      .toList();
+  List<String> get searchFields =>
+      fields
+          .where(
+            (f) => f.kind == FieldKind.text || f.kind == FieldKind.longText,
+          )
+          .map((f) => f.name)
+          .take(3)
+          .toList();
 
   String get listPath => listRoute ?? "/entity/$table";
 

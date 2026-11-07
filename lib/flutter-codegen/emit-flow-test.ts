@@ -47,12 +47,14 @@ const NUMBER_KINDS = new Set(["integer", "decimal", "money", "rating"]);
 /** 标题和必填字段都填上，否则表单校验不过 */
 function formFillLines(entity: PresentedEntity): string {
   const title = entity.fields.find((f) => f.name === entity.titleField);
+  const monthFields = new Set(entity.derived?.flatMap((derived) =>
+    derived.terms.flatMap((term) => term.month ? [term.month.from] : [])) ?? []);
   const targets = entity.fields.filter(
-    (f) => f.inForm && (f.required || f === title) && (TEXT_KINDS.has(f.kind) || NUMBER_KINDS.has(f.kind)),
+    (f) => f.inForm && (f.required || f === title || monthFields.has(f.name)) && (TEXT_KINDS.has(f.kind) || NUMBER_KINDS.has(f.kind)),
   );
   return targets
     .map((f) => {
-      const value = NUMBER_KINDS.has(f.kind) ? "1" : "流程测试";
+      const value = monthFields.has(f.name) ? "2026-11" : NUMBER_KINDS.has(f.kind) ? "1" : "流程测试";
       return `    await tester.enterText(find.widgetWithText(TextFormField, ${quote(f.label)}), ${quote(value)});\n`;
     })
     .join("");
@@ -219,6 +221,177 @@ function chatTest(screen: AppSpecScreen): string {
   });`;
 }
 
+function hasStatistics(context: PageContext): boolean {
+  return context.spec.screens.some((screen) => screen.metrics !== undefined || screen.chart !== undefined)
+    || context.entities.some((entity) => (entity.derived?.length ?? 0) > 0);
+}
+
+/** 用可控分页数据验证完整读取与错误传播，不依赖服务器默认页长。 */
+function statisticsTests(context: PageContext): string[] {
+  if (!hasStatistics(context)) return [];
+  const entity = context.entities.find((candidate) => candidate.fields.some((field) => field.name === "amount"));
+  if (!entity) return [];
+  const reference = entityConst(entity);
+  return [
+    `  test("金额统计读取超过千条及服务端短页", () async {
+    final rows = List<Map<String, dynamic>>.generate(1005, (index) => {
+      "id": index.toString().padLeft(6, "0"), "amount": 0.1, "type": "income",
+    });
+    final offsets = <int>[];
+    final statistics = EntityStatistics(loader: (entity, {required int limit, required int offset}) async {
+      offsets.add(offset);
+      return rows.skip(offset).take(37).toList();
+    });
+    final value = await statistics.aggregate([
+      AggregateTerm(table: ${reference}.table, sumField: "amount", where: const {"type": "income"}),
+    ], money: true);
+    expect(value, 100.5);
+    expect(offsets.last, 1005);
+    final calls = offsets.length;
+    expect(await statistics.allRows(${reference}), hasLength(1005));
+    expect(offsets, hasLength(calls));
+  });`,
+    `  test("统计读取失败和非法金额必须抛错", () async {
+    final terms = [AggregateTerm(table: ${reference}.table, sumField: "amount")];
+    final failed = EntityStatistics(loader: (entity, {required int limit, required int offset}) async {
+      throw StateError("统计读取失败");
+    });
+    await expectLater(failed.aggregate(terms, money: true), throwsA(anything));
+    for (final invalid in <Object>[double.infinity, double.nan, "不是金额", 90071992547410.0]) {
+      final invalidData = EntityStatistics(loader: (entity, {required int limit, required int offset}) async {
+        return offset == 0 ? [{"id": "invalid", "amount": invalid}] : [];
+      });
+      await expectLater(invalidData.aggregate(terms, money: true), throwsA(anything));
+    }
+  });`,
+    `  test("报表统计保留超过八个分类", () async {
+    final rows = List<Map<String, dynamic>>.generate(12, (index) => {
+      "id": "$index", "category": "分类$index", "amount": 1,
+    });
+    final statistics = EntityStatistics(loader: (entity, {required int limit, required int offset}) async {
+      return rows.skip(offset).take(3).toList();
+    });
+    final groups = await statistics.groups(${reference}, groupField: "category", valueField: "amount", money: true);
+    expect(groups, hasLength(12));
+    expect(groups.fold<double>(0, (total, group) => total + group.total), 12);
+  });`,
+  ];
+}
+
+/** 真实表单记账，再通过页面验证收支、派生余额与预算随改账/删账变化。 */
+function financeFlowTest(context: PageContext): string {
+  const account = findEntity(context, "account");
+  const transaction = findEntity(context, "transaction");
+  const budget = findEntity(context, "budget");
+  const home = context.spec.screens.find((screen) => screen.type === "dashboard" && screen.metrics?.length);
+  const report = context.spec.screens.find((screen) => screen.chart?.splitBy === "type");
+  if (!account?.derived?.length || !budget?.derived?.length || !transaction || !home || !report) return "";
+  const amount = transaction.fields.find((field) => field.name === "amount");
+  const initialBalance = account.fields.find((field) => field.name === "balance");
+  const spent = budget.fields.find((field) => field.name === "spent");
+  if (!amount || !initialBalance || !spent) return "";
+  return `  testWidgets("记账后总览、余额和预算随修改删除更新", (tester) async {
+    await tester.runAsync(() => AppRepository.deleteAllMyData());
+    final accountRow = await tester.runAsync(() => AppRepository.insert(${entityConst(account)}, {
+      "name": "现金", "balance": 100, "currency": "CNY",
+    }));
+    final budgetRow = await tester.runAsync(() => AppRepository.insert(${entityConst(budget)}, {
+      "category": "餐饮", "month": "2026-11", "limit_amount": 500, "spent": 999,
+    }));
+    final accountId = "\${accountRow!["id"]}";
+    final budgetId = "\${budgetRow!["id"]}";
+    final router = await boot(tester);
+    Future<void> show(String route) async {
+      unawaited(openRouteWith(router, route));
+      await settle(tester);
+    }
+    Future<void> saveAmount(String value) async {
+      await tester.enterText(find.widgetWithText(TextFormField, ${quote(amount.label)}), value);
+      final save = find.text("保存");
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await settle(tester);
+      expect(find.textContaining("保存失败"), findsNothing);
+    }
+    Future<void> addEntry(String type, String category, String amount) async {
+      await show(${entityConst(transaction)}.newPath({
+        "account_id": accountId, "type": type, "category": category, "date": "2026-11-06T12:00:00",
+      }));
+      await saveAmount(amount);
+    }
+    await addEntry("expense", "餐饮", "20.25");
+    await addEntry("income", "工资", "1000");
+    await show(${quote(routePath(home.id))});
+    expect(find.text("¥1000.00"), findsWidgets);
+    expect(find.text("¥20.25"), findsWidgets);
+    await show(${entityConst(account)}.detailPath(accountId));
+    expect(find.textContaining("1079.75"), findsWidgets);
+    await show(${entityConst(account)}.editPath(accountId));
+    final initial = tester.widget<TextFormField>(find.widgetWithText(TextFormField, ${quote(initialBalance.label)}));
+    expect(double.parse(initial.controller!.text), 100);
+    await show(${entityConst(budget)}.detailPath(budgetId));
+    expect(find.textContaining("20.25"), findsWidgets);
+    await show(${entityConst(budget)}.editPath(budgetId));
+    expect(find.widgetWithText(TextFormField, ${quote(spent.label)}), findsNothing);
+    await show(${quote(routePath(report.id))});
+    expect(find.textContaining("餐饮"), findsWidgets);
+    expect(find.textContaining("工资"), findsWidgets);
+    final expenseRows = await tester.runAsync(() => AppRepository.list(${entityConst(transaction)}, where: const {"type": "expense"}));
+    final expenseId = "\${expenseRows!.single["id"]}";
+    await show(${entityConst(transaction)}.editPath(expenseId));
+    await saveAmount("10.10");
+    await show(${quote(routePath(home.id))});
+    expect(find.text("¥10.10"), findsWidgets);
+    await show(${entityConst(account)}.detailPath(accountId));
+    expect(find.textContaining("1089.90"), findsWidgets);
+    await show(${entityConst(budget)}.detailPath(budgetId));
+    expect(find.textContaining("10.10"), findsWidgets);
+    await show(${entityConst(transaction)}.detailPath(expenseId));
+    await tester.tap(find.byTooltip("删除"));
+    await settle(tester);
+    await tester.tap(find.text("删除").last);
+    await settle(tester);
+    await show(${quote(routePath(home.id))});
+    expect(find.text("¥0.00"), findsWidgets);
+    await show(${entityConst(account)}.detailPath(accountId));
+    expect(find.textContaining("1100.00"), findsWidgets);
+    await show(${entityConst(budget)}.detailPath(budgetId));
+    expect(find.textContaining("0.00"), findsWidgets);
+    final unchangedAccount = await tester.runAsync(() => AppRepository.get(${entityConst(account)}, accountId));
+    final unchangedBudget = await tester.runAsync(() => AppRepository.get(${entityConst(budget)}, budgetId));
+    expect(unchangedAccount!["balance"], 100);
+    expect(unchangedBudget!["spent"], 999);
+  });
+
+  test("预算按月份分类统计，账户余额只关联本账户", () async {
+    final rows = <Map<String, dynamic>>[
+      {"id": "1", "account_id": "a", "amount": 20.25, "type": "expense", "category": "餐饮", "date": "2026-11-06"},
+      {"id": "2", "account_id": "a", "amount": 1000, "type": "income", "category": "餐饮", "date": "2026-11-06"},
+      {"id": "3", "account_id": "a", "amount": 30, "type": "expense", "category": "餐饮", "date": "2026-12-01"},
+      {"id": "4", "account_id": "b", "amount": 7, "type": "expense", "category": "餐饮", "date": "2026-11-30"},
+    ];
+    final statistics = EntityStatistics(loader: (entity, {required int limit, required int offset}) async {
+      expect(entity.table, ${entityConst(transaction)}.table);
+      return rows.skip(offset).take(2).toList();
+    });
+    final original = <String, dynamic>{"id": "a", "balance": 100};
+    final displayed = await statistics.displayRow(${entityConst(account)}, original);
+    expect(displayed["balance"], 1049.75);
+    expect(original["balance"], 100);
+    final november = await statistics.displayRow(${entityConst(budget)}, {"category": "餐饮", "month": "2026-11", "spent": 999});
+    final december = await statistics.displayRow(${entityConst(budget)}, {"category": "餐饮", "month": "2026-12"});
+    final other = await statistics.displayRow(${entityConst(budget)}, {"category": "交通", "month": "2026-11"});
+    expect(november["spent"], 27.25);
+    expect(december["spent"], 30);
+    expect(other["spent"], 0);
+    final groups = await statistics.groups(${entityConst(transaction)}, groupField: "category", valueField: "amount", splitField: "type", money: true);
+    expect(groups, hasLength(2));
+    expect(groups.map((group) => group.total), unorderedEquals([57.25, 1000]));
+    expect(groups.any((group) => group.displayLabel.contains("收入")), isTrue);
+    expect(groups.any((group) => group.displayLabel.contains("支出")), isTrue);
+  });`;
+}
+
 function collectTests(context: PageContext): string[] {
   const { spec, entities } = context;
   const screens = spec.screens.filter((s) => pageWidgetRef(s, { spec }).needsGenerated);
@@ -239,6 +412,9 @@ function collectTests(context: PageContext): string[] {
   tests.push(...spec.screens.filter((s) => s.type === "chat").slice(0, 1).map(chatTest));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);
+  tests.push(...statisticsTests(context));
+  const finance = financeFlowTest(context);
+  if (finance) tests.push(finance);
   return tests;
 }
 
@@ -255,6 +431,7 @@ import "package:shared_preferences/shared_preferences.dart";
 import "package:${pkg}/core/data/app_repository.dart";
 ${spec.screens.some((s) => s.type === "chat") ? `import "package:${pkg}/core/entity/chat_views.dart";\n` : ""}${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
 import "package:${pkg}/core/entity/entity_schema.dart";
+${hasStatistics(context) ? `import "package:${pkg}/core/entity/entity_statistics.dart";\n` : ""}\
 import "package:${pkg}/core/theme/app_theme.dart";
 import "package:${pkg}/generated/app_schema.dart";
 import "package:${pkg}/router/app_router.dart";

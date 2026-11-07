@@ -2,6 +2,7 @@ const store = require("./entity-store");
 const actions = require("./entity-actions");
 const { formatValue, parseInput, field, firstImage, rowView, statusLabel } = require("./entity-format");
 const schema = require("../generated/app_schema");
+const statistics = require("./entity-statistics");
 
 /**
  * 页面逻辑只写一份。生成的页面只声明绑定哪个实体、有哪些动作。
@@ -101,31 +102,36 @@ function listPage(config) {
           limit: PAGE_SIZE
         });
         this.rawRows = rows;
-        this.render();
+        await this.render();
       } catch (error) {
         failed(this, error);
       }
     },
     async loadMore() {
       if (this.rawRows.length % PAGE_SIZE !== 0 || this.rawRows.length === 0) return;
-      const rows = await store.list(this.entity, {
-        where: this.where,
-        search: this.data.search,
-        orderBy: config.orderBy,
-        ascending: config.ascending,
-        limit: PAGE_SIZE,
-        offset: this.rawRows.length
-      });
-      this.rawRows = this.rawRows.concat(rows);
-      this.render();
+      try {
+        const rows = await store.list(this.entity, {
+          where: this.where,
+          search: this.data.search,
+          orderBy: config.orderBy,
+          ascending: config.ascending,
+          limit: PAGE_SIZE,
+          offset: this.rawRows.length
+        });
+        this.rawRows = this.rawRows.concat(rows);
+        await this.render();
+      } catch (error) {
+        failed(this, error);
+      }
     },
-    render() {
+    async render() {
       const rowActions = config.rowActions || [];
-      const rows = this.rawRows.map((row) => Object.assign(rowView(this.entity, row), {
+      const scope = statistics.createScope();
+      const rows = await Promise.all(this.rawRows.map(async (row) => Object.assign(rowView(this.entity, row, await scope.derived(this.entity, row)), {
         actions: rowActions
           .map((action, index) => ({ label: action.label, index, visible: actions.isVisible(action, row) }))
           .filter((action) => action.visible)
-      }));
+      })));
       const patch = { rows, loading: false };
       if (config.cart) {
         const sum = this.rawRows.reduce((total, row) =>
@@ -173,7 +179,8 @@ function detailPage(config) {
       try {
         const row = await store.get(this.entity, this.itemId);
         this.row = row;
-        this.setData({ loading: false, view: row ? this.buildView(row) : null, actions: this.buildActions(row) });
+        const derived = row ? await statistics.createScope().derived(this.entity, row) : {};
+        this.setData({ loading: false, view: row ? this.buildView(row, derived) : null, actions: this.buildActions(row) });
       } catch (error) {
         failed(this, error);
       }
@@ -184,7 +191,7 @@ function detailPage(config) {
         .map((action, index) => ({ label: action.label, index, visible: actions.isVisible(action, row) }))
         .filter((action) => action.visible);
     },
-    buildView(row) {
+    buildView(row, derived) {
       const entity = this.entity;
       const hidden = [entity.titleField, entity.priceField, entity.statusField];
       const images = entity.fields
@@ -195,11 +202,12 @@ function detailPage(config) {
         images,
         videoUrl: entity.videoField ? row[entity.videoField] || "" : "",
         title: row[entity.titleField] || "未命名",
-        price: entity.priceField ? formatValue(field(entity, entity.priceField), row[entity.priceField]) : "",
+        price: entity.priceField ? (derived[entity.priceField] ? derived[entity.priceField].value : formatValue(field(entity, entity.priceField), row[entity.priceField])) : "",
+        priceLabel: entity.priceField && derived[entity.priceField] ? derived[entity.priceField].label : "",
         status: entity.statusField && row[entity.statusField] ? statusLabel(row[entity.statusField]) : "",
         fields: entity.fields
-          .filter((item) => item.inForm && !hidden.includes(item.name) && item.kind !== "image" && item.kind !== "gallery")
-          .map((item) => ({ name: item.name, label: item.label, value: formatValue(item, row[item.name]) })),
+          .filter((item) => (item.inForm || derived[item.name]) && !hidden.includes(item.name) && item.kind !== "image" && item.kind !== "gallery")
+          .map((item) => ({ name: item.name, label: derived[item.name] ? derived[item.name].label : item.label, value: derived[item.name] ? derived[item.name].value : formatValue(item, row[item.name]) })),
         children: entity.children.map((child, index) => ({ label: child.label, index }))
       };
     },
@@ -301,7 +309,21 @@ function formPage(config) {
     validate() {
       const missing = this.entity.fields.find((item) =>
         item.inForm && item.required && !String(this.values[item.name] || "").trim());
-      return missing ? `请填写${missing.label}` : "";
+      if (missing) return `请填写${missing.label}`;
+      for (const item of this.entity.fields.filter((field) => field.inForm)) {
+        const value = this.values[item.name];
+        if (value !== null && value !== undefined && String(value).trim() && ["integer", "decimal", "money", "rating"].includes(item.kind)) {
+          const number = Number(value);
+          if (!Number.isFinite(number) || Math.abs(number) > Number.MAX_SAFE_INTEGER) return `${item.label}不是有效数字`;
+          try { statistics.numeric(number, item.kind === "money"); } catch (error) { return error.message; }
+        }
+      }
+      for (const item of this.entity.derived || []) {
+        for (const term of item.terms) {
+          if (term.month && !statistics.validMonth(this.values[term.month.from])) return "预算月份必须为 YYYY-MM";
+        }
+      }
+      return "";
     },
     async onSubmit() {
       const problem = this.validate();
@@ -339,16 +361,19 @@ function dashboardPage(config) {
     async load() {
       this.setData({ loading: true, error: "" });
       try {
+        const scope = statistics.createScope();
         const metrics = [];
         for (const metric of config.metrics || []) {
-          const entity = store.byTable(metric.table);
-          metrics.push({ label: metric.label, page: metric.page || "", value: String(await store.count(entity)) });
+          const value = metric.terms !== undefined
+            ? statistics.format(await scope.total(metric.terms, metric.money === true), metric.money === true)
+            : String((await scope.rows(store.byTable(metric.table))).length);
+          metrics.push({ label: metric.label, page: metric.page || "", value });
         }
         this.recentEntity = config.recentTable ? store.byTable(config.recentTable) : null;
         const rows = this.recentEntity ? await store.list(this.recentEntity, { limit: 5 }) : [];
         this.setData({
           metrics,
-          recent: rows.map((row) => rowView(this.recentEntity, row)),
+          recent: await Promise.all(rows.map(async (row) => rowView(this.recentEntity, row, await scope.derived(this.recentEntity, row)))),
           recentLabel: this.recentEntity ? `最近${this.recentEntity.label}` : "",
           loading: false
         });
@@ -470,17 +495,25 @@ function groupedPage(config) {
     async load() {
       this.setData({ loading: true, error: "" });
       try {
-        const rows = await store.list(this.entity, { limit: 500 });
-        const groups = {};
-        rows.forEach((row) => {
-          const raw = row[config.groupField];
-          const key = config.byDay && raw ? String(raw).slice(0, 10) : statusLabel(raw || "未分类");
-          groups[key] = groups[key] || { key, total: 0, rows: [] };
-          groups[key].total += config.valueField ? Number(row[config.valueField]) || 0 : 1;
-          groups[key].rows.push(rowView(this.entity, row));
-        });
-        const list = Object.keys(groups).sort().map((key) =>
-          Object.assign(groups[key], { total: groups[key].total.toFixed(config.valueField ? 2 : 0) }));
+        const scope = statistics.createScope();
+        const rows = await scope.rows(this.entity);
+        const groups = new Map();
+        const chart = config.chart;
+        const groupField = chart ? chart.groupBy : config.groupField;
+        const valueField = chart ? chart.sum : config.valueField;
+        const money = chart && chart.money === true;
+        for (const row of rows) {
+          const raw = row[groupField];
+          const group = config.byDay && raw ? String(raw).slice(0, 10) : statusLabel(raw || "未分类");
+          const split = chart && chart.splitBy ? statusLabel(row[chart.splitBy] || "未分类") : "";
+          const id = JSON.stringify([chart && chart.splitBy ? row[chart.splitBy] : null, config.byDay ? group : raw]);
+          if (!groups.has(id)) groups.set(id, { key: split ? `${split} · ${group}` : group, total: 0, rows: [] });
+          const item = groups.get(id);
+          item.total = statistics.add(item.total, valueField ? statistics.numeric(row[valueField], money) : 1, money);
+          item.rows.push(rowView(this.entity, row, await scope.derived(this.entity, row)));
+        }
+        const list = [...groups.values()].sort((a, b) => a.key.localeCompare(b.key)).map((group) =>
+          Object.assign(group, { total: money ? statistics.format(group.total, true) : group.total.toFixed(valueField ? 2 : 0) }));
         this.setData({ groups: list, loading: false });
       } catch (error) {
         failed(this, error);

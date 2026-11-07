@@ -113,14 +113,14 @@ const BASE_TEMPLATES: SpecTemplate[] = [
       {name:"video",fields:[f("id","uuid",true),f("title","string"),f("description","string"),f("url","string"),f("thumbnail","image"),f("duration","int"),f("category","string"),f("views","int"),f("rating","float")]},
     ],["home","video_list","favorites","profile"],["视频CDN需第三方","DRM需额外开发"])},
   // 12. 记账 — 对标 随手记/Mint/YNAB
-  { id: "finance_tracker", name: "记账理财", description: "收支记录+多账户+预算+报表+提醒", category: "金融", icon: "💰",
+  { id: "finance_tracker", name: "记账理财", description: "人民币收支记录+账户余额+月度预算+分类收支统计", category: "金融", icon: "💰",
     spec: base("finance_tracker","记账本",[
       {id:"home",title:"总览",type:"dashboard"},{id:"transaction_list",title:"账单",type:"list",entity:"transaction"},{id:"add_transaction",title:"记一笔",type:"form",entity:"transaction"},{id:"account_list",title:"账户",type:"list",entity:"account"},{id:"budget_list",title:"预算",type:"list",entity:"budget"},{id:"report",title:"报表",type:"chart"},{id:"profile",title:"我的",type:"placeholder"}
     ], [
       {name:"account",fields:[f("id","uuid",true),f("user_id","uuid"),f("name","string"),f("type","string"),f("balance","float"),f("currency","string"),f("icon","string")]},
       {name:"transaction",fields:[f("id","uuid",true),f("user_id","uuid"),f("account_id","uuid"),f("amount","float"),f("type","string"),f("category","string"),f("note","string"),f("date","datetime")],relations:[{target:"account",type:"belongs_to"}]},
       {name:"budget",fields:[f("id","uuid",true),f("user_id","uuid"),f("category","string"),f("limit_amount","float"),f("spent","float"),f("month","string")]},
-    ],["home","transaction_list","report","profile"],["图表需自定义","银行同步需Plaid"])},
+    ],["home","transaction_list","report","profile"],["仅支持人民币（CNY）","不会自动同步银行账单"])},
   // 13. 医疗 — 对标 平安好医生/春雨医生
   { id: "medical_appointment", name: "在线问诊", description: "科室+医生筛选+预约+问诊+处方+病历", category: "医疗", icon: "🏥",
     spec: base("medical_app","在线问诊",[
@@ -174,14 +174,14 @@ const BASE_TEMPLATES: SpecTemplate[] = [
       {name:"game_score",fields:[f("id","uuid",true),f("user_id","uuid"),f("game_id","uuid"),f("score","int"),f("level","int"),f("played_at","datetime")],relations:[{target:"game",type:"belongs_to"}]},
       {name:"match_record",fields:[f("id","uuid",true),f("user_id","uuid"),f("game_id","uuid"),f("opponent_id","uuid"),f("result","string"),f("score_diff","int"),f("played_at","datetime")],relations:[{target:"game",type:"belongs_to"}]},
     ],["game_hub","leaderboard","match_history","profile"],["在线对战需WebSocket","支付需Stripe"])},
-  // 19. 收银支付 — 对标 支付宝 / 微信支付 / Stripe
-  { id: "payment", name: "收银支付", description: "余额管理+交易记录+支付方式+转账", category: "金融", icon: "💳",
-    spec: base("payment","收银支付",[
-      {id:"balance",title:"余额",type:"dashboard"},{id:"transaction_list",title:"账单",type:"list",entity:"transaction"},{id:"payment_methods",title:"支付方式",type:"list",entity:"payment_method"},{id:"transfer",title:"转账",type:"form"},{id:"qr_code",title:"收款码",type:"card_grid"},{id:"profile",title:"我的",type:"placeholder"}
+  // 19. 交易记录 — 手工记录与统计，不执行真实支付或转账
+  { id: "payment", name: "交易记录", description: "交易记录+已完成交易统计+支付方式备忘", category: "金融", icon: "💳",
+    spec: base("payment","交易记录",[
+      {id:"balance",title:"交易统计",type:"dashboard"},{id:"transaction_list",title:"账单",type:"list",entity:"transaction"},{id:"payment_methods",title:"支付方式备忘",type:"list",entity:"payment_method"},{id:"transfer",title:"记录交易",type:"form"},{id:"qr_code",title:"收款码",type:"card_grid"},{id:"profile",title:"我的",type:"placeholder"}
     ], [
       {name:"payment_method",fields:[f("id","uuid",true),f("user_id","uuid"),f("type","string"),f("brand","string"),f("last4","string"),f("expiry","string"),f("is_default","bool")]},
       {name:"transaction",fields:[f("id","uuid",true),f("user_id","uuid"),f("type","string"),f("amount","float"),f("category","string"),f("note","string"),f("status","string"),f("date","datetime")]},
-    ],["balance","transaction_list","payment_methods","profile"],["实时支付需银行API","KYC需第三方","退款需额外开发"])},
+    ],["balance","transaction_list","payment_methods","profile"],["仅记录交易，不执行真实转账或扣款","支付方式仅作备忘，不绑定银行账户","金额按人民币（CNY）统计"])},
 ];
 
 export const TEMPLATE_LIBRARY: SpecTemplate[] = BASE_TEMPLATES.map((template) => ({

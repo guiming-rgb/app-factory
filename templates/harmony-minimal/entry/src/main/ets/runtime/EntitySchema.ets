@@ -34,6 +34,39 @@ export class EntityChild {
   }
 }
 
+export class AggregateMonth {
+  field: string = ''
+  from: string = ''
+}
+
+export class AggregateTerm {
+  table: string = ''
+  sum: string = ''
+  sign: number = 1
+  where: Record<string, string> = {}
+  match: Record<string, string> = {}
+  month: AggregateMonth | null = null
+
+  constructor(table: string = '') {
+    this.table = table
+  }
+}
+
+export class DerivedField {
+  field: string = ''
+  label: string = ''
+  initial: string = ''
+  terms: AggregateTerm[] = []
+  money: boolean = false
+}
+
+export class ChartConfig {
+  groupBy: string = ''
+  sum: string = ''
+  splitBy: string = ''
+  money: boolean = false
+}
+
 export class EntityDef {
   table: string = ''
   label: string = ''
@@ -47,6 +80,7 @@ export class EntityDef {
   readOnly: boolean = false
   fields: FieldDef[] = []
   children: EntityChild[] = []
+  derived: DerivedField[] = []
   searchFields: string[] = []
   detailPage: string = ''
   formPage: string = ''
@@ -54,6 +88,15 @@ export class EntityDef {
 
   field(name: string): FieldDef | undefined {
     return this.fields.find((item: FieldDef) => item.name === name)
+  }
+
+  derivedField(name: string): DerivedField | undefined {
+    return this.derived.find((item: DerivedField) => item.field === name)
+  }
+
+  formField(field: FieldDef): boolean {
+    return field.inForm && (this.derivedField(field.name) === undefined
+      || this.derived.some((item: DerivedField) => item.initial === field.name))
   }
 }
 
@@ -74,13 +117,14 @@ export class EntityAction {
 
 export class DashboardMetric {
   label: string
-  table: string
   route: string
+  terms: AggregateTerm[] = []
+  money: boolean = false
 
-  constructor(label: string, table: string, route: string) {
+  constructor(label: string = '', table: string = '', route: string = '') {
     this.label = label
-    this.table = table
     this.route = route
+    if (table.length > 0) this.terms.push(new AggregateTerm(table))
   }
 }
 
