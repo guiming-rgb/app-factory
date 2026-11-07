@@ -7,6 +7,7 @@ import "entity_actions.dart";
 import "entity_format.dart";
 import "entity_navigation.dart";
 import "entity_schema.dart";
+import "entity_statistics.dart";
 
 class EntityDetailView extends StatefulWidget {
   const EntityDetailView({
@@ -32,8 +33,14 @@ class EntityDetailView extends StatefulWidget {
   State<EntityDetailView> createState() => _EntityDetailViewState();
 }
 
-class _EntityDetailViewState extends State<EntityDetailView> {
+class _EntityDetailViewState extends State<EntityDetailView>
+    with StatisticsRouteRefresh<EntityDetailView> {
+  @override
+  String get statisticsRoute => _entity.detailPath(widget.itemId);
+  @override
+  Future<void> reloadStatistics() => _load();
   Map<String, dynamic>? _row;
+  Map<String, dynamic>? _displayRow;
   bool _loading = true;
   String? _error;
 
@@ -52,9 +59,14 @@ class _EntityDetailViewState extends State<EntityDetailView> {
     });
     try {
       final row = await AppRepository.get(_entity, widget.itemId);
+      final display =
+          row == null
+              ? null
+              : await EntityStatistics().displayRow(_entity, row);
       if (!mounted) return;
       setState(() {
         _row = row;
+        _displayRow = display;
         _loading = false;
       });
     } catch (error) {
@@ -70,20 +82,21 @@ class _EntityDetailViewState extends State<EntityDetailView> {
     final router = GoRouter.of(context);
     final answer = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text("删除这条${_entity.label}？"),
-        content: const Text("删除后无法恢复"),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text("取消"),
+      builder:
+          (dialogContext) => AlertDialog(
+            title: Text("删除这条${_entity.label}？"),
+            content: const Text("删除后无法恢复"),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text("取消"),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text("删除"),
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text("删除"),
-          ),
-        ],
-      ),
     );
     if (answer != true) return;
     await AppRepository.remove(_entity, widget.itemId);
@@ -112,7 +125,8 @@ class _EntityDetailViewState extends State<EntityDetailView> {
       height: 240,
       child: PageView.builder(
         itemCount: urls.length,
-        itemBuilder: (_, index) => EntityImage(url: urls[index], icon: _entity.icon),
+        itemBuilder:
+            (_, index) => EntityImage(url: urls[index], icon: _entity.icon),
       ),
     );
   }
@@ -127,12 +141,19 @@ class _EntityDetailViewState extends State<EntityDetailView> {
         children: [
           Text(
             "${row[_entity.titleField] ?? "未命名"}",
-            style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
           ),
           if (price != null && row[price] != null) ...[
             const SizedBox(height: 8),
+            if (_entity.derivedField(price) != null)
+              Text(
+                _entity.displayLabel(price),
+                style: theme.textTheme.labelMedium,
+              ),
             Text(
-              formatValue(_entity.field(price)!, row[price]),
+              EntityStatistics.displayValue(_entity, price, row[price]),
               style: theme.textTheme.headlineSmall?.copyWith(
                 color: theme.colorScheme.primary,
                 fontWeight: FontWeight.w700,
@@ -149,8 +170,9 @@ class _EntityDetailViewState extends State<EntityDetailView> {
   }
 
   bool _showInBody(FieldDef field) {
-    if (!field.inForm) return false;
-    if (field.kind == FieldKind.image || field.kind == FieldKind.gallery) return false;
+    if (!field.inForm && _entity.derivedField(field.name) == null) return false;
+    if (field.kind == FieldKind.image || field.kind == FieldKind.gallery)
+      return false;
     return field.name != _entity.titleField &&
         field.name != _entity.priceField &&
         field.name != _entity.statusField;
@@ -176,11 +198,14 @@ class _EntityDetailViewState extends State<EntityDetailView> {
     }
     return ListTile(
       dense: true,
-      title: Text(field.label, style: theme.textTheme.labelMedium),
+      title: Text(
+        _entity.displayLabel(field.name),
+        style: theme.textTheme.labelMedium,
+      ),
       trailing: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 220),
         child: Text(
-          formatValue(field, value),
+          EntityStatistics.displayValue(_entity, field.name, value),
           textAlign: TextAlign.end,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
@@ -200,17 +225,18 @@ class _EntityDetailViewState extends State<EntityDetailView> {
             for (var i = 0; i < actions.length; i++) ...[
               if (i > 0) const SizedBox(width: 8),
               Expanded(
-                child: i == actions.length - 1
-                    ? FilledButton.icon(
-                        onPressed: () => _run(actions[i], row),
-                        icon: Icon(actions[i].icon),
-                        label: Text(actions[i].label),
-                      )
-                    : OutlinedButton.icon(
-                        onPressed: () => _run(actions[i], row),
-                        icon: Icon(actions[i].icon),
-                        label: Text(actions[i].label),
-                      ),
+                child:
+                    i == actions.length - 1
+                        ? FilledButton.icon(
+                          onPressed: () => _run(actions[i], row),
+                          icon: Icon(actions[i].icon),
+                          label: Text(actions[i].label),
+                        )
+                        : OutlinedButton.icon(
+                          onPressed: () => _run(actions[i], row),
+                          icon: Icon(actions[i].icon),
+                          label: Text(actions[i].label),
+                        ),
               ),
             ],
           ],
@@ -228,7 +254,7 @@ class _EntityDetailViewState extends State<EntityDetailView> {
     if (_loading) return const AppLoadingSkeleton();
     final error = _error;
     if (error != null) return AppErrorCard(message: error, onRetry: _load);
-    final row = _row;
+    final row = _displayRow;
     if (row == null) {
       return AppEmptyState(icon: _entity.icon, title: "这条${_entity.label}不存在");
     }
@@ -237,7 +263,7 @@ class _EntityDetailViewState extends State<EntityDetailView> {
     return ListView(
       children: [
         const LocalModeBanner(),
-        if (header != null) header(row),
+        if (header != null) header(_row!),
         if (header == null && images.isNotEmpty) _gallery(images),
         _header(row, theme),
         const Divider(height: 1),
@@ -307,10 +333,18 @@ class _RelationRow extends StatelessWidget {
         final row = snapshot.data;
         return ListTile(
           dense: true,
-          title: Text(field.label, style: Theme.of(context).textTheme.labelMedium),
-          subtitle: Text(row == null ? "—" : "${row[target.titleField] ?? "—"}"),
+          title: Text(
+            field.label,
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          subtitle: Text(
+            row == null ? "—" : "${row[target.titleField] ?? "—"}",
+          ),
           trailing: const Icon(Icons.chevron_right),
-          onTap: row == null ? null : () => openRoute(context, target.detailPath(id)),
+          onTap:
+              row == null
+                  ? null
+                  : () => openRoute(context, target.detailPath(id)),
         );
       },
     );

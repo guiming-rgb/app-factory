@@ -1,10 +1,10 @@
 import "package:fl_chart/fl_chart.dart";
 import "package:flutter/material.dart";
 
-import "../data/app_repository.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
 import "entity_schema.dart";
+import "entity_statistics.dart";
 
 /// 报表页：按分组字段汇总数值字段
 class EntityChartView extends StatefulWidget {
@@ -14,6 +14,9 @@ class EntityChartView extends StatefulWidget {
     required this.title,
     required this.groupField,
     this.valueField,
+    this.splitField,
+    this.money = false,
+    this.route,
   });
 
   final EntityDef entity;
@@ -22,13 +25,21 @@ class EntityChartView extends StatefulWidget {
 
   /// 为空时统计条数
   final String? valueField;
+  final String? splitField;
+  final bool money;
+  final String? route;
 
   @override
   State<EntityChartView> createState() => _EntityChartViewState();
 }
 
-class _EntityChartViewState extends State<EntityChartView> {
-  List<MapEntry<String, double>> _groups = const [];
+class _EntityChartViewState extends State<EntityChartView>
+    with StatisticsRouteRefresh<EntityChartView> {
+  @override
+  String? get statisticsRoute => widget.route;
+  @override
+  Future<void> reloadStatistics() => _load();
+  List<StatisticGroup> _groups = const [];
   bool _loading = true;
   String? _error;
 
@@ -44,21 +55,16 @@ class _EntityChartViewState extends State<EntityChartView> {
       _error = null;
     });
     try {
-      final rows = await AppRepository.list(widget.entity, limit: 1000);
-      final totals = <String, double>{};
-      final valueField = widget.valueField;
-      for (final row in rows) {
-        final key = "${row[widget.groupField] ?? "未分类"}";
-        final value = valueField == null
-            ? 1.0
-            : (num.tryParse("${row[valueField]}") ?? 0).toDouble();
-        totals[key] = (totals[key] ?? 0) + value;
-      }
-      final groups = totals.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
+      final groups = await EntityStatistics().groups(
+        widget.entity,
+        groupField: widget.groupField,
+        valueField: widget.valueField,
+        splitField: widget.splitField,
+        money: widget.money,
+      );
       if (!mounted) return;
       setState(() {
-        _groups = groups.take(8).toList();
+        _groups = groups;
         _loading = false;
       });
     } catch (error) {
@@ -71,6 +77,7 @@ class _EntityChartViewState extends State<EntityChartView> {
   }
 
   Widget _chart(ThemeData theme) {
+    final bars = _groups.take(8).toList();
     return SizedBox(
       height: 240,
       child: Padding(
@@ -88,13 +95,13 @@ class _EntityChartViewState extends State<EntityChartView> {
                   showTitles: true,
                   getTitlesWidget: (value, _) {
                     final index = value.toInt();
-                    if (index < 0 || index >= _groups.length) {
+                    if (index < 0 || index >= bars.length) {
                       return const SizedBox.shrink();
                     }
                     return Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: Text(
-                        statusLabel(_groups[index].key),
+                        bars[index].displayLabel,
                         style: const TextStyle(fontSize: 10),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -105,12 +112,12 @@ class _EntityChartViewState extends State<EntityChartView> {
               ),
             ),
             barGroups: [
-              for (var i = 0; i < _groups.length; i++)
+              for (var i = 0; i < bars.length; i++)
                 BarChartGroupData(
                   x: i,
                   barRods: [
                     BarChartRodData(
-                      toY: _groups[i].value,
+                      toY: bars[i].total,
                       width: 18,
                       color: theme.colorScheme.primary,
                       borderRadius: BorderRadius.circular(4),
@@ -130,32 +137,40 @@ class _EntityChartViewState extends State<EntityChartView> {
     final error = _error;
     return Scaffold(
       appBar: AppBar(title: Text(widget.title)),
-      body: _loading
-          ? const AppLoadingSkeleton()
-          : error != null
+      body:
+          _loading
+              ? const AppLoadingSkeleton()
+              : error != null
               ? AppErrorCard(message: error, onRetry: _load)
               : _groups.isEmpty
-                  ? AppEmptyState(
-                      icon: Icons.bar_chart,
-                      title: "还没有可统计的${widget.entity.label}",
-                      subtitle: "添加记录后这里会自动汇总",
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView(
-                        children: [
-                          const LocalModeBanner(),
-                          _chart(theme),
-                          const SizedBox(height: 12),
-                          for (final group in _groups)
-                            ListTile(
-                              dense: true,
-                              title: Text(statusLabel(group.key)),
-                              trailing: Text(group.value.toStringAsFixed(2)),
-                            ),
-                        ],
+              ? AppEmptyState(
+                icon: Icons.bar_chart,
+                title: "还没有可统计的${widget.entity.label}",
+                subtitle: "添加记录后这里会自动汇总",
+              )
+              : RefreshIndicator(
+                onRefresh: _load,
+                child: ListView(
+                  children: [
+                    const LocalModeBanner(),
+                    if (_groups.length > 8)
+                      const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text("图表展示金额最高的 8 类，完整分类明细见下方"),
                       ),
-                    ),
+                    _chart(theme),
+                    const SizedBox(height: 12),
+                    for (final group in _groups)
+                      ListTile(
+                        dense: true,
+                        title: Text(group.displayLabel),
+                        trailing: Text(
+                          "${widget.money ? "¥" : ""}${group.total.toStringAsFixed(2)}",
+                        ),
+                      ),
+                  ],
+                ),
+              ),
     );
   }
 }

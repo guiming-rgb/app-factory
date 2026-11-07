@@ -81,22 +81,30 @@ function field(entity, name) {
 }
 
 /** 列表行的展示数据：WXML 不能调方法，全部在这里算好 */
-function rowView(entity, row) {
+function rowView(entity, row, derived = {}) {
+  const display = (name) => derived[name] ? derived[name].value : formatValue(field(entity, name), row[name]);
   const parts = [];
-  if (entity.subtitleField && row[entity.subtitleField]) {
-    parts.push(formatValue(field(entity, entity.subtitleField), row[entity.subtitleField]));
+  if (entity.subtitleField && (derived[entity.subtitleField] || row[entity.subtitleField])) {
+    const value = derived[entity.subtitleField];
+    parts.push(value ? `${value.label} ${value.value}` : display(entity.subtitleField));
+  }
+  for (const [name, value] of Object.entries(derived)) {
+    if (![entity.titleField, entity.priceField, entity.subtitleField].includes(name)) {
+      parts.push(`${value.label} ${value.value}`);
+    }
   }
   if (entity.dateField && row[entity.dateField] && field(entity, entity.dateField)) {
     parts.push(formatValue(field(entity, entity.dateField), row[entity.dateField]));
   }
   return {
     id: row.id,
-    title: row[entity.titleField] || "未命名",
+    title: derived[entity.titleField] ? derived[entity.titleField].value : row[entity.titleField] || "未命名",
     subtitle: parts.join(" · "),
     image: firstImage(entity, row),
-    price: entity.priceField && row[entity.priceField] !== undefined && row[entity.priceField] !== null
-      ? formatValue(field(entity, entity.priceField), row[entity.priceField])
+    price: entity.priceField && (derived[entity.priceField] || (row[entity.priceField] !== undefined && row[entity.priceField] !== null))
+      ? display(entity.priceField)
       : "",
+    priceLabel: entity.priceField && derived[entity.priceField] ? derived[entity.priceField].label : "",
     status: entity.statusField && row[entity.statusField] ? statusLabel(row[entity.statusField]) : ""
   };
 }
