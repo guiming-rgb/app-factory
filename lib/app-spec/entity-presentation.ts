@@ -1,4 +1,5 @@
-import type { AppSpec, AppSpecScreen } from "./types";
+import type { AppSpec, AppSpecDerivedField, AppSpecScreen } from "./types";
+import { normalizeStatistics } from "./statistics";
 import {
   entityTableName,
   listTitleField,
@@ -46,6 +47,7 @@ export type PresentedEntity = {
   table: string;
   label: string;
   fields: PresentedField[];
+  derived?: AppSpecDerivedField[];
   titleField: string;
   subtitleField?: string;
   imageField?: string;
@@ -264,7 +266,11 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
     const entity = hasCreatedAt
       ? raw
       : { ...raw, fields: [...raw.fields, { name: "created_at", type: "datetime" }] };
-    const fields = entity.fields.map((f) => presentField(entity, f, entities));
+    const calculated = new Set((entity.derived ?? []).filter((item) => item.initial !== item.field).map((item) => item.field));
+    const fields = entity.fields.map((f) => {
+      const presented = presentField(entity, f, entities);
+      return calculated.has(f.name) ? { ...presented, inForm: false } : presented;
+    });
     const title = listTitleField(entity);
     const shown = fields.filter((f) => f.inForm);
     const firstOf = (kinds: FieldKind[]) => shown.find((f) => kinds.includes(f.kind))?.name;
@@ -291,6 +297,7 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
       table: entityTableName(entity),
       label: entityLabel(entity, spec),
       fields,
+      ...(entity.derived === undefined ? {} : { derived: entity.derived }),
       titleField: title,
       subtitleField,
       imageField,
@@ -404,11 +411,12 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
     return rest;
   });
 
-  return {
+  const normalized: AppSpec = {
     ...spec,
     screens: checked,
     entities: needsOrder ? unique.map(withPaymentFields) : unique
   };
+  return normalizeStatistics(normalized, parseEntities(normalized));
 }
 
 /** 订单类实体没有金额字段时补上，否则支付页没地方写 */
