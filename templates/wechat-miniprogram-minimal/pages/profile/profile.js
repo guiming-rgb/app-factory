@@ -9,7 +9,15 @@ Page({
     userLabel: store.isCloud() ? "已连接云端" : "本机用户",
     modeLabel: store.isCloud() ? "数据云端同步" : "数据只保存在这台设备",
     showLogin: store.isCloud(),
+    accountId: "",
     menu: schema.menu
+  },
+  /** 云端账号 ID：别人给你转账、找到你都要用它；本机模式没有 */
+  onShow() {
+    this.setData({ accountId: store.isCloud() ? store.currentUserId() : "" });
+  },
+  onTapCopyId() {
+    wx.setClipboardData({ data: this.data.accountId });
   },
   onTapMenu(event) {
     actions.open(event.currentTarget.dataset.page, schema.tabPages);

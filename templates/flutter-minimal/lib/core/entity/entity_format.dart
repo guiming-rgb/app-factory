@@ -56,6 +56,8 @@ const _statusLabels = {
   "credit": "信用卡",
   "alipay": "支付宝",
   "wechat": "微信",
+  "topup": "充值",
+  "transfer_in": "转入",
 };
 
 String statusLabel(String raw) => _statusLabels[raw] ?? raw;

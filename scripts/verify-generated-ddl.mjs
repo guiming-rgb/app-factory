@@ -258,6 +258,73 @@ async function checkMutualMatch(fixture, ddl, errors) {
   }
 }
 
+/**
+ * 支付：流水只能由系统写，用户自己记不了收入、改不了流水；
+ * 转账校验对方存在、金额为正、余额够，成功后双方各一笔流水，失败时什么都不留下。
+ */
+async function checkTransfer(fixture, ddl, errors) {
+  const expect = checker(fixture.id, errors);
+  const db = await openDatabase(ddl.fullSql);
+  // 充值由支付机构回调用服务端身份写入；这里用不带用户身份的超级用户模拟
+  const topUp = async (user, amount) => {
+    await db.query("select set_config('request.jwt.claim.sub', '', false)");
+    await insertRow(db, "transactions", {}, { user_id: user, type: "topup", amount, status: "completed" });
+  };
+  const ledgerOf = (user) => asUser(db, user, async () =>
+    (await db.query("select type, amount, status, counterparty from transactions order by created_at, type")).rows);
+  const balanceOf = async (user) => (await ledgerOf(user)).reduce((sum, row) =>
+    sum + (["topup", "transfer_in"].includes(row.type) ? row.amount : -row.amount), 0);
+  const transfer = (user, to, amount) =>
+    asUser(db, user, () => insertRow(db, "transfer_orders", {}, { counterparty: to, amount, note: "测试转账" }));
+  const rejected = async (work, pattern) => {
+    try {
+      await work();
+      return false;
+    } catch (error) {
+      return pattern.test(error.message);
+    }
+  };
+  try {
+    await topUp(USER_A, 100);
+    expect(await denied(() => asUser(db, USER_A, () =>
+      insertRow(db, "transactions", {}, { type: "topup", amount: 1000, status: "completed" }))), "用户能自己给自己记充值");
+    await asUser(db, USER_A, async () => {
+      const updated = await db.query("update transactions set amount = 99999 where true");
+      expect((updated.affectedRows ?? 0) === 0, "用户能改流水金额");
+      const removed = await db.query("delete from transactions where true");
+      expect((removed.affectedRows ?? 0) === 0, "用户能删流水");
+    });
+    expect((await balanceOf(USER_A)) === 100, "充值后余额不对");
+
+    await transfer(USER_A, USER_B, 30);
+    expect((await balanceOf(USER_A)) === 70, "转出后 A 的余额不对");
+    expect((await balanceOf(USER_B)) === 30, "转入后 B 的余额不对");
+    const b = await ledgerOf(USER_B);
+    expect(b.length === 1 && b[0].type === "transfer_in" && b[0].counterparty === USER_A, "B 的转入流水不对");
+    const titles = await asUser(db, USER_B, async () => (await db.query("select category from transactions")).rows);
+    expect(titles[0]?.category === `来自 ${USER_A.slice(0, 8)}`, "转入流水没有写明来自谁");
+
+    expect(await rejected(() => transfer(USER_A, USER_B, 80), /余额不足/), "余额不够也能转账");
+    expect(await rejected(() => transfer(USER_A, USER_A, 1), /收款账号/), "能转给自己");
+    expect(await rejected(() => transfer(USER_A, "00000000-0000-4000-8000-0000000000ff", 1), /收款账号不存在/), "能转给不存在的账号");
+    expect(await rejected(() => transfer(USER_A, USER_B, 0), /大于 0/), "能转 0 元");
+    expect((await balanceOf(USER_A)) === 70 && (await ledgerOf(USER_A)).length === 2, "失败的转账留下了流水");
+    await asUser(db, USER_A, async () => {
+      expect((await countRows(db, "transfer_orders")) === 1, "失败的转账留下了转账单");
+    });
+
+    await transfer(USER_B, USER_C, 10);
+    expect((await balanceOf(USER_B)) === 20 && (await balanceOf(USER_C)) === 10, "B 转给 C 后余额不对");
+    await asUser(db, USER_C, async () => {
+      expect((await countRows(db, "transactions")) === 1, "C 能看到别人的流水");
+    });
+  } catch (error) {
+    expect(false, `转账流程中途失败：${String(error.message).slice(0, 120)}`);
+  } finally {
+    await db.close();
+  }
+}
+
 async function main() {
   const { generateCreateTableDDL } = await import("../lib/app-spec/generate-ddl.ts");
   const { normalizeSpecForCodegen } = await import("../lib/app-spec/entity-presentation.ts");
@@ -282,6 +349,7 @@ async function main() {
     if (fixture.id === "template:ecommerce") await checkAccessRules(fixture, ddl, errors);
     if (fixture.id === "template:social") await checkChat(fixture, ddl, errors);
     if (fixture.id === "template:dating") await checkMutualMatch(fixture, ddl, errors);
+    if (fixture.id === "template:payment") await checkTransfer(fixture, ddl, errors);
   }
 
   console.log(`迁移门禁：${fixtures.length} 个规格，${errors.length} 个问题`);

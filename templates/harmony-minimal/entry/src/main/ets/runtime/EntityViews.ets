@@ -985,6 +985,12 @@ export struct ProfileView {
     Column() {
       Text(EntityStore.isCloud() ? '已连接云端' : '本机用户')
         .fontSize(20).fontWeight(FontWeight.Bold).width('100%').padding(20).backgroundColor('#ccfbf1')
+      // 云端账号 ID：别人给你转账、找到你都要用它，长按可复制
+      if (EntityStore.isCloud() && EntityStore.currentUserId().length > 0) {
+        Text(`我的账号 ID：${EntityStore.currentUserId()}`)
+          .fontSize(13).fontColor(MUTED).width('100%').padding({ left: 20, right: 20, bottom: 12 })
+          .copyOption(CopyOptions.LocalDevice)
+      }
       ForEach(this.entries, (entry: MenuEntry) => {
         Text(`${entry.label} 〉`)
           .fontSize(15).width('100%').padding(14)

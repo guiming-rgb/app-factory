@@ -1,6 +1,7 @@
 import type { AppSpec, AppSpecDerivedField, AppSpecScreen } from "./types";
 import { normalizeDerivedFields } from "./statistics";
 import { normalizeMutual, type AppSpecMutual } from "./mutual";
+import { normalizeTransfer, type AppSpecTransfer } from "./transfer";
 
 export type AppSpecEntityField = {
   name: string;
@@ -22,6 +23,10 @@ export type AppSpecEntity = {
   derived?: AppSpecDerivedField[];
   /** 互相喜欢才算匹配，见 mutual.ts */
   mutual?: AppSpecMutual;
+  /** 流水：只能由系统写（触发器、服务端回调），用户只能看自己的，见 transfer.ts */
+  ledger?: boolean;
+  /** 转账单：插入时由触发器校验并给双方记流水，见 transfer.ts */
+  transfer?: AppSpecTransfer;
   relations?: Array<{ target: string; type: string }>;
 };
 
@@ -80,7 +85,9 @@ function asEntity(raw: unknown): AppSpecEntity | null {
     ...(rec.catalog === true ? { catalog: true } : {}),
     // 全部实体收齐后再校验跨实体引用；parseEntities 不向调用方暴露未校验配置。
     ...(Array.isArray(rec.derived) ? { derived: rec.derived as AppSpecDerivedField[] } : {}),
-    ...(rec.mutual !== undefined ? { mutual: rec.mutual as AppSpecMutual } : {})
+    ...(rec.mutual !== undefined ? { mutual: rec.mutual as AppSpecMutual } : {}),
+    ...(rec.ledger === true ? { ledger: true } : {}),
+    ...(rec.transfer !== undefined ? { transfer: rec.transfer as AppSpecTransfer } : {})
   };
 }
 
@@ -95,11 +102,15 @@ export function parseEntities(spec: AppSpec): AppSpecEntity[] {
       ...raw,
       derived: normalizeDerivedFields(raw.derived, raw, out)
     };
-    if (entity.mutual === undefined) return entity;
-    // 字段对不上的匹配规则整条丢掉，不生成半截触发器
-    const mutual = normalizeMutual(entity.mutual, entity);
-    const { mutual: _unchecked, ...rest } = entity;
-    return mutual ? { ...rest, mutual } : rest;
+    // 字段对不上的匹配、转账规则整条丢掉，不生成半截触发器
+    const { mutual: rawMutual, transfer: rawTransfer, ...rest } = entity;
+    const mutual = rawMutual === undefined ? undefined : normalizeMutual(rawMutual, entity);
+    const transfer = rawTransfer === undefined ? undefined : normalizeTransfer(rawTransfer, entity, out);
+    return {
+      ...rest,
+      ...(mutual ? { mutual } : {}),
+      ...(transfer ? { transfer } : {})
+    };
   });
 }
 

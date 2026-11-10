@@ -1,4 +1,5 @@
 import "package:flutter/material.dart";
+import "package:flutter/services.dart";
 import "package:go_router/go_router.dart";
 
 import "../../../core/config/env.dart";
@@ -17,6 +18,9 @@ class ProfilePage extends StatefulWidget {
 
 class _ProfilePageState extends State<ProfilePage> {
   bool _deleting = false;
+
+  /// 云端账号 ID：别人给你转账、找到你都要用它；本机模式没有
+  late final Future<String?> _accountId = AppRepository.currentUserId();
 
   String? get _email {
     if (!Env.hasSupabase) return null;
@@ -83,6 +87,30 @@ class _ProfilePageState extends State<ProfilePage> {
               ],
             ),
           ),
+          if (Env.hasSupabase)
+            FutureBuilder<String?>(
+              future: _accountId,
+              builder: (context, snapshot) {
+                final id = snapshot.data;
+                if (id == null) return const SizedBox.shrink();
+                return ListTile(
+                  leading: const Icon(Icons.badge_outlined),
+                  title: const Text("我的账号 ID"),
+                  subtitle: SelectableText(id),
+                  trailing: IconButton(
+                    tooltip: "复制账号 ID",
+                    icon: const Icon(Icons.copy),
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      await Clipboard.setData(ClipboardData(text: id));
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text("已复制，发给对方即可收款")),
+                      );
+                    },
+                  ),
+                );
+              },
+            ),
           if (Env.hasSupabase && email == null)
             ListTile(
               leading: const Icon(Icons.login),

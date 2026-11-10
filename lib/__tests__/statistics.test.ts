@@ -378,20 +378,20 @@ describe("financial template statistics", () => {
     expect(transaction.fields.find((field) => field.name === "type")!.options).toEqual(["expense", "income", "transfer"]);
   });
 
-  it("excludes pending payments from the completed net amount and subtracts outgoing transfers", () => {
+  it("computes the wallet balance from completed top-ups and transfers only, excluding pending rows", () => {
     const balance = templateSpec("payment").screens.find((screen) => screen.id === "balance")!;
-    const net = balance.metrics!.find((metric) => metric.terms.length === 3)!;
-    expect(net).toMatchObject({ money: true, to: "transaction_list" });
-    expect(net.label).toMatch(/已完成/);
-    expect(net.terms.map((item) => ({
+    const total = balance.metrics![0];
+    expect(total).toMatchObject({ label: "账户余额", money: true, to: "transaction_list" });
+    expect(total.terms.map((item) => ({
       entity: item.entity, sum: item.sum, where: item.where, sign: item.sign ?? 1
     })).sort((a, b) => a.where!.type.localeCompare(b.where!.type))).toEqual([
       { entity: "transaction", sum: "amount", where: { type: "expense", status: "completed" }, sign: -1 },
-      { entity: "transaction", sum: "amount", where: { type: "income", status: "completed" }, sign: 1 },
-      { entity: "transaction", sum: "amount", where: { type: "transfer", status: "completed" }, sign: -1 }
+      { entity: "transaction", sum: "amount", where: { type: "topup", status: "completed" }, sign: 1 },
+      { entity: "transaction", sum: "amount", where: { type: "transfer", status: "completed" }, sign: -1 },
+      { entity: "transaction", sum: "amount", where: { type: "transfer_in", status: "completed" }, sign: 1 }
     ]);
     expect(entity(templateSpec("payment"), "transaction").fields.find((field) => field.name === "status")!.options)
-      .toEqual(["pending", "completed"]);
+      .toEqual(["completed", "pending", "failed"]);
   });
 
   it("requires the budget month, edits the opening balance, and keeps calculated usage out of forms", () => {

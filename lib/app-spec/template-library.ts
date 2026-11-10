@@ -181,7 +181,7 @@ const BASE_TEMPLATES: SpecTemplate[] = [
     ], [
       {name:"payment_method",fields:[f("id","uuid",true),f("user_id","uuid"),f("type","string"),f("brand","string"),f("last4","string"),f("expiry","string"),f("is_default","bool")]},
       {name:"transaction",fields:[f("id","uuid",true),f("user_id","uuid"),f("type","string"),f("amount","float"),f("category","string"),f("note","string"),f("status","string"),f("date","datetime")]},
-    ],["balance","transaction_list","payment_methods","profile"],["实时支付需银行API","KYC需第三方","退款需额外开发"])},
+    ],["balance","transaction_list","payment_methods","profile"],["实时支付需银行API","KYC需第三方","退款需额外开发","充值和提现需接入持牌支付机构；转账在连接云端后生效"])},
 ];
 
 export const TEMPLATE_LIBRARY: SpecTemplate[] = BASE_TEMPLATES.map((template) => ({

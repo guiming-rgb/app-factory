@@ -1,5 +1,6 @@
 import { parseEntities, entityTableName, primaryKeyField } from "./entity-scaffold";
 import { mutualTriggerSql } from "./mutual";
+import { transferTriggerSql } from "./transfer";
 import type { AppSpec } from "./types";
 
 /**
@@ -243,7 +244,9 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
         ? `create policy "所有用户可查看${entity.name}" on ${tableName} for select using (true);`
         : `create policy "用户可查看自己的${entity.name}" on ${tableName} for select using (auth.uid() = ${userField});`
     );
-    if (!catalog) {
+    // 流水只能由触发器或服务端回调写，用户没有写、改、删的策略
+    const ledger = entity.ledger === true;
+    if (!catalog && !ledger) {
       rlsBlocks.push(
         `create policy "用户可插入自己的${entity.name}" on ${tableName} for insert with check (auth.uid() = ${userField});`
       );
@@ -258,6 +261,13 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     // 互相喜欢才匹配：改对方记录、建聊天室要越过 RLS，只能放进触发器
     if (entity.mutual && !catalog) {
       triggerBlocks.push(...mutualTriggerSql(tableName, userField, entity.mutual, hasChat));
+    }
+    // 转账单：校验对方、金额、余额后给双方各记一笔流水
+    const transferLedger = entity.transfer
+      ? entities.find((item) => item.name === entity.transfer!.ledger)
+      : undefined;
+    if (entity.transfer && transferLedger && !catalog) {
+      triggerBlocks.push(...transferTriggerSql(tableName, entity, entityTableName(transferLedger), transferLedger, entity.transfer));
     }
   }
 

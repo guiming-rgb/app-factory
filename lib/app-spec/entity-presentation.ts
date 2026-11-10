@@ -63,6 +63,8 @@ export type PresentedEntity = {
   public?: boolean;
   /** 互相喜欢才匹配的记录：只能由「喜欢」动作产生，不能手动新建，见 mutual.ts */
   mutual?: boolean;
+  /** 流水：系统写入、用户只读的个人数据，见 transfer.ts */
+  ledger?: boolean;
   ownerField: string;
   children: PresentedChild[];
   icon: string;
@@ -317,9 +319,10 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
       videoField: /video/.test(entity.name.toLowerCase())
         ? fields.find((f) => /^(url|video_url)$/.test(f.name))?.name
         : undefined,
-      readOnly: entity.catalog === true,
+      readOnly: entity.catalog === true || entity.ledger === true,
       ...(entity.public === true ? { public: true } : {}),
       ...(entity.mutual ? { mutual: true } : {}),
+      ...(entity.ledger === true ? { ledger: true } : {}),
       ownerField,
       children,
       icon: entity.mutual ? "Icons.favorite_border" : entityIcon(entity.name)
@@ -330,6 +333,8 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
 /** 用户自己产生的数据开局为空，目录型数据才放演示内容 */
 export function isUserDataEntity(entity: PresentedEntity): boolean {
   const name = entity.name.toLowerCase();
+  // 流水在界面上只读，但它是用户自己的数据，开局为空
+  if (entity.ledger === true) return true;
   return !entity.readOnly
     && (entity.mutual === true || USER_DATA_ENTITY.test(name) || FINANCIAL_USER_DATA_ENTITIES.has(name));
 }

@@ -1,5 +1,6 @@
 import type { AppSpec, AppSpecAction, AppSpecChart, AppSpecDerivedField, AppSpecMetric, AppSpecScreen, AppSpecScreenSort } from "./types";
 import type { AppSpecMutual } from "./mutual";
+import type { AppSpecTransfer } from "./transfer";
 
 /**
  * 19 套模板的业务流程。模板本身只声明页面和实体，这里把它们串成能走通的流程。
@@ -7,13 +8,22 @@ import type { AppSpecMutual } from "./mutual";
  */
 
 type Field = { name: string; type: string; primary?: boolean; required?: boolean; label?: string; options?: string[] };
-type Entity = { name: string; fields: Field[]; derived?: AppSpecDerivedField[]; mutual?: AppSpecMutual; relations?: Array<{ target: string; type: string }> };
+type Entity = {
+  name: string;
+  fields: Field[];
+  derived?: AppSpecDerivedField[];
+  mutual?: AppSpecMutual;
+  transfer?: AppSpecTransfer;
+  relations?: Array<{ target: string; type: string }>;
+};
 
 type TemplateFlow = {
   /** 用户产生、所有人可读的内容，比如动态 */
   public?: string[];
   /** 运营方维护、用户只读的目录，比如商品 */
   catalog?: string[];
+  /** 系统写入、用户只能看自己的流水，比如钱包交易 */
+  ledger?: string[];
   /** 给已有实体补字段，同名字段会被覆盖 */
   fields?: Record<string, Field[]>;
   entities?: Entity[];
@@ -33,6 +43,8 @@ type TemplateFlow = {
   mutual?: Record<string, AppSpecMutual>;
   /** 实体显示名。同名实体在不同模板里意思不同，比如 match 在交友里是「匹配」、在体育里是「比赛」 */
   labels?: Record<string, string>;
+  /** 转账单规则，见 transfer.ts */
+  transfer?: Record<string, AppSpecTransfer>;
 };
 
 const id: Field = { name: "id", type: "uuid", primary: true };
@@ -482,27 +494,55 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   payment: {
-    fields: { transaction: [choice("type", ["transfer", "income", "expense"]), choice("status", ["pending", "completed"]), { ...number("amount"), label: "金额（元）" }] },
+    // 流水只能由系统写：充值来自支付机构回调，转出转入来自转账触发器，用户自己记不了收入
+    ledger: ["transaction"],
+    fields: {
+      transaction: [
+        choice("type", ["topup", "transfer_in", "transfer", "expense"]),
+        choice("status", ["completed", "pending", "failed"]),
+        { ...number("amount"), label: "金额（元）" },
+        { ...uuid("counterparty"), label: "对方账号" },
+      ],
+    },
+    // 用户发起转账只填转账单；对方账号在对方「我的」页可以复制
+    entities: [{
+      name: "transfer_order",
+      fields: [
+        id,
+        { ...uuid("counterparty"), label: "收款账号（对方的账号 ID）", required: true },
+        { ...number("amount"), label: "转账金额（元）", required: true },
+        { ...text("note"), label: "备注" },
+      ],
+    }],
+    transfer: {
+      transfer_order: {
+        ledger: "transaction", out: "transfer", in: "transfer_in", completed: "completed",
+        credits: ["topup", "transfer_in"], debits: ["transfer", "expense"],
+      },
+    },
+    labels: { transfer_order: "转账" },
     dropScreens: ["qr_code"],
-    bind: { balance: "transaction", transfer: "transaction" },
+    bind: { balance: "transaction", transfer: "transfer_order" },
     then: { transfer: "transaction_list" },
     metrics: {
       balance: [{
-        label: "已完成交易净额", money: true, to: "transaction_list",
+        label: "账户余额", money: true, to: "transaction_list",
         terms: [
-          { entity: "transaction", sum: "amount", where: { status: "completed", type: "income" } },
-          { entity: "transaction", sum: "amount", sign: -1, where: { status: "completed", type: "expense" } },
+          { entity: "transaction", sum: "amount", where: { status: "completed", type: "topup" } },
+          { entity: "transaction", sum: "amount", where: { status: "completed", type: "transfer_in" } },
           { entity: "transaction", sum: "amount", sign: -1, where: { status: "completed", type: "transfer" } },
+          { entity: "transaction", sum: "amount", sign: -1, where: { status: "completed", type: "expense" } },
         ],
       }],
     },
   },
 };
 
-function visibility(name: string, flow: TemplateFlow): { public?: boolean; catalog?: boolean } {
+function visibility(name: string, flow: TemplateFlow): { public?: boolean; catalog?: boolean; ledger?: boolean } {
   return {
     ...(flow.public?.includes(name) ? { public: true } : {}),
     ...(flow.catalog?.includes(name) ? { catalog: true } : {}),
+    ...(flow.ledger?.includes(name) ? { ledger: true } : {}),
   };
 }
 
@@ -525,6 +565,8 @@ function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
     ...visibility(entity.name, flow),
     ...(flow.derived?.[entity.name] === undefined ? {} : { derived: flow.derived[entity.name] }),
     ...(flow.mutual?.[entity.name] === undefined ? {} : { mutual: flow.mutual[entity.name] }),
+    ...(flow.transfer?.[entity.name] === undefined ? {} : { transfer: flow.transfer[entity.name] }),
+    ...(flow.labels?.[entity.name] === undefined ? {} : { label: flow.labels[entity.name] }),
   }));
   return [...patched, ...added];
 }
