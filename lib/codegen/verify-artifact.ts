@@ -83,32 +83,49 @@ function scanHarmony(names: string[]) {
   };
 }
 
+/**
+ * Flutter 工程根目录：pubspec.yaml 所在的最浅一层。
+ * zipDirectory 打的包没有顶层目录（pubspec.yaml 就在根上），返回 ""；找不到返回 null
+ */
+export function flutterAppDir(names: string[]): string | null {
+  const roots = names
+    .filter((name) => name === "pubspec.yaml" || name.endsWith("/pubspec.yaml"))
+    .map((name) => name.slice(0, -"pubspec.yaml".length).replace(/\/$/, ""))
+    .sort((a, b) => a.split("/").length - b.split("/").length || a.length - b.length);
+  return roots.length > 0 ? roots[0] : null;
+}
+
+function tail(result: { stdout?: string | null; stderr?: string | null; error?: Error }): string {
+  return (result.stderr || result.stdout || result.error?.message || "").slice(-1000);
+}
+
 async function runDartAnalyze(buffer: Buffer, names: string[]): Promise<{
   dartAnalyze: ArtifactVerification["dartAnalyze"];
   dartAnalyzeOutput?: string;
 }> {
+  const root = flutterAppDir(names);
+  if (root === null) return { dartAnalyze: "skipped", dartAnalyzeOutput: "产物里没有 pubspec.yaml" };
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "verify-"));
   try {
     const AdmZip = (await import("adm-zip")).default;
     const zip = new AdmZip(buffer);
     zip.extractAllTo(tmpDir, true);
-    const root = names[0]?.split("/")[0] ?? "";
     const appDir = path.join(tmpDir, root);
 
-    const flutterCheck = spawnSync("flutter", ["--version"], { encoding: "utf8", timeout: 5000 });
-    if (flutterCheck.status !== 0) return { dartAnalyze: "skipped" };
+    // 冷启动的 flutter 命令行可能要十几秒
+    const flutterCheck = spawnSync("flutter", ["--version"], { encoding: "utf8", timeout: 30000 });
+    if (flutterCheck.status !== 0) return { dartAnalyze: "skipped", dartAnalyzeOutput: "本机没有可用的 Flutter" };
 
-    const pubGet = spawnSync("flutter", ["pub", "get"], { cwd: appDir, encoding: "utf8", timeout: 30000 });
-    if (pubGet.status !== 0) return { dartAnalyze: "skipped" };
+    // 拉依赖失败多半是网络，算跳过，但把原因留下
+    const pubGet = spawnSync("flutter", ["pub", "get"], { cwd: appDir, encoding: "utf8", timeout: 120000 });
+    if (pubGet.status !== 0) return { dartAnalyze: "skipped", dartAnalyzeOutput: `flutter pub get 失败：${tail(pubGet)}` };
 
-    const analyze = spawnSync("dart", ["analyze"], { cwd: appDir, encoding: "utf8", timeout: 60000 });
+    // 和生成物门禁一致：只有错误算不通过，警告不挡交付
+    const analyze = spawnSync("dart", ["analyze", "--no-fatal-warnings"], { cwd: appDir, encoding: "utf8", timeout: 120000 });
     if (analyze.status === 0) return { dartAnalyze: "passed" };
-    return {
-      dartAnalyze: "failed",
-      dartAnalyzeOutput: (analyze.stderr || analyze.stdout).slice(0, 1000),
-    };
-  } catch {
-    return { dartAnalyze: "skipped" };
+    return { dartAnalyze: "failed", dartAnalyzeOutput: tail(analyze) };
+  } catch (error) {
+    return { dartAnalyze: "skipped", dartAnalyzeOutput: `验证环境出错：${error instanceof Error ? error.message : String(error)}` };
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }

@@ -48,6 +48,20 @@ const CODECONFIG: Array<{
 ];
 
 /**
+ * 重试用完仍失败时把 run 记为失败。执行器之前的阶段（鉴权、动态导入）报错时
+ * 执行器自己来不及收尾，不处理的话这条 run 会一直显示「生成中」
+ */
+export async function handleCodegenFailure({ event, error }: {
+  event: { data: { event?: { data?: Record<string, unknown> } } };
+  error: Error;
+}): Promise<void> {
+  const runId = event.data.event?.data?.runId;
+  if (typeof runId !== "string" || runId.length === 0) return;
+  const { markCodegenRunFailed } = await import("@/lib/codegen/runs");
+  await markCodegenRunFailed(runId, error.message.slice(0, 4000));
+}
+
+/**
  * 工厂：基于配置创建 Inngest 函数
  * 所有平台共享相同的鉴权 + execute 调用模式
  */
@@ -61,6 +75,7 @@ function createCodegenFunction(cfg: (typeof CODECONFIG)[number]) {
       retries: (Number(process.env.CODEGEN_INNGEST_RETRIES ?? "3") || 3) as
         | 0 | 1 | 2 | 3 | 4 | 5,
       triggers: [{ event: cfg.event }],
+      onFailure: ({ event, error }) => handleCodegenFailure({ event, error }),
     },
     async ({ event, step }) => {
       const projectId = event.data.projectId as string;
@@ -166,9 +181,25 @@ export const flutterDesktopGhaPoll = inngest.createFunction(
   },
 );
 
+/** 每天清理一次超过 7 天的产物（本地临时目录和 Storage），洛杉矶时间凌晨 3 点 */
+export const cleanupArtifactsDaily = inngest.createFunction(
+  {
+    id: "cleanup-codegen-artifacts",
+    name: "Cleanup expired codegen artifacts",
+    retries: 1,
+    triggers: [{ cron: "TZ=America/Los_Angeles 0 3 * * *" }],
+  },
+  async ({ step }) =>
+    step.run("cleanup-artifacts", async () => {
+      const { cleanupAllArtifacts } = await import("@/lib/codegen/artifacts-cleanup");
+      return cleanupAllArtifacts();
+    }),
+);
+
 export const codegenInngestFunctions = [
   flutterCodegen,
   wechatCodegen,
   harmonyCodegen,
   flutterDesktopGhaPoll,
+  cleanupArtifactsDaily,
 ];

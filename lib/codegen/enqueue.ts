@@ -23,6 +23,11 @@ function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "codegen 任务投递失败";
 }
 
+/**
+ * 异步生成：投递 Inngest 事件，由 lib/inngest/codegen-functions.ts 执行。
+ * 目前还没有调用方，界面上的生成都走同步路由；第 3 步差异功能要拆成多步异步时接入。
+ * 失败收尾在 handleCodegenFailure（重试用完后把 run 记为失败）
+ */
 export async function enqueueCodegenJob(input: {
   projectId: string;
   target: CodegenTarget;

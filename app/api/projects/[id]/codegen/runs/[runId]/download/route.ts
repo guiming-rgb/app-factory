@@ -92,7 +92,7 @@ export async function GET(
         }
       }
       return NextResponse.json(
-        { error: "产物文件不存在（本地与 Storage 均无，请重新生成）" },
+        { error: "产物文件不存在：产物保留 7 天后自动清理，或当时没有上传成功，请重新生成" },
         { status: 410 }
       );
     }

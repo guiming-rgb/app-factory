@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { callLLM } from "@/lib/llm";
+import { AI_FIX_MAX_CHARS, fitsForAiFix, isPlausibleRewrite } from "@/lib/codegen/ai-fix-guard";
 
 /**
  * P2-2: AI 代码审查回路
@@ -51,6 +52,11 @@ export async function tryAiFixAnalyzeErrors(
         continue;
       }
       const source = await fs.readFile(fullPath, "utf8");
+      // 只把完整文件交给 AI：看不全的文件被整份覆盖会丢掉后半截
+      if (!fitsForAiFix(source)) {
+        log.push(`  ⚠ ${relPath} 有 ${source.length} 字，超过 ${AI_FIX_MAX_CHARS} 字，不交给 AI 改`);
+        continue;
+      }
 
       const errorSummary = errors.slice(0, 5).map((e) =>
         `行 ${e.line}:${e.col} - ${e.message}`
@@ -66,7 +72,7 @@ ${errorSummary}
 
 源文件内容：
 \`\`\`dart
-${source.slice(0, 4000)}
+${source}
 \`\`\`
 
 请返回修复后的完整文件内容。`,
@@ -75,7 +81,9 @@ ${source.slice(0, 4000)}
 
       // 从 LLM 回复中提取代码
       const codeMatch = result.content.match(/```dart\n([\s\S]*?)\n```/);
-      if (codeMatch) {
+      if (codeMatch && !isPlausibleRewrite(source, codeMatch[1])) {
+        log.push(`  ⚠ ${relPath} AI 返回的内容比原文件短太多，可能漏了代码，没有采用`);
+      } else if (codeMatch) {
         const tempPath = `${fullPath}.ai-fix.tmp`;
         await fs.writeFile(tempPath, codeMatch[1], "utf8");
         await fs.rename(tempPath, fullPath);

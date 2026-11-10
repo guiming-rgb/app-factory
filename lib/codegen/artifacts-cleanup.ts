@@ -47,54 +47,91 @@ export async function cleanupLocalArtifacts(
   return { deleted, errors };
 }
 
+/** Storage 列表和删除一次最多处理这么多 */
+const STORAGE_PAGE = 100;
+/** 产物路径是「runId/文件」或「runId/preview/文件」，往下看三层足够 */
+const STORAGE_DEPTH = 3;
+
+type StorageListItem = { name: string; id?: string | null; created_at?: string | null; updated_at?: string | null };
+type StorageListResult = { data: StorageListItem[] | null; error: { message: string } | null };
+
+/** bucket 里用到的两个操作，测试时可以换成假的 */
+export type StorageBucket = {
+  list(
+    prefix?: string,
+    options?: { limit?: number; offset?: number; sortBy?: { column: string; order: string } }
+  ): Promise<StorageListResult>;
+  remove(paths: string[]): Promise<{ error: { message: string } | null }>;
+};
+
 /**
- * 清理 Supabase Storage 中的过期产物。
- * 列出 bucket 中超过 maxAgeMs 的对象并删除。
+ * 列出 bucket 里所有文件。产物按 run 分文件夹存放，根目录列出来的是文件夹
+ * （id 为空、没有创建时间），要逐层往里列；每层都要翻页，一次最多返回 100 条
+ */
+export async function listStorageFiles(
+  bucket: StorageBucket,
+  prefix = "",
+  depth = 0
+): Promise<Array<{ path: string; createdAt: string | null }>> {
+  const files: Array<{ path: string; createdAt: string | null }> = [];
+  for (let offset = 0; ; offset += STORAGE_PAGE) {
+    const { data, error } = await bucket.list(prefix, {
+      limit: STORAGE_PAGE,
+      offset,
+      sortBy: { column: "name", order: "asc" }
+    });
+    if (error) throw new Error(`list ${prefix || "/"}: ${error.message}`);
+    const items = data ?? [];
+    for (const item of items) {
+      const itemPath = prefix ? `${prefix}/${item.name}` : item.name;
+      if (!item.id) {
+        if (depth < STORAGE_DEPTH) files.push(...(await listStorageFiles(bucket, itemPath, depth + 1)));
+      } else {
+        files.push({ path: itemPath, createdAt: item.created_at ?? item.updated_at ?? null });
+      }
+    }
+    if (items.length < STORAGE_PAGE) break;
+  }
+  return files;
+}
+
+/** 删除超过保留期的文件，按批删除 */
+export async function removeExpiredStorageFiles(
+  bucket: StorageBucket,
+  maxAgeMs: number,
+  now: number = Date.now()
+): Promise<{ deleted: number; errors: string[] }> {
+  const errors: string[] = [];
+  let deleted = 0;
+  const cutoff = now - maxAgeMs;
+  const expired = (await listStorageFiles(bucket))
+    .filter((file) => file.createdAt !== null && Date.parse(file.createdAt) < cutoff)
+    .map((file) => file.path);
+  for (let index = 0; index < expired.length; index += STORAGE_PAGE) {
+    const batch = expired.slice(index, index + STORAGE_PAGE);
+    const { error } = await bucket.remove(batch);
+    if (error) errors.push(`remove: ${error.message}`);
+    else deleted += batch.length;
+  }
+  return { deleted, errors };
+}
+
+/**
+ * 清理 Supabase Storage 中的过期产物（默认保留 7 天）。
  */
 export async function cleanupStorageArtifacts(
   maxAgeMs: number = DEFAULT_MAX_AGE_MS
 ): Promise<{ deleted: number; errors: string[] }> {
-  const errors: string[] = [];
-  let deleted = 0;
-
   try {
     const bucket = getCodegenStorageBucket();
     const supabase = getSupabaseAdmin();
-    const cutoff = new Date(Date.now() - maxAgeMs).toISOString();
-
-    // 遍历 Storage 对象（Supabase Storage 不直接支持按时间筛选，需全量遍历）
-    const { data: objects, error: listError } = await supabase.storage
-      .from(bucket)
-      .list();
-
-    if (listError) {
-      if (/not found/i.test(listError.message)) return { deleted, errors };
-      errors.push(`list: ${listError.message}`);
-      return { deleted, errors };
-    }
-
-    for (const obj of objects ?? []) {
-      try {
-        if (obj.created_at && obj.created_at < cutoff) {
-          const { error: delError } = await supabase.storage
-            .from(bucket)
-            .remove([obj.name]);
-
-          if (delError) {
-            errors.push(`${obj.name}: ${delError.message}`);
-          } else {
-            deleted++;
-          }
-        }
-      } catch (e) {
-        errors.push(`${obj.name}: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
+    return await removeExpiredStorageFiles(supabase.storage.from(bucket) as unknown as StorageBucket, maxAgeMs);
   } catch (e) {
-    errors.push(`storage: ${e instanceof Error ? e.message : String(e)}`);
+    const message = e instanceof Error ? e.message : String(e);
+    // bucket 还没建过：没有可清理的
+    if (/not found/i.test(message)) return { deleted: 0, errors: [] };
+    return { deleted: 0, errors: [`storage: ${message}`] };
   }
-
-  return { deleted, errors };
 }
 
 /**

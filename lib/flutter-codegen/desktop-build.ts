@@ -1,6 +1,8 @@
 import { spawnSync } from "child_process";
 import fs from "fs/promises";
+import os from "os";
 import path from "path";
+import AdmZip from "adm-zip";
 
 import { hasFlutter } from "@/lib/utils/has-flutter";
 import { zipDirectory } from "@/lib/codegen/zip";
@@ -92,6 +94,45 @@ function runFlutterBuild(
   return { ok: r.status === 0, output };
 }
 
+/**
+ * 打包 .app：用系统自带的 ditto，保留顶层 .app 目录、可执行权限和符号链接（框架靠它们）。
+ * zipDirectory 三样都做不到，打出来的包解压后打不开
+ */
+export async function zipMacAppBundle(appPath: string): Promise<{ ok: true; buffer: Buffer } | { ok: false; reason: string }> {
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "mac-app-"));
+  const zipPath = path.join(workDir, "app.zip");
+  try {
+    const result = spawnSync("ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", appPath, zipPath], {
+      encoding: "utf8",
+      timeout: 300_000
+    });
+    if (result.status !== 0) {
+      return { ok: false, reason: (result.stderr || result.stdout || result.error?.message || "ditto 打包失败").slice(-500) };
+    }
+    const buffer = await fs.readFile(zipPath);
+    const problem = macAppZipProblem(buffer, path.basename(appPath));
+    return problem ? { ok: false, reason: problem } : { ok: true, buffer };
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** 检查 .app.zip 解压后能不能直接双击：顶层是 X.app，有 Info.plist，主程序可执行 */
+export function macAppZipProblem(buffer: Buffer, bundleName: string): string | null {
+  const entries = new AdmZip(buffer).getEntries();
+  const prefix = `${bundleName}/`;
+  if (entries.length === 0 || entries.some((entry) => !entry.entryName.startsWith(prefix))) {
+    return `压缩包顶层不是 ${bundleName}`;
+  }
+  if (!entries.some((entry) => entry.entryName === `${prefix}Contents/Info.plist`)) {
+    return "压缩包里没有 Contents/Info.plist";
+  }
+  const executable = entries.some((entry) =>
+    entry.entryName.startsWith(`${prefix}Contents/MacOS/`) && !entry.isDirectory && ((entry.attr >>> 16) & 0o111) !== 0
+  );
+  return executable ? null : "压缩包里的主程序没有可执行权限";
+}
+
 async function buildOne(
   appDir: string,
   appName: string,
@@ -128,11 +169,14 @@ async function buildOne(
         reason: "未找到 build/macos/.../*.app"
       };
     }
-    const zipBuffer = await zipDirectory(appPath);
+    const zipped = await zipMacAppBundle(appPath);
+    if (!zipped.ok) {
+      return { target, status: "failed", reason: `打包 .app 失败：${zipped.reason}` };
+    }
     return {
       target,
       status: "passed",
-      zipBuffer,
+      zipBuffer: zipped.buffer,
       zipFileName: `${appName}-macos.app.zip`
     };
   }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
+import { pollRunUntilDone } from "@/lib/codegen/poll-run";
 
 type CodegenTarget = "flutter" | "wechat" | "harmony";
 
@@ -23,6 +23,8 @@ export type CodegenRun = {
 };
 
 const POLL_INTERVAL = 3000;
+/** 等生成结束最多这么久，超时提示用户稍后刷新 */
+const POLL_TIMEOUT = 15 * 60 * 1000;
 const GHA_POLL_INTERVAL = 15000;
 
 /** Codegen 运行记录状态管理 Hook */
@@ -31,8 +33,7 @@ export function useCodegenRuns(projectId: string) {
   const [error, setError] = useState("");
   const [inngestHint, setInngestHint] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const channelRef = useRef<ReturnType<ReturnType<typeof createSupabaseBrowserClient>["channel"]> | null>(null);
-  const realtimeClientRef = useRef<ReturnType<typeof createSupabaseBrowserClient> | null>(null);
+  const stopPollRef = useRef<(() => void) | null>(null);
 
   const fetchRuns = useCallback(async () => {
     const res = await fetch(`/api/projects/${projectId}/codegen/runs`, { cache: "no-store" });
@@ -53,45 +54,24 @@ export function useCodegenRuns(projectId: string) {
     return updated;
   }, [projectId]);
 
-  // ── P2 优化：Supabase Realtime 替代 3 秒 HTTP 轮询 ──
+  // 生成还没结束时每 3 秒查一次状态，直到完成、失败或超时。
+  // 以前订阅 usage_logs 的进度事件，但没有任何代码写这类事件，页面会一直停在「生成中」
   const startPolling = useCallback((runId: string, onComplete?: (run: CodegenRun) => void) => {
-    // Clean up previous subscription
-    if (channelRef.current && realtimeClientRef.current) {
-      realtimeClientRef.current.removeChannel(channelRef.current);
-      channelRef.current = null;
-      realtimeClientRef.current = null;
-    }
-
-    const supabase = createSupabaseBrowserClient();
-    realtimeClientRef.current = supabase;
-
-    const channel = supabase
-      .channel(`codegen-progress:${projectId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "usage_logs",
-          filter: `project_id=eq.${projectId}`,
-        },
-        async (payload) => {
-          const meta = payload.new as { metadata?: { run_id?: string; status?: string } };
-          if (meta?.metadata?.run_id !== runId) return;
-          try {
-            const run = await fetchSingleRun(runId);
-            if (run.status === "completed" || run.status === "failed") {
-              supabase.removeChannel(channel);
-              channelRef.current = null;
-              onComplete?.(run);
-            }
-          } catch { /* retry on next INSERT event */ }
-        },
-      )
-      .subscribe();
-
-    channelRef.current = channel;
-  }, [projectId, fetchSingleRun]);
+    stopPollRef.current?.();
+    stopPollRef.current = pollRunUntilDone({
+      fetchRun: () => fetchSingleRun(runId),
+      onDone: (run) => {
+        stopPollRef.current = null;
+        onComplete?.(run);
+      },
+      onTimeout: () => {
+        stopPollRef.current = null;
+        setError("生成超过 15 分钟还没结束，请稍后刷新页面查看");
+      },
+      interval: POLL_INTERVAL,
+      timeout: POLL_TIMEOUT,
+    });
+  }, [fetchSingleRun]);
 
   // Desktop GHA polling (kept — GHA metadata not in usage_logs)
   useEffect(() => {
@@ -105,12 +85,10 @@ export function useCodegenRuns(projectId: string) {
     return () => clearInterval(id);
   }, [runs, fetchRuns]);
 
-  // Cleanup
+  // 离开页面时停止轮询
   useEffect(() => {
     return () => {
-      if (channelRef.current && realtimeClientRef.current) {
-        realtimeClientRef.current.removeChannel(channelRef.current);
-      }
+      stopPollRef.current?.();
     };
   }, []);
 

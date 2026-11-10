@@ -3,6 +3,7 @@ import path from "path";
 
 import { callLLM } from "@/lib/llm";
 import { parseJsonFromLlmText } from "@/lib/app-spec/parse-json";
+import { AI_FIX_MAX_CHARS, fitsForAiFix, isPlausibleRewrite } from "@/lib/codegen/ai-fix-guard";
 import {
   runDockerFlutterAnalyze,
   type DockerAnalyzeResult
@@ -41,25 +42,39 @@ function extractDartPaths(analyzeOutput: string, appDir: string): string[] {
   });
 }
 
-async function readFilesForFix(
+/** 交给 AI 的文件：只放能完整放下的，原文留着给覆盖前比对 */
+export async function readFilesForFix(
   appDir: string,
-  relativePaths: string[]
-): Promise<string> {
+  relativePaths: string[],
+  log: string[] = []
+): Promise<{ context: string; originals: Map<string, string> }> {
   const chunks: string[] = [];
+  const originals = new Map<string, string>();
   for (const rel of relativePaths.slice(0, 6)) {
     try {
       const content = await fs.readFile(path.join(appDir, rel), "utf8");
-      chunks.push(`=== ${rel} ===\n${content.slice(0, 8000)}`);
+      if (!fitsForAiFix(content)) {
+        log.push(`  ${rel} 有 ${content.length} 字，超过 ${AI_FIX_MAX_CHARS} 字，不交给 AI 改`);
+        continue;
+      }
+      originals.set(rel, content);
+      chunks.push(`=== ${rel} ===\n${content}`);
     } catch {
       /* skip missing */
     }
   }
-  return chunks.join("\n\n");
+  return { context: chunks.join("\n\n"), originals };
 }
 
-async function applyPatches(
+/**
+ * 覆盖文件：已有的文件只覆盖完整交给过 AI 的那些，且新内容不能比原文件短太多；
+ * 不存在的文件可以新建
+ */
+export async function applyPatches(
   appDir: string,
-  patches: Array<{ relativePath?: string; content?: string }>
+  patches: Array<{ relativePath?: string; content?: string }>,
+  originals: Map<string, string> = new Map(),
+  log: string[] = []
 ): Promise<number> {
   let applied = 0;
   for (const p of patches) {
@@ -68,6 +83,16 @@ async function applyPatches(
     if (!rel.startsWith("lib/") || rel.includes("..")) continue;
     const full = path.join(appDir, rel);
     if (!full.startsWith(appDir)) continue;
+    const exists = await fs.stat(full).then(() => true, () => false);
+    const original = originals.get(rel);
+    if (exists && original === undefined) {
+      log.push(`  ${rel} 没有完整给 AI 看过，不覆盖`);
+      continue;
+    }
+    if (original !== undefined && !isPlausibleRewrite(original, p.content)) {
+      log.push(`  ${rel} AI 返回的内容比原文件短太多，可能漏了代码，没有采用`);
+      continue;
+    }
     await fs.mkdir(path.dirname(full), { recursive: true });
     await fs.writeFile(full, p.content, "utf8");
     applied++;
@@ -130,11 +155,15 @@ export async function runAutoFixAnalyzeLoop(options: {
 
     const output = analyze.output ?? "";
     const paths = extractDartPaths(output, options.appDir);
-    const filesContext = await readFilesForFix(options.appDir, paths);
+    const { context: filesContext, originals } = await readFilesForFix(options.appDir, paths, log);
+    if (originals.size === 0) {
+      log.push("  没有能完整交给 AI 的文件，停止自动修错");
+      break;
+    }
 
     try {
       const patches = await requestFixPatches(output, filesContext);
-      const applied = await applyPatches(options.appDir, patches);
+      const applied = await applyPatches(options.appDir, patches, originals, log);
       log.push(`  应用 ${applied} 个补丁`);
       if (applied === 0) break;
     } catch (err) {
