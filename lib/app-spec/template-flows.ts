@@ -115,18 +115,43 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   social: {
-    public: ["post", "comment"],
+    // 点赞公开，动态上的点赞数才是所有人的；「我的喜欢」只看自己的
+    public: ["post", "comment", "post_like"],
     catalog: ["topic"],
+    fields: { post: [{ ...text("author_name"), label: "昵称" }, uuid("original_post_id")] },
     entities: [
       { name: "comment", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
       { name: "post_like", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
+      { name: "follow", fields: [id, uuid("followee_id"), { ...text("name"), label: "昵称" }] },
     ],
-    screens: [{ id: "liked_posts", title: "我的喜欢", type: "list", entity: "post_like" }],
+    screens: [
+      { id: "liked_posts", title: "我的喜欢", type: "list", entity: "post_like", mine: true },
+      // 只看关注的人发的动态
+      { id: "following_feed", title: "关注", type: "list", entity: "post", within: { field: "user_id", entity: "follow", value: "followee_id" } },
+      { id: "following", title: "我的关注", type: "list", entity: "follow" },
+    ],
     then: { create_post: "feed" },
     actions: {
       post_detail: [
         openForm("评论", "chat_bubble_outline", "new:comment", "post_id"),
         { ...saveTo("post_like", "post_id", "喜欢", { content: "$content" }), icon: "favorite_border" },
+        // 转发：带着原文打开发布页，可以加上自己的话，新动态记下转发自哪条
+        { label: "转发", kind: "navigate", icon: "repeat", to: "create_post?content=$content&topic_id=$topic_id&original_post_id=$id" },
+        {
+          label: "关注作者", kind: "create", icon: "person_add_alt", entity: "follow",
+          values: { followee_id: "$user_id", name: "$author_name" }, mergeOn: "followee_id", message: "已关注",
+        },
+      ],
+      following: [{
+        label: "取消关注", kind: "delete", icon: "person_remove_outlined", confirm: "确定取消关注吗？", message: "已取消关注",
+      }],
+    },
+    // 点赞、评论、转发数按关联记录实时统计，不再显示从不更新的存储值
+    derived: {
+      post: [
+        { field: "likes", label: "点赞", terms: [{ entity: "post_like", match: { post_id: "id" } }] },
+        { field: "comments", label: "评论", terms: [{ entity: "comment", match: { post_id: "id" } }] },
+        { field: "shares", label: "转发", terms: [{ entity: "post", match: { original_post_id: "id" } }] },
       ],
     },
   },

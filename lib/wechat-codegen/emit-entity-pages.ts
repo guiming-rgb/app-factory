@@ -236,6 +236,10 @@ function listFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPag
       canCreate: !isCart && !isOrder && !searchOnly && !entity.mutual,
       orderBy: screen.sort?.field,
       ascending: screen.sort?.ascending,
+      mine: screen.mine === true ? true : undefined,
+      within: screen.within && findEntity(context, screen.within.entity)
+        ? { field: screen.within.field, table: findEntity(context, screen.within.entity)!.table, value: screen.within.value }
+        : undefined,
       rowActions: (screen.actions ?? []).map((a) => actionConfig(a, context)),
       cart: isCart
         ? { priceField: cart.priceField, quantityField: cart.quantityField, checkoutPage: cart.checkoutPage }

@@ -309,10 +309,22 @@ class ${className} extends StatelessWidget {
   Widget build(BuildContext context) => EntityListView(
         entity: ${entityConst(entity)},
         title: ${dartString(screen.title)},
-        where: where,${grid ? "\n        layout: EntityListLayout.grid," : ""}${canCreate ? "" : "\n        canCreate: false,"}${sortArgs(screen)}${actionsArg(screen, "rowActions", context)}${footer}
+        where: where,${grid ? "\n        layout: EntityListLayout.grid," : ""}${canCreate ? "" : "\n        canCreate: false,"}${sortArgs(screen)}${scopeArgs(screen, context)}${actionsArg(screen, "rowActions", context)}${footer}
       );
 }
 `;
+}
+
+/** 范围过滤：只看自己的、只看关注的人的 */
+function scopeArgs(screen: AppSpecScreen, context: Context): string {
+  const parts: string[] = [];
+  if (screen.mine) parts.push("\n        mine: true,");
+  const within = screen.within;
+  const source = within ? findEntity(context, within.entity) : undefined;
+  if (within && source) {
+    parts.push(`\n        within: const ListWithin(field: ${dartString(within.field)}, table: ${dartString(source.table)}, value: ${dartString(within.value)}),`);
+  }
+  return parts.join("");
 }
 
 function sortArgs(screen: AppSpecScreen): string {

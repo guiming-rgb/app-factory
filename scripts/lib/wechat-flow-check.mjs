@@ -285,6 +285,7 @@ export async function runWechatFlows(appDir) {
           : { id: await firstId(entity) };
         const page = await reload(pagePath, screen.type === "detail" ? { id: row.id } : {});
         runtime.toasts.length = 0;
+        const before = await store.count(entity);
         if (screen.type === "detail") {
           await page.onTapAction(event({ index }));
         } else {
@@ -292,7 +293,25 @@ export async function runWechatFlows(appDir) {
         }
         const failure = runtime.toasts.find((text) => String(text).startsWith("操作失败"));
         if (failure) errors.push(`${screen.id} 动作「${action.label}」：${failure}`);
+        if (action.kind === "delete" && (await store.count(entity)) !== before - 1) {
+          errors.push(`${screen.id} 动作「${action.label}」没有删掉记录`);
+        }
         checkNav(`${screen.id} 动作「${action.label}」`);
+      }
+
+      // 「关注」这类范围列表：没关注时为空，关注了一个人只出现他的内容
+      if (screen.within && screen.type === "list") {
+        const source = schema.entities[screen.within.entity.toLowerCase()];
+        const rows = await store.list(entity, { limit: 100 });
+        const picked = rows.find((row) => row[screen.within.field] != null);
+        const other = rows.find((row) => row[screen.within.field] != null && row[screen.within.field] !== picked?.[screen.within.field]);
+        for (const row of await store.list(source, { limit: 1000 })) await store.remove(source, row.id);
+        const empty = await reload(pagePath, {});
+        if (empty.data.rows.length !== 0) errors.push(`${screen.id} 没关注任何人时列表不是空的`);
+        await store.insert(source, { [screen.within.value]: picked[screen.within.field] });
+        const scoped = await reload(pagePath, {});
+        const ids = scoped.data.rows.map((row) => row.id);
+        if (!ids.includes(picked.id) || (other && ids.includes(other.id))) errors.push(`${screen.id} 没有只显示关注对象的内容`);
       }
 
       // 周期提醒顺延：1 月 31 日加一周是 2 月 7 日，加一个月落到 2 月最后一天

@@ -17,9 +17,18 @@ class AppRepository {
 
   static bool get isCloud => Env.hasSupabase;
 
+  /// 云端登录用户的 id；本机模式没有用户，返回 null
+  static Future<String?> currentUserId() async {
+    if (!isCloud) return null;
+    final client = await supabaseClientWithSession();
+    return client?.auth.currentUser?.id;
+  }
+
+  /// whereIn：字段值在给定集合里，比如「关注的人发的动态」
   static Future<List<Map<String, dynamic>>> list(
     EntityDef entity, {
     Map<String, String> where = const {},
+    Map<String, Set<String>> whereIn = const {},
     String search = "",
     String? orderBy,
     bool ascending = false,
@@ -31,6 +40,7 @@ class AppRepository {
       final client = await supabaseClientWithSession();
       var query = client!.from(entity.table).select();
       where.forEach((key, value) => query = query.eq(key, value));
+      whereIn.forEach((key, values) => query = query.inFilter(key, values.toList()));
       final fields = entity.searchFields;
       if (search.isNotEmpty && fields.isNotEmpty) {
         final pattern = search.replaceAll(",", " ");
@@ -44,7 +54,10 @@ class AppRepository {
     final rows = await _readTable(entity.table);
     final term = search.toLowerCase();
     final matched = rows.where((row) {
-      final hit = where.entries.every((e) => "${row[e.key]}" == e.value);
+      final hit = where.entries.every((e) => "${row[e.key]}" == e.value) &&
+          whereIn.entries.every(
+            (e) => row[e.key] != null && e.value.contains("${row[e.key]}"),
+          );
       if (!hit) return false;
       if (term.isEmpty) return true;
       return entity.searchFields

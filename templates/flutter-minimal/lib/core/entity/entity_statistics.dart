@@ -253,12 +253,18 @@ class EntityStatistics {
   ) async {
     final display = Map<String, dynamic>.of(raw);
     for (final derived in entity.derived) {
-      display[derived.field] = await aggregate(
+      final value = await aggregate(
         derived.terms,
         money: derived.money,
         row: raw,
         initial: derived.initial == null ? null : raw[derived.initial],
       );
+      // 点赞数这类整数字段显示成 3，不是 3.0
+      display[derived.field] = !derived.money &&
+              entity.field(derived.field)?.kind == FieldKind.integer &&
+              value == value.roundToDouble()
+          ? value.round()
+          : value;
     }
     return display;
   }

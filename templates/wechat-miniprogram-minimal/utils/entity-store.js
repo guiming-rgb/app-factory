@@ -44,6 +44,8 @@ function eq(value) {
 async function list(entity, options) {
   const opts = options || {};
   const where = opts.where || {};
+  /** 字段值在给定集合里，比如「关注的人发的动态」 */
+  const whereIn = opts.whereIn || {};
   const search = (opts.search || "").trim();
   const orderBy = opts.orderBy || "created_at";
   const limit = opts.limit || 20;
@@ -56,6 +58,10 @@ async function list(entity, options) {
       `offset=${offset}`
     ];
     Object.keys(where).forEach((key) => parts.push(`${key}=${eq(where[key])}`));
+    Object.keys(whereIn).forEach((key) => {
+      const values = whereIn[key].map((value) => `%22${encodeURIComponent(String(value))}%22`);
+      parts.push(`${key}=in.(${values.join(",")})`);
+    });
     if (search && entity.searchFields.length > 0) {
       const pattern = encodeURIComponent(search.replace(/,/g, " "));
       parts.push(`or=(${entity.searchFields.map((f) => `${f}.ilike.*${pattern}*`).join(",")})`);
@@ -64,7 +70,9 @@ async function list(entity, options) {
   }
   const term = search.toLowerCase();
   const rows = readTable(entity.table).filter((row) => {
-    const hit = Object.keys(where).every((key) => String(row[key]) === String(where[key]));
+    const hit = Object.keys(where).every((key) => String(row[key]) === String(where[key]))
+      && Object.keys(whereIn).every((key) => row[key] !== null && row[key] !== undefined
+        && whereIn[key].map(String).includes(String(row[key])));
     if (!hit) return false;
     if (!term) return true;
     return entity.searchFields.some((f) => String(row[f] || "").toLowerCase().includes(term));

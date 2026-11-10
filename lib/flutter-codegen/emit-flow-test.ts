@@ -92,10 +92,12 @@ function actionTest(
   const open = screen.type === "detail"
     ? `unawaited(openRouteWith(router, ${entityConst(entity)}.detailPath(id)));`
     : `unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));`;
-  const counted = target ? `    final before = await countRows(tester, ${entityConst(target)});\n` : "";
+  const counted = target
+    ? `    final before = await countRows(tester, ${entityConst(target)});\n`
+    : action.kind === "delete" ? `    final before = await countRows(tester, ${entityConst(entity)});\n` : "";
   const verify = target
     ? `    expect(await countRows(tester, ${entityConst(target)}), ${action.mergeOn ? "greaterThanOrEqualTo(before)" : "before + 1"});\n`
-    : "";
+    : action.kind === "delete" ? `    expect(await countRows(tester, ${entityConst(entity)}), before - 1);\n` : "";
   return `  testWidgets(${quote(`动作 ${screen.id} ${action.label}`)}, (tester) async {
     final router = await boot(tester);
     final id = ${row};
@@ -183,6 +185,30 @@ ${rows.join("\n")}
     expect(await statistics.aggregate([${literal}]), ${term.dueWithin ? 3 : 1});
   });`;
   });
+}
+
+/** 「关注」这类范围列表：没关注时为空，关注了一个人只出现他的内容 */
+function withinTest(screen: AppSpecScreen, context: PageContext): string {
+  const within = screen.within;
+  const entity = findEntity(context, screen.entity);
+  const source = within ? findEntity(context, within.entity) : undefined;
+  if (!within || !entity || !source) return "";
+  const title = quote(entity.titleField);
+  const field = quote(within.field);
+  return `  testWidgets(${quote(`范围 ${screen.id}`)}, (tester) async {
+    final router = await boot(tester);
+    final rows = await tester.runAsync(() => AppRepository.list(${entityConst(entity)}, limit: 100));
+    final picked = rows!.firstWhere((row) => row[${field}] != null);
+    final other = rows.firstWhere((row) => row[${field}] != null && row[${field}] != picked[${field}]);
+    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    expect(find.text("\${picked[${title}]}"), findsNothing);
+    await tester.runAsync(() => AppRepository.insert(${entityConst(source)}, {${quote(within.value)}: "\${picked[${field}]}"}));
+    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    expect(find.text("\${picked[${title}]}"), findsWidgets);
+    expect(find.text("\${other[${title}]}"), findsNothing);
+  });`;
 }
 
 function checkoutTest(context: PageContext): string {
@@ -558,6 +584,7 @@ function collectTests(context: PageContext): string[] {
     tests.push(...dateShiftTests(screen, entity));
   }
   tests.push(...spec.screens.filter((s) => s.sort).map((s) => sortTest(s, context)).filter(Boolean));
+  tests.push(...spec.screens.filter((s) => s.within).map((s) => withinTest(s, context)).filter(Boolean));
   tests.push(...spec.screens.filter((s) => s.type === "chat").slice(0, 1).map(chatTest));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);
@@ -587,7 +614,7 @@ import "package:intl/date_symbol_data_local.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
 ${repositoryImport}${spec.screens.some((s) => s.type === "chat") ? `import "package:${pkg}/core/entity/chat_views.dart";\n` : ""}${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
-${schemaImport}${hasStatistics(context) ? `import "package:${pkg}/core/entity/entity_statistics.dart";\n` : ""}\
+${schemaImport}${/\bEntityStatistics\b/.test(body) ? `import "package:${pkg}/core/entity/entity_statistics.dart";\n` : ""}\
 import "package:${pkg}/core/theme/app_theme.dart";
 import "package:${pkg}/generated/app_schema.dart";
 import "package:${pkg}/router/app_router.dart";

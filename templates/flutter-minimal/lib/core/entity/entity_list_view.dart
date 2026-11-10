@@ -12,6 +12,21 @@ import "entity_statistics.dart";
 
 enum EntityListLayout { list, grid }
 
+/// 只显示另一张表里列出的对象的内容：本表 field 的值要出现在 table 的 value 字段里
+class ListWithin {
+  const ListWithin({
+    required this.field,
+    required this.table,
+    required this.value,
+  });
+
+  final String field;
+  final String table;
+  final String value;
+}
+
+typedef _ListScope = ({Map<String, String> where, Map<String, Set<String>> whereIn});
+
 class EntityListView extends StatefulWidget {
   const EntityListView({
     super.key,
@@ -24,6 +39,8 @@ class EntityListView extends StatefulWidget {
     this.orderBy,
     this.ascending = false,
     this.footerBuilder,
+    this.mine = false,
+    this.within,
   });
 
   final EntityDef entity;
@@ -36,6 +53,12 @@ class EntityListView extends StatefulWidget {
   /// 排序字段，缺省按创建时间
   final String? orderBy;
   final bool ascending;
+
+  /// 只看自己的记录：公开内容的「我的」列表。本机模式只有自己，不过滤
+  final bool mine;
+
+  /// 只看关注的人这类范围；范围里没有对象时列表为空
+  final ListWithin? within;
 
   /// 列表底部的汇总栏，比如购物车结算。拿到当前全部记录和刷新回调。
   final Widget Function(
@@ -63,6 +86,7 @@ class _EntityListViewState extends State<EntityListView>
   List<Map<String, dynamic>> _rows = [];
   final Map<String, Map<String, dynamic>> _display = {};
   EntityStatistics _statistics = EntityStatistics();
+  _ListScope? _scope;
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
@@ -92,6 +116,27 @@ class _EntityListViewState extends State<EntityListView>
     if (nearEnd && _hasMore && !_loadingMore && !_loading) _loadMore();
   }
 
+  /// 范围过滤的条件；返回 null 表示范围里没有对象（没登录、还没关注任何人）
+  Future<_ListScope?> _loadScope(EntityStatistics statistics) async {
+    final where = Map<String, String>.of(widget.where);
+    if (widget.mine && AppRepository.isCloud) {
+      final me = await AppRepository.currentUserId();
+      if (me == null) return null;
+      where[_entity.ownerField] = me;
+    }
+    final within = widget.within;
+    if (within == null) return (where: where, whereIn: const <String, Set<String>>{});
+    final source = EntityRegistry.byTable(within.table);
+    if (source == null) return null;
+    final values = <String>{
+      for (final row in await statistics.allRows(source))
+        if (row[within.value] != null && "${row[within.value]}".isNotEmpty)
+          "${row[within.value]}",
+    };
+    if (values.isEmpty) return null;
+    return (where: where, whereIn: {within.field: values});
+  }
+
   Future<void> _load() async {
     final statistics = EntityStatistics();
     setState(() {
@@ -99,18 +144,23 @@ class _EntityListViewState extends State<EntityListView>
       _error = null;
     });
     try {
-      final rows = await AppRepository.list(
-        _entity,
-        where: widget.where,
-        search: _search.text.trim(),
-        orderBy: widget.orderBy,
-        ascending: widget.ascending,
-        limit: _pageSize,
-      );
+      final scope = await _loadScope(statistics);
+      final rows = scope == null
+          ? <Map<String, dynamic>>[]
+          : await AppRepository.list(
+              _entity,
+              where: scope.where,
+              whereIn: scope.whereIn,
+              search: _search.text.trim(),
+              orderBy: widget.orderBy,
+              ascending: widget.ascending,
+              limit: _pageSize,
+            );
       final display = await statistics.displayRows(_entity, rows);
       if (!mounted) return;
       setState(() {
         _statistics = statistics;
+        _scope = scope;
         _display.clear();
         for (final row in display) {
           _display["${row["id"]}"] = row;
@@ -129,11 +179,14 @@ class _EntityListViewState extends State<EntityListView>
   }
 
   Future<void> _loadMore() async {
+    final scope = _scope;
+    if (scope == null) return;
     setState(() => _loadingMore = true);
     try {
       final rows = await AppRepository.list(
         _entity,
-        where: widget.where,
+        where: scope.where,
+        whereIn: scope.whereIn,
         search: _search.text.trim(),
         orderBy: widget.orderBy,
         ascending: widget.ascending,

@@ -92,16 +92,36 @@ function listPage(config) {
     onReachBottom() {
       return this.loadMore();
     },
+    /** 范围过滤：只看自己的、只看关注的人的。返回 null 表示范围里没有对象 */
+    async loadScope() {
+      const where = Object.assign({}, this.where);
+      if (config.mine && store.isCloud()) {
+        const me = store.currentUserId();
+        if (!me) return null;
+        where[this.entity.ownerField] = me;
+      }
+      if (!config.within) return { where, whereIn: {} };
+      const source = store.byTable(config.within.table);
+      if (!source) return null;
+      const values = [];
+      for (const row of await statistics.createScope().rows(source)) {
+        const value = row[config.within.value];
+        if (value !== null && value !== undefined && value !== "" && !values.includes(String(value))) values.push(String(value));
+      }
+      return values.length > 0 ? { where, whereIn: { [config.within.field]: values } } : null;
+    },
     async load() {
       this.setData({ loading: true, error: "" });
       try {
-        const rows = await store.list(this.entity, {
-          where: this.where,
+        this.scope = await this.loadScope();
+        const rows = this.scope ? await store.list(this.entity, {
+          where: this.scope.where,
+          whereIn: this.scope.whereIn,
           search: this.data.search,
           orderBy: config.orderBy,
           ascending: config.ascending,
           limit: PAGE_SIZE
-        });
+        }) : [];
         this.rawRows = rows;
         await this.render();
       } catch (error) {
@@ -109,10 +129,11 @@ function listPage(config) {
       }
     },
     async loadMore() {
-      if (this.rawRows.length % PAGE_SIZE !== 0 || this.rawRows.length === 0) return;
+      if (!this.scope || this.rawRows.length % PAGE_SIZE !== 0 || this.rawRows.length === 0) return;
       try {
         const rows = await store.list(this.entity, {
-          where: this.where,
+          where: this.scope.where,
+          whereIn: this.scope.whereIn,
           search: this.data.search,
           orderBy: config.orderBy,
           ascending: config.ascending,

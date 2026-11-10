@@ -102,6 +102,8 @@ async function run(action, entity, row, tabPages) {
       const values = resolveAll(action.values, row);
       if (action.increment) values[action.increment] = (Number(row[action.increment]) || 0) + 1;
       await store.update(entity, row.id, values);
+    } else if (action.kind === "delete") {
+      await store.remove(entity, row.id);
     }
   } catch (error) {
     wx.showToast({ title: `操作失败：${error.message}`, icon: "none" });

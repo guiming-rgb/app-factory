@@ -14,6 +14,9 @@ enum ActionKind {
 
   /// 跳到别的页面，可以带上当前记录的字段
   navigate,
+
+  /// 删除当前记录：取消关注、移出收藏
+  delete,
 }
 
 /// 业务动作的声明。来自 App Spec 的 screens[].actions。
@@ -176,6 +179,8 @@ Future<bool> runEntityAction(
           values[increment] = (current is num ? current : 0) + 1;
         }
         await AppRepository.update(entity, "${row["id"]}", values);
+      case ActionKind.delete:
+        await AppRepository.remove(entity, "${row["id"]}");
       case ActionKind.navigate:
         break;
     }

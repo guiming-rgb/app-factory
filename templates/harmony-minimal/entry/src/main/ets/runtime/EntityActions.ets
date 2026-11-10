@@ -113,6 +113,8 @@ export async function runAction(action: EntityAction, entity: EntityDef, row: Re
         values[action.increment] = Number(text(row, action.increment)) + 1
       }
       await EntityStore.update(entity, text(row, 'id'), values)
+    } else if (action.kind === 'delete') {
+      await EntityStore.remove(entity, text(row, 'id'))
     }
   } catch (error) {
     promptAction.showToast({ message: `操作失败：${String(error)}` })

@@ -420,7 +420,8 @@ describe("financial template statistics", () => {
   });
 
   it("preserves automatic statistics and catalogue seed data for other templates", () => {
-    for (const template of TEMPLATE_LIBRARY.filter((item) => !["finance_tracker", "payment"].includes(item.id))) {
+    // 社交的点赞、评论、转发数是派生统计，见 social-flow.test.ts
+    for (const template of TEMPLATE_LIBRARY.filter((item) => !["finance_tracker", "payment", "social"].includes(item.id))) {
       const spec = normalizeSpecForCodegen(template.spec);
       for (const screen of spec.screens) {
         expect(screen.metrics, `${template.id}.${screen.id} metrics`).toBeUndefined();

@@ -100,6 +100,12 @@ export struct EntityListView {
   priceField: string = ''
   quantityField: string = ''
   checkoutRoute: string = ''
+  /** 只看自己的记录：云端按这个字段过滤成当前用户。本机模式只有自己，不过滤 */
+  mineField: string = ''
+  /** 只看另一张表里列出的对象：本表 withinField 的值要出现在 withinTable 的 withinValue 字段里 */
+  withinField: string = ''
+  withinTable: string = ''
+  withinValue: string = ''
   @Prop @Watch('load') refreshKey: number = 0
   @State rows: Array<Record<string, Object>> = []
   @State displayRows: Array<Record<string, Object>> = []
@@ -127,7 +133,31 @@ export struct EntityListView {
       query.ascending = this.ascending
       query.limit = 50
       const entity = requireEntity(this.table)
-      const rows = await EntityStore.list(entity, query)
+      // 范围过滤：没登录或还没关注任何人时列表为空
+      let inScope = true
+      if (this.mineField.length > 0 && EntityStore.isCloud()) {
+        const me = EntityStore.currentUserId()
+        if (me.length === 0) {
+          inScope = false
+        } else {
+          query.ownerField = this.mineField
+          query.ownerValue = me
+        }
+      }
+      if (inScope && this.withinTable.length > 0) {
+        const values: string[] = []
+        for (const row of await new EntityStatistics().rows(this.withinTable)) {
+          const value = text(row, this.withinValue)
+          if (value.length > 0 && !values.includes(value)) values.push(value)
+        }
+        if (values.length === 0) {
+          inScope = false
+        } else {
+          query.whereInField = this.withinField
+          query.whereInValues = values
+        }
+      }
+      const rows: Array<Record<string, Object>> = inScope ? await EntityStore.list(entity, query) : []
       let displayRows: Array<Record<string, Object>> = []
       let statisticsError = ''
       try {

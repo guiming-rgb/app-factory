@@ -52,10 +52,11 @@ export type BackendTargetSpec = {
   regionHint?: string;
 };
 
-/** 页面上的业务动作：把列表和详情串成流程，比如加入购物车、取消订单 */
+/** 页面上的业务动作：把列表和详情串成流程，比如加入购物车、取消订单、取消关注 */
 export type AppSpecAction = {
   label: string;
-  kind: "create" | "update" | "navigate";
+  /** delete 删除当前这条记录，只能删自己的（RLS） */
+  kind: "create" | "update" | "navigate" | "delete";
   /** Material 图标名，如 add_shopping_cart */
   icon?: string;
   /** create 写入的实体 */
@@ -126,11 +127,24 @@ export type AppSpecScreen = {
   /** 未声明时保留自动计数；显式空数组表示不显示指标。 */
   metrics?: AppSpecMetric[];
   chart?: AppSpecChart;
+  /** 只显示当前用户自己的记录，用于公开实体的「我的」列表 */
+  mine?: boolean;
+  within?: AppSpecWithin;
 };
 
 export type AppSpecScreenSort = {
   field: string;
   ascending?: boolean;
+};
+
+/** 列表只显示另一张表里列出的对象的内容，比如「关注」页只看关注的人发的动态 */
+export type AppSpecWithin = {
+  /** 本列表实体上用来比对的字段，比如动态的 user_id */
+  field: string;
+  /** 提供取值的实体，比如 follow */
+  entity: string;
+  /** 取值字段，比如 follow 的 followee_id */
+  value: string;
 };
 
 export type AppSpec = {

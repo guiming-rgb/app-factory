@@ -108,7 +108,8 @@ const FIELD_LABELS: Record<string, string> = {
   matched_at: "匹配时间", watched_at: "观看时间", color: "颜色", home_score: "主队比分",
   away_score: "客队比分", home_team_id: "主队", away_team_id: "客队", player_name: "玩家",
   matched_user_id: "对方", post_count: "动态数", skills: "技能", amenities: "设施",
-  repeat: "重复", remaining: "剩余额度", to_account_id: "转入账户", room_id: "聊天"
+  repeat: "重复", remaining: "剩余额度", to_account_id: "转入账户", room_id: "聊天",
+  author_name: "昵称", original_post_id: "转发自", followee_id: "关注的人"
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -125,7 +126,7 @@ const ENTITY_LABELS: Record<string, string> = {
   user_profile: "用户", game: "游戏", game_score: "成绩", match_record: "对战记录",
   payment_method: "支付方式", post_like: "喜欢", bookmark: "收藏", favorite: "收藏",
   watch_record: "观看历史", facility_booking: "设施预约", attendance: "签到记录",
-  followed_team: "关注", photo_save: "收藏", achievement: "成就", reminder: "提醒"
+  followed_team: "关注", photo_save: "收藏", achievement: "成就", reminder: "提醒", follow: "关注"
 };
 
 const ICON_RULES: Array<[RegExp, string]> = [
@@ -158,11 +159,11 @@ const CHOICE_FIELD = /^(status|stage|state)$/;
 const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
 const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
-const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|followed|save|watch_record|attendance|chat|reminder/;
+const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|follow|save|watch_record|attendance|chat|reminder/;
 const FINANCIAL_USER_DATA_ENTITIES = new Set(["account", "transaction", "budget"]);
 
 /** 用户自己的收藏、购物车，不算记录的子内容 */
-const PERSONAL_ENTITY = /cart|bookmark|favorite|like|save|followed|watch_record|attendance/;
+const PERSONAL_ENTITY = /cart|bookmark|favorite|like|save|follow|watch_record|attendance/;
 
 const DEFAULT_OPTIONS: Record<string, string[]> = {
   status: ["pending", "in_progress", "completed", "cancelled"],
@@ -417,10 +418,23 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
   // 排序字段不存在时云端查询会直接报错，退回默认排序
   const hasField = (screen: AppSpecScreen, field: string) =>
     byName.get(screen.entity?.toLowerCase() ?? "")?.fields.some((f) => f.name === field) ?? false;
-  const checked = screens.map((screen) => {
+  const sorted = screens.map((screen) => {
     if (!screen.sort || hasField(screen, screen.sort.field)) return screen;
     const { sort: _dropped, ...rest } = screen;
     return rest;
+  });
+  // 范围过滤引用的实体或字段不存在时整条去掉，否则列表永远是空的
+  const fieldOf = (entity: string, field: string) =>
+    byName.get(entity.toLowerCase())?.fields.some((item) => item.name === field) ?? false;
+  const checked = sorted.map((screen) => {
+    const within = screen.within;
+    const valid = within !== undefined && typeof within === "object"
+      && typeof within.field === "string" && typeof within.entity === "string" && typeof within.value === "string"
+      && hasField(screen, within.field) && fieldOf(within.entity, within.value);
+    const next = { ...screen };
+    if (within !== undefined && !valid) delete next.within;
+    if (screen.mine !== undefined && screen.mine !== true) delete next.mine;
+    return next;
   });
 
   const paid = needsOrder ? unique.map(withPaymentFields) : unique;
@@ -504,7 +518,8 @@ function seedValue(field: PresentedField, entity: PresentedEntity, index: number
     case "image": return image;
     case "gallery": return [image];
     case "choice": return field.options.length > 0 ? field.options[index % field.options.length] : null;
-    case "relation": return field.target ? `seed-${field.target}-${index % 6}` : null;
+    // 指向自己这张表的关联（比如「转发自」）不填，否则每条演示内容都成了转发自己
+    case "relation": return field.target && field.target !== entity.table ? `seed-${field.target}-${index % 6}` : null;
     case "longText": return `${entity.label}${order}的说明内容`;
     case "json": return null;
     default:

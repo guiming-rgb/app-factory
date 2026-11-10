@@ -214,33 +214,53 @@ class _EntityDetailViewState extends State<EntityDetailView>
     );
   }
 
+  Widget _actionButton(EntityAction action, Map<String, dynamic> row, bool primary) {
+    final label = Text(action.label, maxLines: 1, overflow: TextOverflow.ellipsis);
+    return primary
+        ? FilledButton.icon(
+          onPressed: () => _run(action, row),
+          icon: Icon(action.icon),
+          label: label,
+        )
+        : OutlinedButton.icon(
+          onPressed: () => _run(action, row),
+          icon: Icon(action.icon),
+          label: label,
+        );
+  }
+
   Widget _actionBar(Map<String, dynamic> row) {
     final actions = widget.actions.where((a) => a.isVisibleFor(row)).toList();
     if (actions.isEmpty) return const SizedBox.shrink();
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Row(
-          children: [
-            for (var i = 0; i < actions.length; i++) ...[
-              if (i > 0) const SizedBox(width: 8),
-              Expanded(
-                child:
-                    i == actions.length - 1
-                        ? FilledButton.icon(
-                          onPressed: () => _run(actions[i], row),
-                          icon: Icon(actions[i].icon),
-                          label: Text(actions[i].label),
-                        )
-                        : OutlinedButton.icon(
-                          onPressed: () => _run(actions[i], row),
-                          icon: Icon(actions[i].icon),
-                          label: Text(actions[i].label),
-                        ),
-              ),
-            ],
-          ],
-        ),
+        // 三个以内排一行；更多时排成两列，按钮文字不会被挤成竖排
+        child: actions.length <= 3
+            ? Row(
+              children: [
+                for (var i = 0; i < actions.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(child: _actionButton(actions[i], row, i == actions.length - 1)),
+                ],
+              ],
+            )
+            : LayoutBuilder(
+              builder: (context, constraints) {
+                final width = (constraints.maxWidth - 8) / 2;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (var i = 0; i < actions.length; i++)
+                      SizedBox(
+                        width: width,
+                        child: _actionButton(actions[i], row, i == actions.length - 1),
+                      ),
+                  ],
+                );
+              },
+            ),
       ),
     );
   }
