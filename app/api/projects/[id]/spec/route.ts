@@ -104,16 +104,19 @@ export async function PUT(
       );
     }
 
-    // 保存版本历史 (P2)
+    // 保存版本历史 (P2)：失败时告诉调用方，不再静默（以前触发器一直报错，历史从没记上过）
+    let versionWarning: string | undefined;
     try {
       const { saveSpecVersion } = await import("@/lib/app-spec/spec-versions");
       await saveSpecVersion(projectId, validation.spec as Record<string, unknown>);
     } catch (versionErr) {
-      console.warn("[spec/route] version save skipped:", versionErr);
+      console.warn("[spec/route] version save failed:", versionErr);
+      versionWarning = `Spec 已保存，但版本历史没记上：${versionErr instanceof Error ? versionErr.message : String(versionErr)}`;
     }
 
     return NextResponse.json({
       ok: true,
+      ...(versionWarning ? { versionWarning } : {}),
       spec: validation.spec,
       source: "user-edited"
     });

@@ -5,14 +5,26 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
-import { provisionSupabaseBackend } from "@/lib/supabase/provision";
+import { createSupabaseProject, finishSupabaseProject, runProjectDDL } from "@/lib/supabase/provision";
+import { claimProvision, releaseProvision } from "@/lib/supabase/provision-lock";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+type BackendState = {
+  projectRef?: string;
+  url?: string;
+  anonKey?: string;
+  provisionStatus?: string;
+};
+
 /**
  * POST: 一键部署 Supabase 后端（建表 + RLS）
- * P0: Supabase 自动化
+ *
+ * 分步做、每步记下进度，重试从上次停下的地方接着做：
+ * 建云项目 → 立刻记下 projectRef → 取 key → 执行 DDL → ready。
+ * 以前 DDL 失败后重试只看连接信息齐全就返回「已存在」，表永远建不出来；
+ * 而且两次点击会各建一个云项目，先建的成了孤儿。现在部署前先占锁。
  */
 export async function POST(
   _req: NextRequest,
@@ -33,87 +45,103 @@ export async function POST(
     }>(projectId, "id, title, idea, final_report, spec_override");
     if (!access.ok) return access.response;
 
-    const project = access.project;
-
     // 构建 Spec 并生成 DDL
-    const buildResult = await resolveSpecForCodegen(project);
-
+    const buildResult = await resolveSpecForCodegen(access.project);
     const ddl = generateCreateTableDDL(buildResult.spec);
-    const appName = buildResult.spec.appName;
     const targets =
       buildResult.spec.targets && typeof buildResult.spec.targets === "object"
         ? buildResult.spec.targets as Record<string, unknown>
         : {};
-    const backend =
+    const backend: Record<string, unknown> =
       targets.backend && typeof targets.backend === "object"
-        ? targets.backend as Record<string, unknown>
+        ? { ...(targets.backend as Record<string, unknown>) }
         : {};
+    const state = backend as BackendState;
 
-    if (
-      typeof backend.projectRef === "string"
-      && typeof backend.url === "string"
-      && typeof backend.anonKey === "string"
-    ) {
+    if (state.provisionStatus === "ready" && state.projectRef && state.url && state.anonKey) {
       return NextResponse.json({
         ok: true,
         alreadyProvisioned: true,
-        projectRef: backend.projectRef,
-        url: backend.url,
+        projectRef: state.projectRef,
+        url: state.url,
         hint: "项目级托管后端已存在，无需重复创建",
       });
     }
 
-    // 执行部署
-    const result = await provisionSupabaseBackend({
-      appName,
-      sql: ddl.fullSql,
-      dbPassword: randomBytes(32).toString("base64url"),
-      region:
-        typeof backend.regionHint === "string"
-          ? backend.regionHint
-          : undefined,
-    });
-
-    if (result.projectRef && result.url && result.anonKey) {
-      const specWithBackend = {
-        ...buildResult.spec,
-        targets: {
-          ...targets,
-          backend: {
-            ...backend,
-            provider: "supabase",
-            projectRef: result.projectRef,
-            url: result.url,
-            anonKey: result.anonKey,
-            provisionStatus: result.ok ? "ready" : "ddl_failed",
-            provisionedAt: new Date().toISOString(),
-          },
-        },
-      };
-      const { error: persistError } = await owner.supabase
-        .from("projects")
-        .update({ spec_override: specWithBackend })
-        .eq("id", projectId);
-      if (persistError) {
-        return NextResponse.json(
-          { error: "后端已创建，但连接配置保存失败，请联系支持", projectRef: result.projectRef },
-          { status: 500 },
-        );
-      }
+    if (!(await claimProvision(projectId))) {
+      return NextResponse.json(
+        { error: "后端正在部署中，请稍候再刷新查看" },
+        { status: 409 },
+      );
     }
 
-    return NextResponse.json({
-      ok: result.ok,
-      tablesCreated: result.tablesCreated,
-      sqlExecuted: result.sqlExecuted,
-      sqlPreview: ddl.fullSql.slice(0, 3000),
-      errors: result.errors,
-      projectRef: result.projectRef,
-      url: result.url,
-      hint: result.ok
-        ? `独立后端已就绪，已创建 ${result.tablesCreated.length} 张表`
-        : "独立后端已创建，但 DDL 未全部执行，请查看 errors 后重试。",
-    });
+    /** 每一步之后都把进度写回项目，中途失败、进程被杀，重试也不会再建一个云项目 */
+    const persist = async (values: BackendState) => {
+      Object.assign(backend, values, { provider: "supabase", provisionedAt: new Date().toISOString() });
+      const { error } = await owner.supabase
+        .from("projects")
+        .update({ spec_override: { ...buildResult.spec, targets: { ...targets, backend } } })
+        .eq("id", projectId);
+      if (error) throw new Error(`后端进度保存失败：${error.message}`);
+    };
+
+    try {
+      if (!state.projectRef) {
+        const created = await createSupabaseProject({
+          name: buildResult.spec.appName,
+          dbPassword: randomBytes(32).toString("base64url"),
+          region: typeof backend.regionHint === "string" ? backend.regionHint : undefined,
+        });
+        if (!created.projectId) {
+          return NextResponse.json({ ok: false, errors: [created.error || "创建项目级 Supabase 后端失败"] }, { status: 502 });
+        }
+        await persist({
+          projectRef: created.projectId,
+          url: created.url,
+          anonKey: created.anonKey || undefined,
+          provisionStatus: created.ok && created.anonKey ? "ddl_pending" : "keys_pending",
+        });
+        if (!created.ok || !created.anonKey) {
+          return NextResponse.json({
+            ok: false,
+            projectRef: created.projectId,
+            errors: [created.error || "读取 API key 失败"],
+            hint: "云项目已创建并已记录，稍后重试会接着完成，不会重复创建",
+          }, { status: 502 });
+        }
+      }
+
+      if (!state.anonKey && state.projectRef) {
+        const finished = await finishSupabaseProject(state.projectRef);
+        if (!finished.ok || !finished.anonKey) {
+          return NextResponse.json({
+            ok: false,
+            projectRef: state.projectRef,
+            errors: [finished.error || "读取 API key 失败"],
+            hint: "云项目已创建，稍后重试会接着完成",
+          }, { status: 502 });
+        }
+        await persist({ url: finished.url, anonKey: finished.anonKey, provisionStatus: "ddl_pending" });
+      }
+
+      const ddlResult = await runProjectDDL(state.projectRef!, ddl.fullSql);
+      await persist({ provisionStatus: ddlResult.ok ? "ready" : "ddl_failed" });
+
+      return NextResponse.json({
+        ok: ddlResult.ok,
+        tablesCreated: ddlResult.tablesCreated,
+        sqlExecuted: ddlResult.ok,
+        sqlPreview: ddl.fullSql.slice(0, 3000),
+        errors: ddlResult.ok ? [] : [`独立项目 DDL 执行失败: ${ddlResult.error}`],
+        projectRef: state.projectRef,
+        url: state.url,
+        hint: ddlResult.ok
+          ? `独立后端已就绪，已创建 ${ddlResult.tablesCreated.length} 张表`
+          : "独立后端已创建，但 DDL 未全部执行，请查看 errors 后重试（重试只重跑 DDL，不会新建云项目）。",
+      });
+    } finally {
+      await releaseProvision(projectId);
+    }
   } catch (err) {
     console.error("[POST /api/projects/[id]/provision]", err);
     return NextResponse.json(

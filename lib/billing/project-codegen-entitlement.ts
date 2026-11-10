@@ -61,14 +61,19 @@ export async function recordProjectCodegenUsage(
   amount = 1,
 ): Promise<void> {
   if (amount <= 0) return;
-  if (entitlement.workspaceId) {
-    await recordUsage(entitlement.workspaceId, "codegen", amount);
-    return;
-  }
-  const ownerId = entitlement.ownerId;
-  if (!ownerId) return;
-  for (let i = 0; i < amount; i++) {
-    await incrementUsage(ownerId, "codegen");
+  // 生成已经做完了：记账失败只记日志，不能让成功的生成返回 500、用户重试又生成一次
+  try {
+    if (entitlement.workspaceId) {
+      await recordUsage(entitlement.workspaceId, "codegen", amount);
+      return;
+    }
+    const ownerId = entitlement.ownerId;
+    if (!ownerId) return;
+    for (let i = 0; i < amount; i++) {
+      await incrementUsage(ownerId, "codegen");
+    }
+  } catch (error) {
+    console.warn("[codegen] 记录生成用量失败：", error instanceof Error ? error.message : String(error));
   }
 }
 

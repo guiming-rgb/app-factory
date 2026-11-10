@@ -78,37 +78,19 @@ export async function prepareProjectWorkflow(
     throw new Error(WORKFLOW_ERROR_COMPLETED_SKIP);
   }
 
-  // 清理旧的 agent_runs / usage_logs（仅失败或强制重新生成时）
-  if (
-    project.status === "failed" ||
-    (project.status === "completed" && forceRegenerate)
-  ) {
-    const { error: deleteError } = await getSupabaseAdmin()
-      .from("agent_runs")
-      .delete()
-      .eq("project_id", projectId);
-
-    if (deleteError) {
-      throw new Error(`清理旧 Agent 记录失败：${deleteError.message}`);
-    }
-
-    await deleteUsageLogsForProject(projectId);
-  }
-
-  // ✅ TOCTOU 防竞态：使用条件 UPDATE，仅允许 pending/failed/completed 状态转换到 running
-  // 如果状态已变为 running（被并发请求抢占），affected rows 为 0
-  const allowedPreviousStatuses = ["pending", "failed", "completed"];
+  // ✅ 先用条件 UPDATE 抢到执行权（只允许从读到的那个状态转成 running），再清理旧记录。
+  // 以前先删旧 agent_runs / usage_logs 再抢占：抢占失败或被并发请求抢走时数据已经删了，
+  // 还可能删掉抢到的那个请求刚写入的在途记录
   // { count: 'exact' } 必须传，否则 updatedCount 恒为 null
   const { error: updateError, count: updatedCount } = await getSupabaseAdmin()
     .from("projects")
     .update({
       status: "running",
-      final_report: null,
       error_message: null,
       updated_at: new Date().toISOString()
     }, { count: 'exact' })
     .eq("id", projectId)
-    .in("status", allowedPreviousStatuses);
+    .eq("status", project.status);
 
   if (updateError) {
     throw new Error(`更新项目状态失败：${updateError.message}`);
@@ -129,6 +111,35 @@ export async function prepareProjectWorkflow(
       throw new Error(WORKFLOW_ERROR_ALREADY_RUNNING);
     }
     throw new Error("项目状态已变更，请刷新后重试");
+  }
+
+  // 抢到之后才清理旧的 agent_runs / usage_logs（仅失败或强制重新生成时）；清理失败把状态还原
+  if (project.status === "failed" || project.status === "completed") {
+    try {
+      const { error: deleteError } = await getSupabaseAdmin()
+        .from("agent_runs")
+        .delete()
+        .eq("project_id", projectId);
+      if (deleteError) {
+        throw new Error(`清理旧 Agent 记录失败：${deleteError.message}`);
+      }
+      await deleteUsageLogsForProject(projectId);
+    } catch (cleanupError) {
+      await getSupabaseAdmin()
+        .from("projects")
+        .update({ status: project.status, updated_at: new Date().toISOString() })
+        .eq("id", projectId)
+        .eq("status", "running");
+      throw cleanupError;
+    }
+  }
+
+  const { error: resetError } = await getSupabaseAdmin()
+    .from("projects")
+    .update({ final_report: null })
+    .eq("id", projectId);
+  if (resetError) {
+    throw new Error(`清空旧报告失败：${resetError.message}`);
   }
 
   return { projectId };
@@ -545,17 +556,7 @@ ${skillsBlock}`
     });
     const durationMs = Date.now() - llmStartedAt;
 
-    await insertUsageLog({
-      projectId,
-      agentRunId: run.id,
-      agentCode: agent.code,
-      durationMs,
-      promptTokens: llmResult.usage.promptTokens,
-      completionTokens: llmResult.usage.completionTokens,
-      totalTokens: llmResult.usage.totalTokens,
-      modelName: llmResult.model,
-    });
-
+    // 先把输出落库标记完成，再记用量：以前先记用量，完成状态写失败后重试会再调一次模型、再记一条
     const { error: completeRunError } = await getSupabaseAdmin()
       .from("agent_runs")
       .update({
@@ -566,6 +567,22 @@ ${skillsBlock}`
       .eq("id", run.id);
     if (completeRunError) {
       throw new Error(`更新 Agent 完成状态失败：${completeRunError.message}`);
+    }
+
+    // 用量记录失败不能把已完成的 Agent 改成失败
+    try {
+      await insertUsageLog({
+        projectId,
+        agentRunId: run.id,
+        agentCode: agent.code,
+        durationMs,
+        promptTokens: llmResult.usage.promptTokens,
+        completionTokens: llmResult.usage.completionTokens,
+        totalTokens: llmResult.usage.totalTokens,
+        modelName: llmResult.model,
+      });
+    } catch (usageError) {
+      console.warn("[workflow] 用量记录失败：", getErrorMessage(usageError));
     }
 
     return { agentCode, status: "completed" };

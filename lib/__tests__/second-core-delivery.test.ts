@@ -4,7 +4,8 @@ import { NextRequest, NextResponse } from "next/server";
 const mocks = vi.hoisted(() => ({
   fetchProjectWithAccess: vi.fn(),
   resolveSpecForCodegen: vi.fn(),
-  provisionSupabaseBackend: vi.fn(),
+  createSupabaseProject: vi.fn(),
+  runProjectDDL: vi.fn(),
   requireProjectOwner: vi.fn(),
   checkProjectCodegenEntitlement: vi.fn(),
   recordProjectCodegenUsage: vi.fn(),
@@ -33,8 +34,14 @@ vi.mock("@/lib/app-spec/resolve-spec", () => ({
 vi.mock("@/lib/app-spec/generate-ddl", () => ({
   generateCreateTableDDL: vi.fn(() => ({ fullSql: "CREATE TABLE effective();" })),
 }));
+vi.mock("@/lib/supabase/provision-lock", () => ({
+  claimProvision: async () => true,
+  releaseProvision: async () => undefined,
+}));
 vi.mock("@/lib/supabase/provision", () => ({
-  provisionSupabaseBackend: mocks.provisionSupabaseBackend,
+  createSupabaseProject: mocks.createSupabaseProject,
+  finishSupabaseProject: vi.fn(),
+  runProjectDDL: mocks.runProjectDDL,
 }));
 vi.mock("@/lib/auth/api-user", () => ({
   getApiUser: mocks.getApiUser,
@@ -70,7 +77,7 @@ describe("第二批核心交付修复", () => {
     mocks.requireProjectOwner.mockResolvedValue({
       user: { id: "u1" },
       project: { id: "p1" },
-      supabase: {},
+      supabase: { from: () => ({ update: () => ({ eq: async () => ({ error: null }) }) }) },
     });
     mocks.checkProjectCodegenEntitlement.mockResolvedValue({
       allowed: true,
@@ -92,12 +99,10 @@ describe("第二批核心交付修复", () => {
       spec: { appName: "effective" },
       source: "user-edited",
     });
-    mocks.provisionSupabaseBackend.mockResolvedValue({
-      ok: true,
-      tablesCreated: ["effective"],
-      sqlExecuted: true,
-      errors: [],
+    mocks.createSupabaseProject.mockResolvedValue({
+      ok: true, projectId: "ref1", url: "https://ref1.supabase.co", anonKey: "anon",
     });
+    mocks.runProjectDDL.mockResolvedValue({ ok: true, tablesCreated: ["effective"] });
 
     const { POST } = await import("@/app/api/projects/[id]/provision/route");
     const response = await POST(

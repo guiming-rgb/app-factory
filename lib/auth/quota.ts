@@ -130,6 +130,13 @@ export async function tryConsumeQuota(
   }
 }
 
+/** 预扣的配额没用上（建项目、生成失败）时还回去；退还失败只记日志 */
+export async function refundQuota(userId: string, type: "project" | "codegen"): Promise<void> {
+  const rpcName = type === "project" ? "refund_projects_used" : "refund_codegen_used";
+  const { error } = await getSupabaseAdmin().rpc(rpcName, { uid: userId });
+  if (error) console.warn(`[quota] ${rpcName} 失败：`, error.message);
+}
+
 /** 旧版两步检查（RPC 不可用时的降级方案，存在 TOCTOU 窗口） */
 async function checkQuotaLegacy(userId: string, type: "project" | "codegen"): Promise<{ ok: boolean; message?: string }> {
   const quota = await getUserQuota(userId);

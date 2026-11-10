@@ -136,6 +136,11 @@ export async function POST(req: NextRequest) {
 
     if (error) {
       console.error("[POST /api/projects]", error.message);
+      // 配额已经预扣，项目没建成就还回去
+      if (user) {
+        const { refundQuota } = await import("@/lib/auth/quota");
+        await refundQuota(user.id, "project");
+      }
       return NextResponse.json({ error: "创建项目失败，请稍后重试" }, { status: 500 });
     }
 

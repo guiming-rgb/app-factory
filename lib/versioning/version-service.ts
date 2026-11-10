@@ -242,11 +242,8 @@ export async function restoreVersion(
 
   const spec = oldVersion.spec as AppSpec;
 
-  // 2. Save the restored spec as a new version
-  const changelog = `从 v${oldVersion.versionNumber} 还原`;
-  const newVersion = await saveSpecVersion(projectId, oldVersion.spec, userId, changelog);
-
-  // 3. Update the project's spec_override
+  // 2. 先改项目（真正生效的 spec），再记历史：以前先插版本再改项目，第二步失败时历史显示已还原、
+  //    项目其实没变，重试还会再插一条
   const { error: updateError } = await supabase
     .from("projects")
     .update({
@@ -256,7 +253,15 @@ export async function restoreVersion(
     .eq("id", projectId);
 
   if (updateError) {
-    throw new Error(`还原版本成功但更新项目 spec 失败：${updateError.message}`);
+    throw new Error(`还原版本失败：${updateError.message}`);
+  }
+
+  // 3. Save the restored spec as a new version
+  const changelog = `从 v${oldVersion.versionNumber} 还原`;
+  try {
+    await saveSpecVersion(projectId, oldVersion.spec, userId, changelog);
+  } catch (versionError) {
+    throw new Error(`已还原，但版本历史没记上：${versionError instanceof Error ? versionError.message : String(versionError)}`);
   }
 
   return spec;

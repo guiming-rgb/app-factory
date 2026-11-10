@@ -102,36 +102,11 @@ export async function createSupabaseProject(input: {
       database?: { host: string };
     };
 
-    // 等待项目就绪，避免刚创建就读取 key/执行 SQL 的竞态。
-    for (let attempt = 0; attempt < 30; attempt += 1) {
-      const statusRes = await fetch(
-        `https://api.supabase.com/v1/projects/${project.id}`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-      if (statusRes.ok) {
-        const status = (await statusRes.json()) as { status?: string };
-        if (status.status === "ACTIVE_HEALTHY") break;
-      }
-      if (attempt === 29) {
-        return { ok: false, error: "Supabase 项目创建成功，但等待就绪超时" };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
-
-    // 获取 API keys
-    const keysRes = await fetch(
-      `https://api.supabase.com/v1/projects/${project.id}/api-keys`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-
-    let anonKey = "";
-    if (keysRes.ok) {
-      const keys = (await keysRes.json()) as Array<{ name: string; api_key: string }>;
-      const anon = keys.find((k) => k.name === "anon");
-      if (anon) anonKey = anon.api_key;
-    }
-
+    // 项目已经建好：后面等就绪、取 key 失败也要把 projectId 带回去，调用方记下来，重试时接着做，不再新建
     const url = `https://${project.id}.supabase.co`;
+    const finished = await finishProject(token, project.id);
+    if (!finished.ok) return { ok: false, projectId: project.id, url, error: finished.error };
+    const anonKey = finished.anonKey;
 
     return {
       ok: true,
@@ -142,6 +117,50 @@ export async function createSupabaseProject(input: {
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "创建 Supabase 项目失败" };
   }
+}
+
+/** 等项目就绪（避免刚创建就读 key、执行 SQL 的竞态），再取 anon key */
+async function finishProject(token: string, projectId: string): Promise<{ ok: true; anonKey: string } | { ok: false; error: string }> {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const statusRes = await fetch(
+      `https://api.supabase.com/v1/projects/${projectId}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (statusRes.ok) {
+      const status = (await statusRes.json()) as { status?: string };
+      if (status.status === "ACTIVE_HEALTHY") break;
+    }
+    if (attempt === 29) return { ok: false, error: "Supabase 项目已创建，但等待就绪超时，请稍后重试" };
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  const keysRes = await fetch(
+    `https://api.supabase.com/v1/projects/${projectId}/api-keys`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (keysRes.ok) {
+    const keys = (await keysRes.json()) as Array<{ name: string; api_key: string }>;
+    const anon = keys.find((k) => k.name === "anon");
+    if (anon?.api_key) return { ok: true, anonKey: anon.api_key };
+  }
+  return { ok: false, error: "Supabase 项目已创建，但读取 API key 失败，请稍后重试" };
+}
+
+/** 已建好但没拿到 key 的项目：重试时接着等就绪、取 key */
+export async function finishSupabaseProject(projectRef: string): Promise<{ ok: boolean; url: string; anonKey?: string; error?: string }> {
+  const token = process.env.SUPABASE_ACCESS_TOKEN?.trim();
+  const url = `https://${projectRef}.supabase.co`;
+  if (!token) return { ok: false, url, error: "缺少 SUPABASE_ACCESS_TOKEN" };
+  const finished = await finishProject(token, projectRef);
+  return finished.ok ? { ok: true, url, anonKey: finished.anonKey } : { ok: false, url, error: finished.error };
+}
+
+/** 在已有项目上执行（或重跑）DDL；生成的 DDL 建表用 if not exists、策略先 drop 再建，可重复执行 */
+export async function runProjectDDL(projectRef: string, sql: string): Promise<{ ok: boolean; tablesCreated: string[]; error?: string }> {
+  const result = await executeManagedProjectDDL(projectRef, sql);
+  const tablesCreated = result.ok
+    ? [...sql.matchAll(/create table if not exists (\w+)/gi)].map((match) => match[1])
+    : [];
+  return { ok: result.ok, tablesCreated, error: result.error };
 }
 
 async function executeManagedProjectDDL(

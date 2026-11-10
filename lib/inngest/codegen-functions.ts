@@ -71,9 +71,9 @@ function createCodegenFunction(cfg: (typeof CODECONFIG)[number]) {
       id: cfg.fnId,
       name: cfg.fnName,
       concurrency: { limit: 3 },
-      // 重试 3 次处理瞬时错误（可通过 CODEGEN_INNGEST_RETRIES 环境变量覆盖）
-      retries: (Number(process.env.CODEGEN_INNGEST_RETRIES ?? "3") || 3) as
-        | 0 | 1 | 2 | 3 | 4 | 5,
+      // 不重试：执行器失败时已经把 run 记为 failed，重试进入 preFlight 只会撞「状态转换无效」。
+      // 这条异步链路目前没有调用方，第 3 步接入时再设计可重试的步骤（以及 queued 的过期阈值）
+      retries: 0,
       triggers: [{ event: cfg.event }],
       onFailure: ({ event, error }) => handleCodegenFailure({ event, error }),
     },
