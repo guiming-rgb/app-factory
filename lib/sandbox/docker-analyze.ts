@@ -54,17 +54,37 @@ function isRetryableAnalyzeError(message: string): boolean {
   return /ETIMEDOUT|timed out|timeout|ECONNRESET|spawnSync/i.test(message);
 }
 
+/**
+ * Docker 自身的故障（daemon 连不上、镜像拉不下来、挂载失败、超时被杀）：不是代码问题，
+ * 不能当成 analyze 失败交给 AI 改代码。dart analyze 真报错时输出里有「error - 文件.dart:行」
+ */
+export function isDockerInfraError(message: string): boolean {
+  if (/\berror - \S+\.dart:\d+/.test(message)) return false;
+  return /Cannot connect to the Docker daemon|Error response from daemon|Unable to find image|pull access denied|invalid mount|no space left on device|ETIMEDOUT|timed out|SIGTERM|SIGKILL|spawnSync docker/i.test(message);
+}
+
+/** 生成的分析命令：结束后把工程目录还给宿主用户，否则 Linux 上 root 写的 .dart_tool 删不掉 */
+export function dockerAnalyzeCommand(): string {
+  const owner = typeof process.getuid === "function" && typeof process.getgid === "function"
+    ? `${process.getuid()}:${process.getgid()}`
+    : "";
+  return owner
+    ? `flutter pub get && dart analyze; code=$?; chown -R ${owner} /workspace 2>/dev/null; exit $code`
+    : "flutter pub get && dart analyze";
+}
+
 function runDockerAnalyzeOnce(options: {
   outDir: string;
   image: string;
   timeoutMs: number;
 }): { ok: true; output: string } | { ok: false; message: string } {
   const mount = `${options.outDir}:/workspace`;
-  const analyzeCmd = "flutter pub get && dart analyze";
+  // --init 让容器里的进程能收到终止信号；超时时按名字强删容器，不留在后台继续跑
+  const name = `app-factory-analyze-${process.pid}-${Date.now()}`;
 
   try {
     const output = execSync(
-      `docker run --rm -v "${mount}" -w /workspace ${options.image} bash -lc ${JSON.stringify(analyzeCmd)}`,
+      `docker run --rm --init --name ${name} -v "${mount}" -w /workspace ${options.image} bash -lc ${JSON.stringify(dockerAnalyzeCommand())}`,
       {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
@@ -73,7 +93,15 @@ function runDockerAnalyzeOnce(options: {
     );
     return { ok: true, output: output.slice(-2000) };
   } catch (err: unknown) {
-    return { ok: false, message: captureExecError(err) };
+    const message = captureExecError(err);
+    if (isDockerInfraError(message)) {
+      try {
+        execSync(`docker rm -f ${name}`, { stdio: "ignore", timeout: 30_000 });
+      } catch {
+        /* 容器已经退出 */
+      }
+    }
+    return { ok: false, message };
   }
 }
 
@@ -99,9 +127,10 @@ export function runDockerFlutterAnalyze(options: {
   try {
     ensureDockerImage({ image });
   } catch (err: unknown) {
+    // 镜像都没有：环境问题，按「未验证」处理，不进 AI 修错
     return {
-      status: "failed",
-      reason: "Docker 镜像不可用",
+      status: "skipped",
+      reason: "Docker 环境故障：镜像不可用，未执行 dart analyze",
       output: captureExecError(err),
       attempts: 1
     };
@@ -130,6 +159,15 @@ export function runDockerFlutterAnalyze(options: {
       `[runDockerFlutterAnalyze] attempt ${attempt}/${maxAttempts} retryable error, wait ${delaySec}s`
     );
     execSync(`sleep ${delaySec}`, { stdio: "ignore" });
+  }
+
+  if (isDockerInfraError(lastMessage)) {
+    return {
+      status: "skipped",
+      reason: "Docker 环境故障，未执行 dart analyze",
+      output: lastMessage,
+      attempts: attemptsUsed
+    };
   }
 
   return {

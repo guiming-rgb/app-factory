@@ -111,7 +111,10 @@ interface RetryConfig {
  * - finish_reason "length"（截断 — 增加 max_tokens 后重试）
  * - 不可重试：content_filter、认证错误 (401/403)、参数错误 (400)
  */
-function isRetryableError(err: unknown): boolean {
+export function isRetryableError(err: unknown): boolean {
+  // 连不上、超时（SDK 的超时错误信息是「Request timed out.」，没有 timeout 字样，也没有状态码）
+  const ConnectionError = (OpenAI as { APIConnectionError?: new (...args: never[]) => Error }).APIConnectionError;
+  if (typeof ConnectionError === "function" && err instanceof ConnectionError) return true;
   if (err instanceof OpenAI.APIError) {
     // 限流
     if (err.status === 429) return true;
@@ -126,6 +129,7 @@ function isRetryableError(err: unknown): boolean {
   const lower = msg.toLowerCase();
   return (
     lower.includes("timeout") ||
+    lower.includes("timed out") ||
     lower.includes("econnrefused") ||
     lower.includes("econnreset") ||
     lower.includes("socket") ||

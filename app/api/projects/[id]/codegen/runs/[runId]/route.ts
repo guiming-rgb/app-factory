@@ -26,8 +26,13 @@ export async function GET(
       return NextResponse.json({ error: "codegen 记录不存在" }, { status: 404 });
     }
 
-    await syncDesktopGhaIfNeeded(run);
-    run = (await getCodegenRun(runId)) ?? run;
+    // 桌面构建状态同步是顺带的：GitHub 出错不能让整个查询失败（刚成功的生成会被显示成失败）
+    try {
+      await syncDesktopGhaIfNeeded(run);
+      run = (await getCodegenRun(runId)) ?? run;
+    } catch (syncError) {
+      console.warn("[codegen/runs] 同步桌面构建状态失败：", syncError instanceof Error ? syncError.message : String(syncError));
+    }
 
     const enriched = await enrichCodegenRun(run, projectId);
 

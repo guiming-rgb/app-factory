@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CodegenRun } from "@/components/hooks/useCodegenRuns";
 import { classifyCodegenFailure } from "@/lib/codegen/format-run-quality";
+import { generateAllErrorMessage } from "@/lib/codegen/generate-all-message";
 
 const SPEC_QUALITY_WARN = 60;
 type CodegenTarget = "flutter" | "wechat" | "harmony";
@@ -112,9 +113,10 @@ export function useCodegenActions(projectId: string) {
   ) {
     setSyncProgress("并行生成三平台代码（各约 10–30 秒）…");
     return fetch(`/api/projects/${projectId}/codegen/generate-all`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targets }) })
-      .then(r => r.json()).then(d => {
-        if (d.ok) showSuccess("三栈并行生成完成");
-        else setError(d.errors?.map((e: { target: string; error: string }) => `${e.target}: ${e.error}`).join(" · ") ?? "并行生成失败");
+      .then(async (r) => ({ status: r.status, ok: r.ok, body: await r.json().catch(() => ({})) }))
+      .then(({ status, ok, body }) => {
+        if (ok && (body as { ok?: boolean }).ok) showSuccess("三栈并行生成完成");
+        else setError(generateAllErrorMessage(status, body));
       }).catch(e => setError(e.message))
       .finally(() => { setSyncProgress(null); void fetchRuns(); });
   }

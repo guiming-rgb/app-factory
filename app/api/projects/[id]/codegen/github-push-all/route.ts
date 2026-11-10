@@ -11,6 +11,9 @@ import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import { isGitHubPushConfigured } from "@/lib/github/push-token";
 import { pushCodegenRunToGitHub } from "@/lib/github/push-codegen-run";
 
+// 请求里同步跑完整生成或推送，和单平台生成路由一样给足 300 秒；平台中途掐断会留下一直 running 的记录
+export const maxDuration = 300;
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 

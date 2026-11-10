@@ -1,5 +1,17 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
 
+
+/** GitHub 请求超时（以前没有超时，GitHub 卡住时请求一直挂着） */
+const GITHUB_TIMEOUT_MS = 15_000;
+
+/** 先看状态码再解析：GitHub 出错时可能返回 HTML，直接 json() 会把解析错误当原因显示给用户 */
+export async function readGitHubJson(res: Response): Promise<unknown> {
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({})) as { error_description?: string; message?: string };
+    throw new Error(`GitHub 返回 ${res.status}${body.error_description || body.message ? `：${body.error_description ?? body.message}` : ""}`);
+  }
+  return res.json();
+}
 export type GitHubConnectionPublic = {
   connected: boolean;
   githubLogin?: string;
@@ -126,6 +138,7 @@ export async function exchangeGitHubOAuthCode(code: string): Promise<{
   }
 
   const res = await fetch("https://github.com/login/oauth/access_token", {
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     method: "POST",
     headers: {
       Accept: "application/json",
@@ -139,7 +152,7 @@ export async function exchangeGitHubOAuthCode(code: string): Promise<{
     })
   });
 
-  const data = (await res.json()) as {
+  const data = (await readGitHubJson(res)) as {
     access_token?: string;
     scope?: string;
     token_type?: string;
@@ -165,6 +178,7 @@ export async function fetchGitHubUserProfile(accessToken: string): Promise<{
   login: string;
 }> {
   const res = await fetch("https://api.github.com/user", {
+    signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     headers: {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${accessToken}`,
@@ -172,7 +186,7 @@ export async function fetchGitHubUserProfile(accessToken: string): Promise<{
     }
   });
 
-  const data = (await res.json()) as { id?: number; login?: string; message?: string };
+  const data = (await readGitHubJson(res)) as { id?: number; login?: string; message?: string };
   if (!res.ok || !data.id || !data.login) {
     throw new Error(data.message || "读取 GitHub 用户信息失败");
   }
