@@ -83,6 +83,10 @@ async function createRow(action: EntityAction, row: Record<string, Object>): Pro
   const target = EntityRegistry.byTable(action.target)
   if (target === undefined) throw new Error(`未知的数据表：${action.target}`)
   const values = resolveValues(action.values, row)
+  if (action.mergeOn.length > 0 && String(values[action.mergeOn] ?? '').trim().length === 0) {
+    // 比如没有作者的内容点「关注作者」：没有对象可记，不能都并成一条空记录
+    throw new Error('这条内容缺少关联信息，无法操作')
+  }
   if (action.mergeOn.length > 0) {
     const query = new ListQuery()
     query.whereField = action.mergeOn

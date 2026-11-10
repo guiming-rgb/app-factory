@@ -104,6 +104,23 @@ const openForm = (label: string, icon: string, screen: string, key: string): App
   to: `${screen}?${key}=$id`,
 });
 
+/** 关注作者：记作者的用户 id 和显示名，重复关注不新增 */
+const followAuthor = (idField: string, nameField: string): AppSpecAction => ({
+  label: "关注作者", kind: "create", icon: "person_add_alt", entity: "follow",
+  values: { followee_id: `$${idField}`, name: `$${nameField}` }, mergeOn: "followee_id", message: "已关注",
+});
+
+const unfollow: AppSpecAction = {
+  label: "取消关注", kind: "delete", icon: "person_remove_outlined", confirm: "确定取消关注吗？", message: "已取消关注",
+};
+
+const followEntity: Entity = { name: "follow", fields: [id, uuid("followee_id"), { ...text("name"), label: "昵称" }] };
+
+/** 「关注」页：只看关注的人的内容 */
+const followingFeed = (id: string, entity: string, authorField: string): AppSpecScreen => ({
+  id, title: "关注", type: "list", entity, within: { field: authorField, entity: "follow", value: "followee_id" },
+});
+
 const FLOWS: Record<string, TemplateFlow> = {
   ecommerce: {
     catalog: ["category", "product"],
@@ -134,12 +151,12 @@ const FLOWS: Record<string, TemplateFlow> = {
     entities: [
       { name: "comment", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
       { name: "post_like", fields: [id, uuid("post_id"), text("content")], relations: belongsTo("post") },
-      { name: "follow", fields: [id, uuid("followee_id"), { ...text("name"), label: "昵称" }] },
+      followEntity,
     ],
     screens: [
       { id: "liked_posts", title: "我的喜欢", type: "list", entity: "post_like", mine: true },
       // 只看关注的人发的动态
-      { id: "following_feed", title: "关注", type: "list", entity: "post", within: { field: "user_id", entity: "follow", value: "followee_id" } },
+      followingFeed("following_feed", "post", "user_id"),
       { id: "following", title: "我的关注", type: "list", entity: "follow" },
     ],
     then: { create_post: "feed" },
@@ -149,14 +166,9 @@ const FLOWS: Record<string, TemplateFlow> = {
         { ...saveTo("post_like", "post_id", "喜欢", { content: "$content" }), icon: "favorite_border" },
         // 转发：带着原文打开发布页，可以加上自己的话，新动态记下转发自哪条
         { label: "转发", kind: "navigate", icon: "repeat", to: "create_post?content=$content&topic_id=$topic_id&original_post_id=$id" },
-        {
-          label: "关注作者", kind: "create", icon: "person_add_alt", entity: "follow",
-          values: { followee_id: "$user_id", name: "$author_name" }, mergeOn: "followee_id", message: "已关注",
-        },
+        followAuthor("user_id", "author_name"),
       ],
-      following: [{
-        label: "取消关注", kind: "delete", icon: "person_remove_outlined", confirm: "确定取消关注吗？", message: "已取消关注",
-      }],
+      following: [unfollow],
     },
     // 点赞、评论、转发数按关联记录实时统计，不再显示从不更新的存储值
     derived: {
@@ -182,12 +194,19 @@ const FLOWS: Record<string, TemplateFlow> = {
   },
   blog: {
     catalog: ["category", "article"],
+    fields: { article: [{ ...text("author_name"), label: "作者" }] },
     entities: [
       { name: "bookmark", fields: [id, uuid("article_id"), text("title")], relations: belongsTo("article") },
+      followEntity,
+    ],
+    screens: [
+      followingFeed("following_articles", "article", "author_id"),
+      { id: "following", title: "关注的作者", type: "list", entity: "follow" },
     ],
     bind: { bookmarks: "bookmark" },
     actions: {
-      article_detail: [saveTo("bookmark", "article_id", "收藏", { title: "$title" })],
+      article_detail: [saveTo("bookmark", "article_id", "收藏", { title: "$title" }), followAuthor("author_id", "author_name")],
+      following: [unfollow],
     },
   },
   fitness: {
@@ -444,15 +463,39 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   photo_share: {
-    public: ["photo"],
+    // 点赞、收藏、评论公开，照片上的数字才是所有人的；「我的收藏」「我的点赞」只看自己的
+    public: ["photo", "photo_like", "photo_save", "photo_comment"],
     catalog: ["challenge"],
+    fields: { photo: [{ ...text("author_name"), label: "昵称" }] },
     entities: [
       { name: "photo_save", fields: [id, uuid("photo_id"), text("caption")], relations: belongsTo("photo") },
+      { name: "photo_like", fields: [id, uuid("photo_id"), text("caption")], relations: belongsTo("photo") },
+      { name: "photo_comment", fields: [id, uuid("photo_id"), text("content")], relations: belongsTo("photo") },
+      followEntity,
     ],
-    screens: [{ id: "saved_photos", title: "我的收藏", type: "list", entity: "photo_save" }],
+    screens: [
+      { id: "saved_photos", title: "我的收藏", type: "list", entity: "photo_save", mine: true },
+      { id: "liked_photos", title: "我的点赞", type: "list", entity: "photo_like", mine: true },
+      followingFeed("following_photos", "photo", "user_id"),
+      { id: "following", title: "我的关注", type: "list", entity: "follow" },
+    ],
     then: { upload: "discover" },
     actions: {
-      photo_detail: [saveTo("photo_save", "photo_id", "收藏", { caption: "$caption" })],
+      photo_detail: [
+        { ...saveTo("photo_like", "photo_id", "点赞", { caption: "$caption" }), icon: "favorite_border" },
+        saveTo("photo_save", "photo_id", "收藏", { caption: "$caption" }),
+        openForm("评论", "chat_bubble_outline", "new:photo_comment", "photo_id"),
+        followAuthor("user_id", "author_name"),
+      ],
+      following: [unfollow],
+    },
+    // 点赞、评论、收藏数按关联记录实时统计，不再显示从不更新的存储值
+    derived: {
+      photo: [
+        { field: "likes", label: "点赞", terms: [{ entity: "photo_like", match: { photo_id: "id" } }] },
+        { field: "comments", label: "评论", terms: [{ entity: "photo_comment", match: { photo_id: "id" } }] },
+        { field: "saves", label: "收藏", terms: [{ entity: "photo_save", match: { photo_id: "id" } }] },
+      ],
     },
   },
   dating: {

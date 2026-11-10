@@ -128,7 +128,8 @@ const ENTITY_LABELS: Record<string, string> = {
   user_profile: "用户", game: "游戏", game_score: "成绩", match_record: "对战记录",
   payment_method: "支付方式", post_like: "喜欢", bookmark: "收藏", favorite: "收藏",
   watch_record: "观看历史", facility_booking: "设施预约", attendance: "签到记录",
-  followed_team: "关注", photo_save: "收藏", achievement: "成就", reminder: "提醒", follow: "关注"
+  followed_team: "关注", photo_save: "收藏", achievement: "成就", reminder: "提醒", follow: "关注",
+  photo_like: "点赞", photo_comment: "评论"
 };
 
 const ICON_RULES: Array<[RegExp, string]> = [
@@ -501,6 +502,9 @@ function seedValue(field: PresentedField, entity: PresentedEntity, index: number
   if (field.name === "id") return `seed-${entity.table}-${index}`;
   // 公开内容的演示行算演示用户发的，本机模式下点喜欢、关注作者才有对象
   if (/^(owner_id|user_id)$/.test(field.name)) return entity.public ? `seed-user-${index + 1}` : null;
+  // 目录里的文章由 3 位演示作者写，关注一位能看到他的多篇
+  if (field.name === "author_id") return `seed-user-${(index % 3) + 1}`;
+  if (field.name === "author_name") return entity.public ? `${field.label} ${index + 1}` : `${field.label} ${(index % 3) + 1}`;
   const order = index + 1;
   const image = `https://picsum.photos/seed/${entity.table}${index}/600/400`;
   if (field.name === "latitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][0];

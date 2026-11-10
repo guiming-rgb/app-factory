@@ -136,6 +136,10 @@ Future<void> _createRow(EntityAction action, Map<String, dynamic> row) async {
   if (target == null) throw StateError("未知的数据表：${action.target}");
   final values = _resolveAll(action.values, row);
   final mergeOn = action.mergeOn;
+  if (mergeOn != null && "${values[mergeOn] ?? ""}".trim().isEmpty) {
+    // 比如没有作者的内容点「关注作者」：没有对象可记，不能都并成一条空记录
+    throw StateError("这条内容缺少关联信息，无法操作");
+  }
   if (mergeOn != null) {
     final existing = await AppRepository.list(
       target,

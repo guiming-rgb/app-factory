@@ -79,6 +79,11 @@ async function createRow(action, row) {
   const target = store.byTable(action.target);
   if (!target) throw new Error(`未知的数据表：${action.target}`);
   const values = resolveAll(action.values, row);
+  const key = action.mergeOn ? values[action.mergeOn] : "";
+  if (action.mergeOn && (key === null || key === undefined || String(key).trim() === "")) {
+    // 比如没有作者的内容点「关注作者」：没有对象可记，不能都并成一条空记录
+    throw new Error("这条内容缺少关联信息，无法操作");
+  }
   if (action.mergeOn) {
     const existing = await store.list(target, { where: { [action.mergeOn]: values[action.mergeOn] }, limit: 1 });
     if (existing.length > 0) {
