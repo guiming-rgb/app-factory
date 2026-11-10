@@ -15,6 +15,11 @@ export type QuotaInfo = {
   canRunCodegen: boolean;
 };
 
+/** 各档位的个人额度；付费后由订阅同步写进 user_quotas */
+export function tierLimits(tier: "free" | "pro" | "enterprise"): { projects: number; codegen: number; storage: number } {
+  return TIER_CONFIGS[tier] ?? TIER_CONFIGS.free;
+}
+
 const TIER_CONFIGS = {
   free: { projects: 3, codegen: 10, storage: 100 },
   pro: { projects: 50, codegen: 500, storage: 5000 },
@@ -109,9 +114,14 @@ export async function tryConsumeQuota(
       return await checkQuotaLegacy(userId, type);
     }
     if (!allowed) {
+      // 按实际档位和用量提示，不再写死免费版的数字
       const label = type === "project" ? "项目" : "代码生成";
-      const limit = type === "project" ? 3 : 10;
-      return { ok: false, message: `免费版${label}配额已用完（${limit}/${limit}）。升级 Pro 解锁更多。` };
+      const quota = await getUserQuota(userId).catch(() => null);
+      if (!quota) return { ok: false, message: `${label}配额已用完。` };
+      const used = type === "project" ? quota.projectsUsed : quota.codegenUsed;
+      const limit = type === "project" ? quota.projectsLimit : quota.codegenLimit;
+      const upgrade = quota.tier === "free" ? "升级 Pro 解锁更多。" : "";
+      return { ok: false, message: `${label}配额已用完（${used}/${limit}）。${upgrade}` };
     }
     return { ok: true };
   } catch (err) {

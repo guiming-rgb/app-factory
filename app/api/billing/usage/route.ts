@@ -22,6 +22,7 @@ import {
   recordUsage,
   getSubscription,
   getPlanById,
+  effectivePlanId,
   type UsageMetric,
 } from "@/lib/billing/subscription-service";
 import { createComponentLogger } from "@/lib/logger";
@@ -55,11 +56,14 @@ export async function GET(req: NextRequest) {
       getSubscription(workspaceId),
     ]);
 
-    const plan = getPlanById(subscription?.planId ?? "free");
+    // 未付款、已取消的订阅按免费显示和计算额度
+    const planId = effectivePlanId(subscription);
+    const plan = getPlanById(planId);
 
     return NextResponse.json({
       ...report,
-      planId: subscription?.planId ?? "free",
+      planId,
+      subscriptionStatus: subscription?.status ?? "active",
       tier: plan?.tier ?? "free",
       limits: plan?.limits ?? {
         projects: 3,

@@ -118,6 +118,13 @@ export async function POST(req: NextRequest) {
     const message = error instanceof Error ? error.message : "Unknown error";
     log.error({ error: message }, "[billing] Failed to create subscription");
 
+    if (message.includes("already has an active subscription")) {
+      return NextResponse.json(
+        { error: "工作区已有生效中的付费订阅，请在账单页更改套餐或管理订阅" },
+        { status: 409 },
+      );
+    }
+
     // 区分预期错误和意外错误
     if (
       message.includes("not found") ||

@@ -20,6 +20,7 @@ export {
   type SubscriptionStatus, type WorkspaceSubscription,
   createSubscription, getSubscription, cancelSubscription,
   resumeSubscription, changePlan, isFeatureEnabled,
+  effectivePlanId, LIVE_SUBSCRIPTION_STATUSES,
 } from "./subscriptions";
 
 export {

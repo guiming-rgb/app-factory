@@ -66,6 +66,14 @@ function mapRowToWorkspaceSubscription(row: Record<string, any>): WorkspaceSubsc
   };
 }
 
+/** 这些状态下订阅算有效（past_due 是扣款失败后的宽限期）；未付款、已取消、已过期一律按免费 */
+export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
+
+/** 实际生效的套餐：订阅有效才用订阅里的套餐，否则按免费（以前未付款的 incomplete 行也按目标套餐给额度） */
+export function effectivePlanId(sub: Pick<WorkspaceSubscription, "planId" | "status"> | null | undefined): string {
+  return sub && LIVE_SUBSCRIPTION_STATUSES.has(sub.status) ? sub.planId : "free";
+}
+
 async function getOrCreateStripeCustomer(workspaceId: string, workspaceName: string): Promise<string> {
   const supabase = getSupabaseAdmin();
   const { data: existingSub } = await supabase
@@ -134,6 +142,12 @@ export async function createSubscription(
   if (!plan) throw new Error(`Invalid plan: ${planId}`);
   if (plan.tier === "free") return { checkoutUrl: "", subscriptionId: await upsertFreeSubscription(workspaceId) };
 
+  // 已有有效的付费订阅：再走一次 Checkout 会多出一份订阅、重复扣费。改套餐走 changePlan 或账单门户
+  const current = await getSubscription(workspaceId);
+  if (current?.stripeSubscriptionId && current.planId !== "free" && LIVE_SUBSCRIPTION_STATUSES.has(current.status)) {
+    throw new Error("Workspace already has an active subscription");
+  }
+
   if (!isStripeConfigured()) {
     throw new Error(
       "Stripe is not configured. Paid subscriptions require STRIPE_SECRET_KEY.",
@@ -154,14 +168,15 @@ export async function createSubscription(
   });
   if (!session.url) throw new Error("[billing] Stripe checkout session created without URL");
 
+  // 付款前不写套餐和订阅 ID：等 webhook 收到 checkout.session.completed 再落地。
+  // 以前这里先写成目标套餐（未付款也拿到额度），还把已有订阅的 ID 覆盖成空、旧订阅脱钩。
+  // 只记下 Stripe 客户，免得每次放弃付款都新建一个客户
   const { data: subRecord, error: insertError } = await supabase
     .from("workspace_subscriptions").upsert(
-      { workspace_id: workspaceId, plan_id: planId, status: "incomplete",
-        stripe_subscription_id: typeof session.subscription === "string" ? session.subscription : session.subscription?.id ?? null,
-        stripe_customer_id: stripeCustomerId },
+      { workspace_id: workspaceId, stripe_customer_id: stripeCustomerId },
       { onConflict: "workspace_id" },
     ).select("id").single();
-  if (insertError) log.error({ workspaceId, error: insertError }, "Failed to create subscription record");
+  if (insertError) log.error({ workspaceId, error: insertError }, "Failed to save Stripe customer");
 
   return { checkoutUrl: session.url, subscriptionId: subRecord?.id ?? workspaceId };
 }
@@ -224,7 +239,7 @@ export async function changePlan(workspaceId: string, newPlanId: string): Promis
 
 export async function isFeatureEnabled(workspaceId: string, feature: string): Promise<boolean> {
   const sub = await getSubscription(workspaceId);
-  const plan = getPlanById(sub?.planId ?? "free");
+  const plan = getPlanById(effectivePlanId(sub));
   if (!plan) return false;
   const planFeatureMap: Record<string, string[]> = {
     priority_queue: ["pro", "enterprise"], custom_domain: ["pro", "enterprise"],

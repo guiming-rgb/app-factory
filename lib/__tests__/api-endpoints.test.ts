@@ -1068,8 +1068,29 @@ describe("experiment assignment determinism", () => {
 describe("subscription webhook idempotency", () => {
   let handleStripeWebhook: typeof import("@/lib/billing/subscription-service").handleStripeWebhook;
 
+  /**
+   * 首次处理时 webhook 会回源取 Stripe 订阅，再依次读写 stripe_events、
+   * workspace_subscriptions、workspaces：给一个宽松的假表，只记录 upsert
+   */
+  function webhookTable(upsert: ReturnType<typeof vi.fn>) {
+    const chain: Record<string, unknown> = {};
+    chain.select = () => chain;
+    chain.eq = () => chain;
+    chain.in = () => chain;
+    chain.update = () => chain;
+    chain.upsert = upsert;
+    chain.maybeSingle = () => Promise.resolve({ data: null, error: null });
+    chain.then = (resolve: (value: unknown) => unknown) => resolve({ data: [], error: null });
+    return chain;
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    mockSupabaseFrom.mockReset();
+    mockStripeSubscriptionsRetrieve.mockReset();
   });
 
   it("相同 webhook event.id 第二次应直接返回（已处理）", async () => {
@@ -1097,41 +1118,13 @@ describe("subscription webhook idempotency", () => {
 
     mockStripeConstructEvent.mockReturnValue(mockEvent);
 
-    // === 第一次调用：新事件，未处理 ===
-    const mockEqNotProcessed = vi.fn(() => ({
-      maybeSingle: vi.fn(() =>
-        Promise.resolve({ data: null, error: null }),
-      ),
-    }));
-    const mockSelectNotProcessed = vi.fn(() => ({
-      eq: mockEqNotProcessed,
-    }));
-
-    const mockUpsertSelectSingle = vi.fn(() => ({
-      single: vi.fn(() => Promise.resolve({ data: { id: 1 }, error: null })),
-    }));
-    const mockUpsert = vi.fn(() => ({
-      select: mockUpsertSelectSingle,
-    }));
-    const mockUpdateEq = vi.fn(() => Promise.resolve({ error: null }));
-    const mockUpdate = vi.fn(() => ({
-      eq: mockUpdateEq,
-    }));
-    // upsert workspace_subscriptions (handleCheckoutCompleted 内部)
-    const mockUpsertWsSelectSingle = vi.fn(() => ({
-      single: vi.fn(() =>
-        Promise.resolve({ data: { id: "sub-1" }, error: null }),
-      ),
-    }));
-    const mockUpsertWs = vi.fn(() => ({
-      select: mockUpsertWsSelectSingle,
-    }));
-
-    mockSupabaseFrom
-      .mockReturnValueOnce({ select: mockSelectNotProcessed })  // 幂等检查
-      .mockReturnValueOnce({ upsert: mockUpsert })              // 记录 stripe_events
-      .mockReturnValueOnce({ upsert: mockUpsertWs })            // upsert workspace_subscriptions
-      .mockReturnValueOnce({ update: mockUpdate });             // 标记 processed
+    // === 第一次调用：新事件，未处理（回源取订阅后写本地）===
+    mockStripeSubscriptionsRetrieve.mockResolvedValue({
+      id: "sub_001", status: "active", customer: "cus_001",
+      metadata: { workspace_id: "ws-001", plan_id: "pro" }, items: { data: [] },
+    });
+    const mockUpsert = vi.fn(() => Promise.resolve({ error: null }));
+    mockSupabaseFrom.mockImplementation(() => webhookTable(mockUpsert));
 
     const result1 = await realHandleStripeWebhook(
       JSON.stringify(mockEvent),
@@ -1186,36 +1179,12 @@ describe("subscription webhook idempotency", () => {
       },
     });
 
-    // 第一次：事件未处理
-    const mockEqNotProcessed = vi.fn(() => ({
-      maybeSingle: vi.fn(() =>
-        Promise.resolve({ data: null, error: null }),
-      ),
-    }));
-    const mockSelectNotProcessed = vi.fn(() => ({
-      eq: mockEqNotProcessed,
-    }));
-    const mockUpsertSelect = vi.fn(() => ({
-      single: vi.fn(() => Promise.resolve({ data: { id: 1 }, error: null })),
-    }));
-    const mockUpsert = vi.fn(() => ({
-      select: mockUpsertSelect,
-    }));
-    const mockUpdateEq = vi.fn(() => Promise.resolve({ error: null }));
-    const mockUpdate = vi.fn(() => ({
-      eq: mockUpdateEq,
-    }));
-    // workspace_subscriptions update (来自 handleInvoicePaid)
-    const mockWsUpdateEq = vi.fn(() => Promise.resolve({ error: null }));
-    const mockWsUpdate = vi.fn(() => ({
-      eq: mockWsUpdateEq,
-    }));
-
-    mockSupabaseFrom
-      .mockReturnValueOnce({ select: mockSelectNotProcessed })  // 幂等检查
-      .mockReturnValueOnce({ upsert: mockUpsert })              // 记录事件
-      .mockReturnValueOnce({ update: mockWsUpdate })            // handleInvoicePaid 更新
-      .mockReturnValueOnce({ update: mockUpdate });             // 标记 processed
+    // 第一次：事件未处理（发票回源取订阅后同步本地）
+    mockStripeSubscriptionsRetrieve.mockResolvedValue({
+      id: "sub_002", status: "active", customer: "cus_002", metadata: {}, items: { data: [] },
+    });
+    const mockUpsert = vi.fn(() => Promise.resolve({ error: null }));
+    mockSupabaseFrom.mockImplementation(() => webhookTable(mockUpsert));
 
     const result1 = await realHandleStripeWebhook(
       '{"id":"evt_002","type":"invoice.paid"}',

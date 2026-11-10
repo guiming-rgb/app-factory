@@ -6,7 +6,7 @@
 // ============================================================
 
 import { getSupabaseAdmin } from "@/lib/supabase";
-import { getSubscription } from "./subscriptions";
+import { effectivePlanId, getSubscription } from "./subscriptions";
 import { HARDCODED_PLANS, getPlanById, getLimitValue } from "./pricing";
 
 export interface UsageMetrics {
@@ -33,7 +33,7 @@ function currentMonthKey(): string {
 
 export async function checkUsageLimit(workspaceId: string, metric: UsageMetric): Promise<UsageCheckResult> {
   const sub = await getSubscription(workspaceId);
-  const plan = getPlanById(sub?.planId ?? "free") ?? HARDCODED_PLANS[0];
+  const plan = getPlanById(effectivePlanId(sub)) ?? HARDCODED_PLANS[0];
   const limit = getLimitValue(plan.limits, metric);
   const current = await getCurrentUsage(workspaceId, metric);
   if (limit === -1) return { allowed: true, current, limit };

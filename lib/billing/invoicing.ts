@@ -8,8 +8,9 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createComponentLogger } from "@/lib/logger";
 import Stripe from "stripe";
-import { getSubscription } from "./subscriptions";
-import { HARDCODED_PLANS, getStripePriceId, type BillingInterval } from "./pricing";
+import { LIVE_SUBSCRIPTION_STATUSES, getSubscription } from "./subscriptions";
+import { HARDCODED_PLANS, getPlanById, getStripePriceId, type BillingInterval, type PlanTier } from "./pricing";
+import { tierLimits } from "@/lib/auth/quota";
 
 const log = createComponentLogger("billing:invoicing");
 
@@ -34,85 +35,126 @@ function assertSupabaseWrite(
 
 // ── Webhook Event Handlers ─────────────────────────────────────
 
+/** 表里允许的状态；Stripe 新出的状态（如 paused）按未付款处理，不给付费额度 */
+const STATUS_VALUES = new Set(["active", "past_due", "canceled", "trialing", "incomplete", "incomplete_expired", "unpaid"]);
+
+function toIso(seconds: unknown): string | null {
+  return typeof seconds === "number" && seconds > 0 ? new Date(seconds * 1000).toISOString() : null;
+}
+
+/** 计费周期：新版 Stripe API 挪到了订阅项上，两处都看 */
+function periodOf(subscription: any, key: "current_period_start" | "current_period_end"): string | null {
+  return toIso(subscription?.[key] ?? subscription?.items?.data?.[0]?.[key]);
+}
+
+/** 发票对应的订阅：旧版 API 在 invoice.subscription，新版在 parent.subscription_details.subscription */
+function invoiceSubscriptionId(invoice: any): string | null {
+  const id = invoice?.subscription ?? invoice?.parent?.subscription_details?.subscription;
+  return typeof id === "string" ? id : id?.id ?? null;
+}
+
+/** 按价格认套餐；认不出返回 null */
+function planFromPrice(subscription: any): string | null {
+  const priceId = subscription?.items?.data?.[0]?.price?.id;
+  if (!priceId) return null;
+  const intervals: BillingInterval[] = ["monthly", "yearly"];
+  for (const plan of HARDCODED_PLANS) {
+    for (const interval of intervals) {
+      if (getStripePriceId(plan.id, interval) === priceId) return plan.id;
+    }
+  }
+  return null;
+}
+
+const TIER_RANK: Record<PlanTier, number> = { free: 0, pro: 1, enterprise: 2 };
+
+/**
+ * 工作区付费后，所有者个人的项目、代码生成额度跟着升级；取消后回到名下仍有效的最高档，没有就是免费。
+ * 以前付款只改工作区订阅，个人额度一直按免费版的 3 个项目封顶
+ */
+async function syncOwnerTier(workspaceId: string): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  const { data: workspace, error } = await supabase.from("workspaces").select("owner_id").eq("id", workspaceId).maybeSingle();
+  assertSupabaseWrite("读取工作区", error);
+  const ownerId = workspace?.owner_id as string | undefined;
+  if (!ownerId) return;
+  const { data: owned, error: ownedError } = await supabase.from("workspaces").select("id").eq("owner_id", ownerId);
+  assertSupabaseWrite("读取名下工作区", ownedError);
+  const ids = (owned ?? []).map((row: { id: string }) => row.id);
+  let tier: PlanTier = "free";
+  if (ids.length > 0) {
+    const { data: subs, error: subsError } = await supabase.from("workspace_subscriptions").select("plan_id, status").in("workspace_id", ids);
+    assertSupabaseWrite("读取名下订阅", subsError);
+    for (const sub of subs ?? []) {
+      if (!LIVE_SUBSCRIPTION_STATUSES.has(String(sub.status))) continue;
+      const planTier = getPlanById(String(sub.plan_id))?.tier ?? "free";
+      if (TIER_RANK[planTier] > TIER_RANK[tier]) tier = planTier;
+    }
+  }
+  const limits = tierLimits(tier);
+  const { error: quotaError } = await supabase.from("user_quotas").upsert({
+    user_id: ownerId, tier,
+    projects_limit: limits.projects, codegen_limit: limits.codegen, storage_limit_mb: limits.storage,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: "user_id" });
+  assertSupabaseWrite("同步所有者额度", quotaError);
+}
+
+/**
+ * 以 Stripe 上的最新状态为准同步本地订阅。每个订阅、发票事件都回源取一次：
+ * 乱序或重试送来的旧快照不会把新状态改回去（以前取消后会被旧的 updated 事件改回 active）；
+ * 取不到订阅就抛错，事件保持未处理，Stripe 会重试（以前默认写成 active，或匹配 0 行也标记已处理）
+ */
+async function syncSubscription(subscriptionId: string, fallbackWorkspaceId?: string): Promise<void> {
+  const stripeSub = (await getStripe().subscriptions.retrieve(subscriptionId)) as any;
+  const workspaceId: string | undefined = stripeSub.metadata?.workspace_id ?? fallbackWorkspaceId;
+  const status = STATUS_VALUES.has(stripeSub.status) ? stripeSub.status as string : "unpaid";
+  const ended = status === "canceled" || status === "incomplete_expired";
+  const values = {
+    status,
+    plan_id: ended ? "free" : planFromPrice(stripeSub) ?? stripeSub.metadata?.plan_id ?? "pro",
+    stripe_subscription_id: subscriptionId,
+    stripe_customer_id: typeof stripeSub.customer === "string" ? stripeSub.customer : stripeSub.customer?.id ?? null,
+    current_period_start: periodOf(stripeSub, "current_period_start"),
+    current_period_end: periodOf(stripeSub, "current_period_end"),
+    cancel_at: toIso(stripeSub.cancel_at),
+    updated_at: new Date().toISOString(),
+  };
+  const supabase = getSupabaseAdmin();
+
+  if (!workspaceId) {
+    // 本工厂建的订阅都带 workspace_id；没有的只能按订阅 ID 找，找不到就不是本站的订阅
+    const { data, error } = await supabase.from("workspace_subscriptions").update(values).eq("stripe_subscription_id", subscriptionId).select("workspace_id");
+    assertSupabaseWrite("更新订阅状态", error);
+    if (!data || data.length === 0) {
+      log.warn({ subscriptionId }, "[billing] 订阅不属于任何工作区，跳过");
+      return;
+    }
+    await syncOwnerTier(String(data[0].workspace_id));
+    return;
+  }
+
+  const { data: local, error: readError } = await supabase.from("workspace_subscriptions")
+    .select("stripe_subscription_id, status").eq("workspace_id", workspaceId).maybeSingle();
+  assertSupabaseWrite("读取本地订阅", readError);
+  const linked = local?.stripe_subscription_id as string | null | undefined;
+  // 工作区已经关联了另一份订阅：这份已结束（迟到的旧事件），或那份仍然有效，都不覆盖
+  if (linked && linked !== subscriptionId && (!LIVE_SUBSCRIPTION_STATUSES.has(status) || LIVE_SUBSCRIPTION_STATUSES.has(String(local?.status)))) {
+    log.warn({ workspaceId, subscriptionId, linked }, "[billing] 忽略不是当前关联的订阅");
+    return;
+  }
+  const { error } = await supabase.from("workspace_subscriptions").upsert({ workspace_id: workspaceId, ...values }, { onConflict: "workspace_id" });
+  assertSupabaseWrite("写入订阅状态", error);
+  await syncOwnerTier(workspaceId);
+  log.info({ workspaceId, subscriptionId, status, planId: values.plan_id }, "[billing] Subscription synced");
+}
+
 async function handleCheckoutCompleted(session: Stripe.Checkout.Session): Promise<void> {
   const raw = session as any;
   const workspaceId = raw.metadata?.workspace_id;
-  const planId = raw.metadata?.plan_id;
-  const subId = typeof raw.subscription === "string" ? raw.subscription : raw.subscription?.id ?? raw.id;
-  if (!workspaceId || !planId) { log.warn({ sessionId: raw.id }, "Checkout without workspace_id/plan_id"); return; }
-  const customerId = typeof raw.customer === "string" ? raw.customer : raw.customer?.id;
-  const supabase = getSupabaseAdmin();
-  let periodStart: string | null = null, periodEnd: string | null = null, status: string = "active";
-  try {
-    const stripeSub = (await getStripe().subscriptions.retrieve(subId)) as any;
-    periodStart = stripeSub.current_period_start ? new Date(stripeSub.current_period_start * 1000).toISOString() : null;
-    periodEnd = stripeSub.current_period_end ? new Date(stripeSub.current_period_end * 1000).toISOString() : null;
-    status = stripeSub.status as string;
-  } catch (err) { log.warn({ subscriptionId: subId, error: err }, "Could not retrieve Stripe subscription details"); }
-  const { error } = await supabase.from("workspace_subscriptions").upsert({
-    workspace_id: workspaceId, plan_id: planId, status,
-    stripe_subscription_id: subId, stripe_customer_id: customerId ?? null,
-    current_period_start: periodStart, current_period_end: periodEnd, updated_at: new Date().toISOString(),
-  }, { onConflict: "workspace_id" });
-  assertSupabaseWrite("写入 checkout 订阅", error);
-  log.info({ workspaceId, planId, subscriptionId: subId }, "[billing] Checkout completed");
-}
-
-async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
-  const raw = invoice as any;
-  const subscriptionId = raw.subscription as string;
-  if (!subscriptionId) return;
-  const supabase = getSupabaseAdmin();
-  const updateData: Record<string, unknown> = { status: "active", updated_at: new Date().toISOString() };
-  if (raw.period_start) updateData.current_period_start = new Date(raw.period_start * 1000).toISOString();
-  if (raw.period_end) updateData.current_period_end = new Date(raw.period_end * 1000).toISOString();
-  const { error } = await supabase.from("workspace_subscriptions").update(updateData).eq("stripe_subscription_id", subscriptionId);
-  assertSupabaseWrite("更新已支付发票订阅", error);
-  log.info({ subscriptionId }, "[billing] Invoice paid");
-}
-
-async function handleInvoicePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
-  const raw = invoice as any;
-  const subscriptionId = raw.subscription as string;
-  if (!subscriptionId) return;
-  const { error } = await getSupabaseAdmin().from("workspace_subscriptions").update({ status: "past_due", updated_at: new Date().toISOString() }).eq("stripe_subscription_id", subscriptionId);
-  assertSupabaseWrite("更新逾期订阅", error);
-  log.warn({ subscriptionId }, "[billing] Invoice payment failed");
-}
-
-async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Promise<void> {
-  const raw = subscription as any;
-  const { error } = await getSupabaseAdmin().from("workspace_subscriptions").update({ status: "canceled", plan_id: "free", cancel_at: new Date().toISOString(), updated_at: new Date().toISOString() }).eq("stripe_subscription_id", raw.id);
-  assertSupabaseWrite("取消订阅", error);
-  log.info({ subscriptionId: raw.id }, "[billing] Subscription deleted");
-}
-
-async function handleSubscriptionUpdated(subscription: Stripe.Subscription): Promise<void> {
-  const raw = subscription as any;
-  const planId = raw.metadata?.plan_id ?? inferPlanFromSubscription(subscription as any);
-  const { error } = await getSupabaseAdmin().from("workspace_subscriptions").update({
-    status: raw.status, plan_id: planId,
-    current_period_start: raw.current_period_start ? new Date(raw.current_period_start * 1000).toISOString() : null,
-    current_period_end: raw.current_period_end ? new Date(raw.current_period_end * 1000).toISOString() : null,
-    cancel_at: raw.cancel_at ? new Date(raw.cancel_at * 1000).toISOString() : null,
-    updated_at: new Date().toISOString(),
-  }).eq("stripe_subscription_id", raw.id);
-  assertSupabaseWrite("更新订阅状态", error);
-  log.info({ subscriptionId: raw.id, status: raw.status, planId }, "[billing] Subscription updated");
-}
-
-function inferPlanFromSubscription(subscription: any): string {
-  try {
-    const priceId = subscription.items?.data?.[0]?.price?.id;
-    if (!priceId) return "free";
-    const intervals: BillingInterval[] = ["monthly", "yearly"];
-    for (const plan of HARDCODED_PLANS) {
-      for (const interval of intervals) {
-        if (getStripePriceId(plan.id, interval) === priceId) return plan.id;
-      }
-    }
-    return "pro";
-  } catch { return "free"; }
+  const subId = typeof raw.subscription === "string" ? raw.subscription : raw.subscription?.id;
+  if (!workspaceId || !subId) { log.warn({ sessionId: raw.id }, "Checkout without workspace_id/subscription"); return; }
+  await syncSubscription(subId, workspaceId);
 }
 
 // ── Public API ─────────────────────────────────────────────────
@@ -135,10 +177,14 @@ export async function handleStripeWebhook(rawBody: string, sig: string): Promise
   try {
     switch (event.type) {
       case "checkout.session.completed": await handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session); break;
-      case "invoice.paid": await handleInvoicePaid(event.data.object as Stripe.Invoice); break;
-      case "invoice.payment_failed": await handleInvoicePaymentFailed(event.data.object as Stripe.Invoice); break;
-      case "customer.subscription.deleted": await handleSubscriptionDeleted(event.data.object as Stripe.Subscription); break;
-      case "customer.subscription.updated": await handleSubscriptionUpdated(event.data.object as Stripe.Subscription); break;
+      case "invoice.paid":
+      case "invoice.payment_failed": {
+        const subscriptionId = invoiceSubscriptionId(event.data.object);
+        if (subscriptionId) await syncSubscription(subscriptionId);
+        break;
+      }
+      case "customer.subscription.deleted":
+      case "customer.subscription.updated": await syncSubscription((event.data.object as Stripe.Subscription).id); break;
       default: log.debug({ eventType: event.type }, "Unhandled webhook event");
     }
     const { error: markProcessedError } = await supabase.from("stripe_events").update({ processed: true }).eq("stripe_event_id", event.id);
