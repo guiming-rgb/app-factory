@@ -259,17 +259,18 @@ class _EntityListViewState extends State<EntityListView>
         parts.add(formatValue(field, row[subtitle]));
       }
     }
-    final date = _entity.dateField;
-    if (date != null && row[date] != null) {
-      final field = _entity.field(date);
-      if (field != null) parts.add(formatValue(field, row[date]));
-    }
+    // 统计值（已用、点赞数、进度）比日期重要，先放；和小程序一致
     for (final derived in _entity.derived) {
       if (derived.field != _entity.priceField) {
         parts.add(
           "${derived.label}：${EntityStatistics.displayValue(_entity, derived.field, row[derived.field])}",
         );
       }
+    }
+    final date = _entity.dateField;
+    if (date != null && row[date] != null) {
+      final field = _entity.field(date);
+      if (field != null) parts.add(formatValue(field, row[date]));
     }
     return parts.join(" · ");
   }

@@ -111,7 +111,8 @@ const FIELD_LABELS: Record<string, string> = {
   away_score: "客队比分", home_team_id: "主队", away_team_id: "客队", player_name: "玩家",
   matched_user_id: "对方", post_count: "动态数", skills: "技能", amenities: "设施",
   repeat: "重复", remaining: "剩余额度", to_account_id: "转入账户", room_id: "聊天",
-  author_name: "昵称", original_post_id: "转发自", followee_id: "关注的人"
+  author_name: "昵称", original_post_id: "转发自", followee_id: "关注的人",
+  resume_id: "简历", target: "目标", progress: "进度"
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -129,7 +130,7 @@ const ENTITY_LABELS: Record<string, string> = {
   payment_method: "支付方式", post_like: "喜欢", bookmark: "收藏", favorite: "收藏",
   watch_record: "观看历史", facility_booking: "设施预约", attendance: "签到记录",
   followed_team: "关注", photo_save: "收藏", achievement: "成就", reminder: "提醒", follow: "关注",
-  photo_like: "点赞", photo_comment: "评论"
+  photo_like: "点赞", photo_comment: "评论", resume: "简历"
 };
 
 const ICON_RULES: Array<[RegExp, string]> = [
@@ -162,7 +163,8 @@ const CHOICE_FIELD = /^(status|stage|state)$/;
 const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
 const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
-const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|follow|save|watch_record|attendance|chat|reminder/;
+// 用户自己记下的东西（训练、体测、病历、作业成绩、报修、访客、对战记录）开局为空，不放假数据
+const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|follow|save|record|attendance|chat|reminder|resume|workout|measure|homework|exam|grade|repair|visitor/;
 const FINANCIAL_USER_DATA_ENTITIES = new Set(["account", "transaction", "budget"]);
 
 /** 用户自己的收藏、购物车，不算记录的子内容 */

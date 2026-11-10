@@ -180,13 +180,24 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   crm: {
+    // 一个客户公司下有多位联系人，详情页能直接看到并添加
+    entities: [{
+      name: "contact",
+      fields: [
+        id, uuid("client_id"), { ...text("name"), label: "姓名", required: true },
+        text("position"), text("phone"), text("email"), text("note"),
+      ],
+      relations: belongsTo("client"),
+    }],
     screens: [
       { id: "pipeline", title: "销售漏斗", type: "kanban", entity: "opportunity" },
       { id: "funnel_report", title: "商机报表", type: "chart", entity: "opportunity" },
+      { id: "contact_list", title: "联系人", type: "list", entity: "contact" },
     ],
     then: { add_client: "client_list" },
     actions: {
       client_detail: [
+        openForm("添加联系人", "person_add_alt", "new:contact", "client_id"),
         openForm("添加商机", "add_chart", "new:opportunity", "client_id"),
         openForm("写跟进", "edit_note", "new:activity", "client_id"),
       ],
@@ -210,8 +221,21 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   fitness: {
-    catalog: ["course", "exercise"],
-    screens: [{ id: "course_detail", title: "课程详情", type: "detail", entity: "course" }],
+    catalog: ["course", "exercise", "achievement"],
+    // 成就：运营方设目标次数，进度按自己的训练打卡实时统计
+    entities: [{
+      name: "achievement",
+      // 说明放详情页，卡片上直接看到进度
+      fields: [
+        id, { ...text("name"), required: true }, { ...text("detail"), label: "说明" }, { name: "icon", type: "image" },
+        { ...integer("target"), label: "目标（次）" }, integer("progress"),
+      ],
+    }],
+    screens: [
+      { id: "course_detail", title: "课程详情", type: "detail", entity: "course" },
+      { id: "achievement_list", title: "成就", type: "card_grid", entity: "achievement" },
+    ],
+    derived: { achievement: [{ field: "progress", label: "已练（次）", terms: [{ entity: "workout" }] }] },
     actions: {
       course_detail: [{
         label: "完成训练打卡",
@@ -249,7 +273,17 @@ const FLOWS: Record<string, TemplateFlow> = {
   },
   recruitment: {
     catalog: ["company", "job"],
-    fields: { application: [choice("status", ["submitted", "reviewing", "interview", "rejected", "hired"])] },
+    fields: { application: [choice("status", ["submitted", "reviewing", "interview", "rejected", "hired"]), uuid("resume_id")] },
+    // 在线简历：填一次，投递时选用
+    entities: [{
+      name: "resume",
+      fields: [
+        id, { ...text("name"), label: "姓名", required: true }, text("phone"), text("email"),
+        choice("education", ["本科", "硕士", "博士", "大专", "其他"]), { ...text("experience"), label: "工作经历" },
+        { ...text("skills"), label: "技能" }, { ...text("summary"), label: "自我介绍" },
+      ],
+    }],
+    screens: [{ id: "my_resume", title: "我的简历", type: "list", entity: "resume" }],
     then: { apply: "my_applications" },
     actions: {
       job_detail: [openForm("投递简历", "send_outlined", "apply", "job_id")],
@@ -272,6 +306,8 @@ const FLOWS: Record<string, TemplateFlow> = {
     screens: [
       { id: "facility_detail", title: "设施详情", type: "detail", entity: "facility" },
       { id: "my_facility_bookings", title: "我的预约", type: "list", entity: "facility_booking" },
+      // 管家：业主建聊天、把邀请码给管家，之后直接聊
+      { id: "butler", title: "管家", type: "chat" },
     ],
     actions: {
       facility_detail: [openForm("预约", "event_available", "new:facility_booking", "facility_id")],
