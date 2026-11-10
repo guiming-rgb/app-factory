@@ -138,7 +138,7 @@ const BASE_TEMPLATES: SpecTemplate[] = [
     ], [
       {name:"city",fields:[f("id","uuid",true),f("name","string"),f("country","string"),f("latitude","float"),f("longitude","float"),f("is_current","bool")]},
       {name:"forecast",fields:[f("id","uuid",true),f("city_id","uuid"),f("date","date"),f("temp_high","int"),f("temp_low","int"),f("condition","string"),f("humidity","int"),f("wind_speed","float"),f("aqi","int")],relations:[{target:"city",type:"belongs_to"}]},
-    ],["today","forecast","city_list","profile"],["真实天气需OpenWeatherMap API"])},
+    ],["today","forecast","city_list","profile"],["天气数据来自 Open-Meteo（免费、无需 key）；小程序要在公众平台把 api.open-meteo.com 加入 request 合法域名"])},
   // 15. 体育 — 对标 懂球帝/ESPN
   { id: "sports", name: "体育赛事", description: "实时比分+赛程+积分榜+球队数据+新闻+关注", category: "内容", icon: "⚽",
     spec: base("sports","体育",[

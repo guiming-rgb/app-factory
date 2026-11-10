@@ -9,6 +9,7 @@ import {
   type SeedValue
 } from "@/lib/app-spec/entity-presentation";
 import { findCouponSetup, type CouponSetup } from "@/lib/app-spec/checkout-coupon";
+import { weatherCityEntity } from "@/lib/app-spec/weather-city";
 import { wechatPagePath } from "./emit";
 
 /**
@@ -33,6 +34,8 @@ export type WechatPageContext = {
   spec: AppSpec;
   entities: PresentedEntity[];
   cart?: CartSetup;
+  /** 天气类 App：「今日」页用真实天气接口 */
+  weatherCity?: PresentedEntity;
 };
 
 export type WechatPageFiles = { path: string; js: string; wxml: string; title: string };
@@ -75,7 +78,7 @@ function findCartSetup(spec: AppSpec, entities: PresentedEntity[]): CartSetup | 
 export function buildWechatContext(spec: AppSpec): WechatPageContext {
   const hasChat = spec.screens.some((s) => s.type === "chat");
   const entities = [...presentEntities(spec), ...(hasChat ? chatEntities() : [])];
-  return { spec, entities, cart: findCartSetup(spec, entities) };
+  return { spec, entities, cart: findCartSetup(spec, entities), weatherCity: weatherCityEntity(spec, entities) };
 }
 
 function seedLiteral(value: SeedValue): string {
@@ -406,9 +409,20 @@ export function wechatPageFiles(screen: AppSpecScreen, context: WechatPageContex
     case "game":
     case "onboarding":
       return null;
+    case "dashboard":
+      return context.weatherCity ? weatherFiles(screen, context.weatherCity) : dashboardFiles(screen, context);
     default:
       return dashboardFiles(screen, context);
   }
+}
+
+function weatherFiles(screen: AppSpecScreen, city: PresentedEntity): WechatPageFiles {
+  return {
+    path: wechatPagePath(screen.id),
+    title: screen.title,
+    wxml: include("weather"),
+    js: page("weatherPage", { entity: city.name.toLowerCase(), title: screen.title })
+  };
 }
 
 function chatFiles(screen: AppSpecScreen): WechatPageFiles {

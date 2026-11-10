@@ -6,10 +6,41 @@ import { readFileSync, existsSync } from "fs";
 import { createRequire } from "module";
 import { join } from "path";
 
+/** Open-Meteo 的真实返回格式：从今天 0 点起 7 天逐小时、7 天逐日，当前时间是本地时间 */
+function openMeteoFixture() {
+  const pad = (value) => String(value).padStart(2, "0");
+  const day = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  const hourly = { time: [], temperature_2m: [], precipitation_probability: [], weather_code: [] };
+  for (let hour = 0; hour < 7 * 24; hour++) {
+    const at = new Date(midnight.getTime() + hour * 3600000);
+    hourly.time.push(`${day(at)}T${pad(at.getHours())}:00`);
+    hourly.temperature_2m.push(10 + (hour % 12));
+    hourly.precipitation_probability.push(hour % 100);
+    hourly.weather_code.push([0, 3, 61][hour % 3]);
+  }
+  const dates = Array.from({ length: 7 }, (_, index) => day(new Date(midnight.getTime() + index * 86400000)));
+  const now = new Date();
+  return {
+    current: {
+      time: `${day(now)}T${pad(now.getHours())}:15`, temperature_2m: 18.4, relative_humidity_2m: 61,
+      apparent_temperature: 17.2, wind_speed_10m: 9.6, weather_code: 3
+    },
+    hourly,
+    daily: {
+      time: dates, temperature_2m_max: dates.map((_, index) => 20 + index),
+      temperature_2m_min: dates.map((_, index) => 10 + index), weather_code: dates.map(() => 61),
+      precipitation_sum: dates.map(() => 1.2)
+    }
+  };
+}
+
 function installRuntime(appDir) {
   const storage = new Map();
   const nav = [];
   const toasts = [];
+  const weatherCalls = [];
   // tabBar 页面只能 switchTab，navigateTo 和 redirectTo 在真机上会失败
   const appJson = JSON.parse(readFileSync(join(appDir, "app.json"), "utf8"));
   const tabs = new Set((appJson.tabBar?.list ?? []).map((tab) => tab.pagePath));
@@ -31,7 +62,13 @@ function installRuntime(appDir) {
     redirectTo: pushPage,
     switchTab: (options) => nav.push(options.url),
     navigateBack: () => nav.push("back"),
-    request: () => {
+    // 只放行天气接口，返回真实格式的数据；业务数据在本机模式不应该走网络
+    request: (options) => {
+      if (String(options.url || "").startsWith("https://api.open-meteo.com/")) {
+        weatherCalls.push(options.url);
+        options.success?.({ statusCode: 200, data: openMeteoFixture() });
+        return;
+      }
       throw new Error("本机模式不应该发网络请求");
     },
   };
@@ -41,7 +78,7 @@ function installRuntime(appDir) {
     captured = options;
   };
   const load = createRequire(join(appDir, "app.js"));
-  return { load, nav, misused, toasts, take: () => captured };
+  return { load, nav, misused, toasts, weatherCalls, take: () => captured };
 }
 
 /** 把 Page 配置变成可调用的实例，setData 支持 a[0].b 路径 */
@@ -202,6 +239,36 @@ export async function runWechatFlows(appDir) {
       if (page.data.error) errors.push(`${pagePath} 加载失败：${page.data.error}`);
     } catch (error) {
       errors.push(`${pagePath} 打开时抛错：${error.message}`);
+    }
+  }
+
+  // 天气：今日页用真实接口，显示 24 小时和 7 天，切换城市按该城市坐标重新查
+  for (const pagePath of appJson.pages) {
+    const file = join(appDir, `${pagePath}.js`);
+    if (!existsSync(file) || !readFileSync(file, "utf8").includes("weatherPage")) continue;
+    try {
+      runtime.weatherCalls.length = 0;
+      const page = await reload(pagePath, {});
+      const forecast = page.data.forecast;
+      if (page.data.error || !forecast) errors.push(`${pagePath} 天气没有加载出来：${page.data.error}`);
+      else {
+        if (forecast.hours.length !== 24 || forecast.days.length !== 7) errors.push(`${pagePath} 逐小时或 7 天预报条数不对`);
+        if (forecast.temp !== 18 || forecast.label !== "多云" || forecast.days[0].weekday !== "今天") errors.push(`${pagePath} 当前天气解析错误`);
+        const cityEntity = Object.values(schema.entities).find((entity) => entity.fields.some((field) => field.name === "latitude"));
+        const cities = (await store.list(cityEntity, { limit: 50, orderBy: "name", ascending: true }))
+          .filter((row) => row.latitude !== null && row.latitude !== undefined && row.latitude !== "" && Number.isFinite(Number(row.latitude)));
+        const second = cities[1];
+        if (page.data.cities.length < 2 || !second) errors.push(`${pagePath} 没有可切换的城市`);
+        else {
+          await page.onPickCity(event({}, 1));
+          const last = runtime.weatherCalls.at(-1) || "";
+          if (!last.includes(`latitude=${second.latitude}`) || !last.includes(`longitude=${second.longitude}`)) {
+            errors.push(`${pagePath} 切换城市后没有按该城市坐标查天气`);
+          }
+        }
+      }
+    } catch (error) {
+      errors.push(`${pagePath} 天气流程抛错：${error.message}`);
     }
   }
 

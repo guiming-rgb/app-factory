@@ -9,6 +9,7 @@ import {
   type SeedValue
 } from "@/lib/app-spec/entity-presentation";
 import { findCouponSetup, type CouponSetup } from "@/lib/app-spec/checkout-coupon";
+import { weatherCityEntity } from "@/lib/app-spec/weather-city";
 import { harmonyPageComponentName } from "./emit";
 
 /**
@@ -34,6 +35,8 @@ export type HarmonyPageContext = {
   entities: PresentedEntity[];
   tabs: AppSpecScreen[];
   cart?: CartSetup;
+  /** 天气类 App：「今日」页用真实天气接口 */
+  weatherCity?: PresentedEntity;
 };
 
 function quote(text: string): string {
@@ -92,7 +95,10 @@ function findCartSetup(spec: AppSpec, entities: PresentedEntity[]): CartSetup | 
 export function buildHarmonyContext(spec: AppSpec): HarmonyPageContext {
   const hasChat = spec.screens.some((s) => s.type === "chat");
   const entities = [...presentEntities(spec), ...(hasChat ? chatEntities() : [])];
-  return { spec, entities, tabs: resolveTabScreens(spec), cart: findCartSetup(spec, entities) };
+  return {
+    spec, entities, tabs: resolveTabScreens(spec), cart: findCartSetup(spec, entities),
+    weatherCity: weatherCityEntity(spec, entities)
+  };
 }
 
 function seedLiteral(value: SeedValue): string {
@@ -442,6 +448,9 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
       return `GameView({ scoreTable: ${quote(scores?.table ?? "")} })`;
     }
     default: {
+      if (screen.type === "dashboard" && context.weatherCity) {
+        return `WeatherView({ cityTable: ${quote(context.weatherCity.table)}, ${refresh} })`;
+      }
       const recent = findEntity(context, screen.entity) ?? context.entities[0];
       return `DashboardView({ metrics: dashboardMetrics(${quote(screen.id)}), entries: menuEntries(), recentTable: ${quote(recent?.table ?? "")}, ${refresh} })`;
     }
@@ -490,8 +499,9 @@ ${contents}
 
 /** ChatViews.ets 只在有聊天的 App 里，别的页面不能引用它 */
 function viewImports(body: string): string {
-  if (!body.includes("ChatRoom")) return VIEW_IMPORTS;
-  return `import { ChatRoomsView, ChatRoomView } from '../runtime/ChatViews'\n${VIEW_IMPORTS}`;
+  const weather = body.includes("WeatherView(") ? "import { WeatherView } from '../runtime/WeatherViews'\n" : "";
+  if (!body.includes("ChatRoom")) return `${weather}${VIEW_IMPORTS}`;
+  return `${weather}import { ChatRoomsView, ChatRoomView } from '../runtime/ChatViews'\n${VIEW_IMPORTS}`;
 }
 
 function routedPage(component: string, title: string, body: string): string {

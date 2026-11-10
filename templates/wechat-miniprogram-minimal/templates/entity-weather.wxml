@@ -1,0 +1,26 @@
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-state" wx:elif="{{error}}">{{error}}</view>
+<view class="weather" wx:else>
+  <picker range="{{cities}}" value="{{cityIndex}}" bindchange="onPickCity">
+    <view class="weather-city">{{cities[cityIndex]}} ▾</view>
+  </picker>
+  <view class="weather-now">
+    <view class="weather-temp">{{forecast.temp}}°</view>
+    <view class="entity-subtitle">{{forecast.label}} · 体感 {{forecast.feels}}° · 湿度 {{forecast.humidity}}% · 风速 {{forecast.wind}} km/h</view>
+  </view>
+  <view class="weather-section">逐小时</view>
+  <scroll-view scroll-x class="weather-hours">
+    <view class="weather-hour" wx:for="{{forecast.hours}}" wx:key="time">
+      <view>{{item.time}}</view>
+      <view>{{item.label}}</view>
+      <view class="weather-hour-temp">{{item.temp}}°</view>
+      <view class="entity-subtitle">降水 {{item.rain}}%</view>
+    </view>
+  </scroll-view>
+  <view class="weather-section">未来 7 天</view>
+  <view class="entity-field" wx:for="{{forecast.days}}" wx:key="date">
+    <view class="entity-field-label">{{item.weekday}} {{item.date}}</view>
+    <view class="entity-field-value">{{item.label}} {{item.min}}° ~ {{item.max}}°</view>
+  </view>
+  <view class="entity-subtitle weather-source">数据来自 Open-Meteo</view>
+</view>

@@ -498,6 +498,7 @@ const SAMPLE_DISCOUNT = [5, 8, 10, 15, 20, 30];
 const SAMPLE_MIN_ORDER = [20, 30, 40, 60, 80, 120];
 /** 北京、上海、广州、深圳、成都、杭州 */
 const SAMPLE_CITIES = [[39.9, 116.4], [31.2, 121.5], [23.1, 113.3], [22.5, 114.1], [30.6, 104.1], [30.3, 120.2]];
+const SAMPLE_CITY_NAMES = ["北京", "上海", "广州", "深圳", "成都", "杭州"];
 const SAMPLE_VIDEO = "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4";
 
 function seedValue(field: PresentedField, entity: PresentedEntity, index: number): SeedValue | null {
@@ -509,6 +510,11 @@ function seedValue(field: PresentedField, entity: PresentedEntity, index: number
   if (field.name === "author_name") return entity.public ? `${field.label} ${index + 1}` : `${field.label} ${(index % 3) + 1}`;
   const order = index + 1;
   const image = `https://picsum.photos/seed/${entity.table}${index}/600/400`;
+  // 城市的名字和坐标对上，天气查到的就是这座城市
+  if (field.name === entity.titleField && /city/.test(entity.name.toLowerCase())
+    && entity.fields.some((item) => item.name === "latitude")) {
+    return SAMPLE_CITY_NAMES[index % SAMPLE_CITY_NAMES.length];
+  }
   if (field.name === "latitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][0];
   if (field.name === "longitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][1];
   if (field.name === entity.videoField) return SAMPLE_VIDEO;

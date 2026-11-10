@@ -4,6 +4,7 @@ const { formatValue, parseInput, field, firstImage, rowView, statusLabel } = req
 const schema = require("../generated/app_schema");
 const statistics = require("./entity-statistics");
 const coupons = require("./entity-coupons");
+const weather = require("./weather");
 
 /**
  * 页面逻辑只写一份。生成的页面只声明绑定哪个实体、有哪些动作。
@@ -515,6 +516,44 @@ function checkoutPage(config) {
   };
 }
 
+/** 天气：城市来自城市表（当前城市优先），数据走 Open-Meteo 真实接口 */
+function weatherPage(config) {
+  return {
+    ...privacy,
+    data: { showPrivacy: false, cities: [], cityIndex: 0, forecast: null, loading: true, error: "" },
+    onLoad() {
+      this.entity = schema.entities[config.entity];
+      setTitle(config.title);
+      this.checkPrivacy();
+    },
+    onShow() {
+      return this.load();
+    },
+    async load() {
+      this.setData({ loading: true, error: "" });
+      try {
+        const rows = (await store.list(this.entity, { limit: 50, orderBy: "name", ascending: true }))
+          .filter((row) => row.latitude !== null && row.latitude !== undefined && row.latitude !== ""
+            && Number.isFinite(Number(row.latitude)) && Number.isFinite(Number(row.longitude)));
+        if (rows.length === 0) {
+          this.setData({ cities: [], forecast: null, loading: false, error: "还没有城市，先在城市页添加一个" });
+          return;
+        }
+        const current = rows.findIndex((row) => row.is_current === true || row.is_current === "true");
+        const index = this.picked !== undefined && this.picked < rows.length ? this.picked : Math.max(current, 0);
+        const forecast = await weather.fetchForecast(Number(rows[index].latitude), Number(rows[index].longitude));
+        this.setData({ cities: rows.map((row) => row.name || "未命名城市"), cityIndex: index, forecast, loading: false });
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    onPickCity(event) {
+      this.picked = Number(event.detail.value) || 0;
+      return this.load();
+    }
+  };
+}
+
 /** tabBar 页面不能 redirectTo */
 function replacePage(page) {
   if (schema.tabPages.includes(page)) wx.switchTab({ url: `/${page}` });
@@ -706,5 +745,5 @@ function chatRoomPage() {
 
 module.exports = {
   listPage, detailPage, formPage, dashboardPage, checkoutPage, amountPaymentPage, groupedPage,
-  chatRoomsPage, chatRoomPage, firstImage
+  chatRoomsPage, chatRoomPage, weatherPage, firstImage
 };
