@@ -219,10 +219,19 @@
         },
         "month": {
           "type": "object",
-          "required": ["field", "from"],
+          "required": ["field"],
           "properties": {
             "field": { "$ref": "#/$defs/statIdentifier" },
             "from": { "$ref": "#/$defs/statIdentifier" }
+          },
+          "additionalProperties": false
+        },
+        "dueWithin": {
+          "type": "object",
+          "required": ["field", "days"],
+          "properties": {
+            "field": { "$ref": "#/$defs/statIdentifier" },
+            "days": { "type": "integer", "minimum": 0, "maximum": 366 }
           },
           "additionalProperties": false
         }

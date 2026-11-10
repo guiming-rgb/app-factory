@@ -111,7 +111,7 @@ function optionalField(name: string, value?: string): string {
   return value ? `\n  ${name}: ${dartString(value)},` : "";
 }
 
-function aggregateTermLiteral(term: AppSpecAggregateTerm, entities: PresentedEntity[]): string {
+export function aggregateTermLiteral(term: AppSpecAggregateTerm, entities: PresentedEntity[]): string {
   const entity = entities.find((item) => item.name === term.entity);
   if (!entity) throw new Error(`Unknown aggregate entity: ${term.entity}`);
   const parts = [`table: ${dartString(entity.table)}`];
@@ -120,7 +120,11 @@ function aggregateTermLiteral(term: AppSpecAggregateTerm, entities: PresentedEnt
   for (const key of ["where", "match"] as const) {
     if (term[key]) parts.push(`${key}: {${Object.entries(term[key]).map(([field, value]) => `${dartString(field)}: ${dartString(value)}`).join(", ")}}`);
   }
-  if (term.month) parts.push(`monthField: ${dartString(term.month.field)}, monthFrom: ${dartString(term.month.from)}`);
+  if (term.month) {
+    parts.push(`monthField: ${dartString(term.month.field)}`);
+    if (term.month.from) parts.push(`monthFrom: ${dartString(term.month.from)}`);
+  }
+  if (term.dueWithin) parts.push(`dueField: ${dartString(term.dueWithin.field)}, dueDays: ${term.dueWithin.days}`);
   return `AggregateTerm(${parts.join(", ")})`;
 }
 
@@ -171,18 +175,23 @@ export function emitAppSchemaDart(context: Context): string {
   const registered = entities.map(entityConst);
   if (hasChat) registered.push("chatRoomEntity", "chatMemberEntity", "chatMessageEntity");
   const seeded = entities.filter((e) => !isUserDataEntity(e));
+  const seedSource = seeded.map(seedRows).join("\n");
+  // 演示数据里没有相对日期时不生成这个函数，否则 dart analyze 报 unused_element
+  const daysHelper = seedSource.includes("_daysFromNow(")
+    ? `String _daysFromNow(int days) =>
+    DateTime.now().add(Duration(days: days)).toIso8601String();
+
+`
+    : "";
   return `import "package:flutter/material.dart";
 
 import "../core/entity/entity_schema.dart";
 ${hasChat ? 'import "../core/entity/chat_views.dart";\n' : ""}
 ${entities.map((e) => entityLiteral(e, spec, entities)).join("\n\n")}
 
-String _daysFromNow(int days) =>
-    DateTime.now().add(Duration(days: days)).toIso8601String();
-
-/// 没有连接后端时的演示数据，首次打开写入本机
+${daysHelper}/// 没有连接后端时的演示数据，首次打开写入本机
 Map<String, List<Map<String, dynamic>>> _seed() => {
-${seeded.map(seedRows).join("\n")}
+${seedSource}
     };
 
 void registerAppSchema() {

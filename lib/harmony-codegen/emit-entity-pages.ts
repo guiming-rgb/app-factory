@@ -113,8 +113,16 @@ function termLines(name: string, term: AppSpecAggregateTerm, context: HarmonyPag
     lines.push(
       `  const ${name}Month = new AggregateMonth()`,
       `  ${name}Month.field = ${quote(term.month.field)}`,
-      `  ${name}Month.from = ${quote(term.month.from)}`,
+      `  ${name}Month.from = ${quote(term.month.from ?? "")}`,
       `  ${name}.month = ${name}Month`
+    );
+  }
+  if (term.dueWithin) {
+    lines.push(
+      `  const ${name}Due = new AggregateDue()`,
+      `  ${name}Due.field = ${quote(term.dueWithin.field)}`,
+      `  ${name}Due.days = ${term.dueWithin.days}`,
+      `  ${name}.due = ${name}Due`
     );
   }
   return lines;
@@ -245,10 +253,8 @@ function actionLines(action: AppSpecAction, context: HarmonyPageContext, index: 
   if (action.to) lines.push(`  ${name}.route = ${quote(actionRoute(action.to, context))}`);
   if (action.message) lines.push(`  ${name}.message = ${quote(action.message)}`);
   if (action.confirm) lines.push(`  ${name}.confirm = ${quote(action.confirm)}`);
-  const when = Object.entries(action.when ?? {})[0];
-  if (when) {
-    lines.push(`  ${name}.whenField = ${quote(when[0])}`);
-    lines.push(`  ${name}.whenValue = ${quote(when[1])}`);
+  for (const [key, value] of Object.entries(action.when ?? {})) {
+    lines.push(`  ${name}.when[${quote(key)}] = ${quote(value)}`);
   }
   lines.push(`  list.push(${name})`);
   return lines.join("\n");
@@ -307,7 +313,7 @@ ${(screen.metrics ?? []).map((metric, index) => metricLines(metric, index, conte
   }`;
   }).join("\n");
   return `import {
-  AggregateMonth, AggregateTerm, ChartConfig, DashboardMetric, DerivedField,
+  AggregateDue, AggregateMonth, AggregateTerm, ChartConfig, DashboardMetric, DerivedField,
   EntityAction, EntityChild, EntityDef, EntityRegistry, FieldDef, MenuEntry
 } from '../runtime/EntitySchema'
 

@@ -9,6 +9,35 @@ export function validStatisticsMonth(value: string): boolean {
   return /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(value)
 }
 
+function pad2(value: number): string {
+  return value < 10 ? `0${value}` : `${value}`
+}
+
+function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+}
+
+/** 记录日期按本机时区换成 YYYY-MM-DD；只有日期的值原样使用。空值返回空串 */
+export function statisticsDateKey(raw: string): string {
+  if (raw.length === 0) return ''
+  if (!/^[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{2}(T|$)/.test(raw) || !Number.isFinite(Date.parse(raw))) {
+    throw new Error('统计日期无效')
+  }
+  if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw)) return raw
+  return dayKey(new Date(raw))
+}
+
+/** 本机时间的本月 */
+export function statisticsCurrentMonth(): string {
+  return dayKey(new Date()).substring(0, 7)
+}
+
+/** 今天之后第 days 天 */
+export function statisticsDueLimit(days: number): string {
+  const now = new Date()
+  return dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days))
+}
+
 export function statisticsNumber(value: Object | undefined): number {
   if (value === undefined || value === null) return 0
   if (typeof value !== 'number' && typeof value !== 'string') throw new Error('统计金额必须是数字')
@@ -65,7 +94,7 @@ export function validateStatisticsForm(entity: EntityDef, values: Record<string,
   for (const field of entity.derived) {
     for (const term of field.terms) {
       const month = term.month
-      if (month !== null && !validStatisticsMonth(values[month.from] ?? '')) {
+      if (month !== null && month.from.length > 0 && !validStatisticsMonth(values[month.from] ?? '')) {
         throw new Error('预算月份必须为 YYYY-MM')
       }
     }
@@ -119,12 +148,15 @@ export class EntityStatistics {
     }
     const month = term.month
     if (month !== null) {
-      const raw = text(row, month.field)
-      if (raw.length === 0) return false
-      if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}(T|$)/.test(raw) || !Number.isFinite(Date.parse(raw))) {
-        throw new Error('统计日期无效')
-      }
-      if (raw.substring(0, 7) !== text(source, month.from)) return false
+      const key = statisticsDateKey(text(row, month.field))
+      if (key.length === 0) return false
+      const expected = month.from.length > 0 ? text(source, month.from) : statisticsCurrentMonth()
+      if (key.substring(0, 7) !== expected) return false
+    }
+    const due = term.due
+    if (due !== null) {
+      const key = statisticsDateKey(text(row, due.field))
+      if (key.length === 0 || key > statisticsDueLimit(due.days)) return false
     }
     return true
   }
@@ -134,7 +166,7 @@ export class EntityStatistics {
     for (const term of terms) {
       if (term.sign !== 1 && term.sign !== -1) throw new Error('统计正负号无效')
       const month = term.month
-      if (month !== null && !validStatisticsMonth(text(source, month.from))) {
+      if (month !== null && month.from.length > 0 && !validStatisticsMonth(text(source, month.from))) {
         throw new Error('预算月份必须为 YYYY-MM')
       }
       const rows = await this.rows(term.table)

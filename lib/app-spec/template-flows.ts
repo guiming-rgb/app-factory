@@ -275,16 +275,74 @@ const FLOWS: Record<string, TemplateFlow> = {
   },
   finance_tracker: {
     fields: {
-      account: [{ ...number("balance"), label: "初始余额（元）" }, choice("currency", ["CNY"])],
-      transaction: [choice("type", ["expense", "income"]), { ...number("amount"), label: "金额（元）" }],
-      budget: [{ ...text("month"), label: "月份（YYYY-MM）", required: true }, { ...number("limit_amount"), label: "预算金额（元）" }],
+      account: [
+        { ...choice("type", ["cash", "bank", "credit", "alipay", "wechat"]), label: "账户类型" },
+        { ...number("balance"), label: "初始余额（元）" },
+        choice("currency", ["CNY"]),
+      ],
+      // 转账：从 account_id 转到 to_account_id，两边余额一出一进，不算收支
+      transaction: [
+        choice("type", ["expense", "income", "transfer"]),
+        { ...number("amount"), label: "金额（元）" },
+        { ...uuid("to_account_id"), label: "转入账户（仅转账）" },
+      ],
+      budget: [
+        { ...text("month"), label: "月份（YYYY-MM）", required: true },
+        { ...number("limit_amount"), label: "预算金额（元）" },
+        number("remaining"),
+      ],
     },
+    // 账单到期提醒：信用卡还款、房租、会员续费，按周或按月顺延
+    entities: [{
+      name: "reminder",
+      fields: [
+        id,
+        { ...text("title"), label: "提醒事项", required: true },
+        { ...number("amount"), label: "金额（元）" },
+        text("category"),
+        { name: "due_date", type: "date", label: "到期日" },
+        choice("status", ["pending", "done"]),
+        choice("repeat", ["monthly", "weekly", "none"]),
+      ],
+    }],
+    screens: [{ id: "reminder_list", title: "提醒", type: "list", entity: "reminder" }],
     bind: { home: "transaction", report: "transaction" },
     then: { add_transaction: "transaction_list" },
+    sort: { reminder_list: { field: "due_date", ascending: true } },
+    actions: {
+      reminder_list: [
+        {
+          label: "记一笔", kind: "navigate", icon: "edit_note",
+          to: "add_transaction?amount=$amount&category=$category&note=$title&type=expense",
+          when: { status: "pending" },
+        },
+        {
+          label: "已处理", kind: "update", icon: "check_circle_outline",
+          values: { status: "done" }, message: "已处理", when: { status: "pending", repeat: "none" },
+        },
+        {
+          label: "已处理，下周再提醒", kind: "update", icon: "update",
+          values: { due_date: "$nextWeek:due_date" }, message: "已顺延到下周", when: { status: "pending", repeat: "weekly" },
+        },
+        {
+          label: "已处理，下月再提醒", kind: "update", icon: "update",
+          values: { due_date: "$nextMonth:due_date" }, message: "已顺延到下月", when: { status: "pending", repeat: "monthly" },
+        },
+      ],
+    },
     metrics: {
       home: [
-        { label: "累计支出", terms: [{ entity: "transaction", sum: "amount", where: { type: "expense" } }], money: true, to: "transaction_list" },
-        { label: "累计收入", terms: [{ entity: "transaction", sum: "amount", where: { type: "income" } }], money: true, to: "transaction_list" },
+        { label: "本月支出", terms: [{ entity: "transaction", sum: "amount", where: { type: "expense" }, month: { field: "date" } }], money: true, to: "transaction_list" },
+        { label: "本月收入", terms: [{ entity: "transaction", sum: "amount", where: { type: "income" }, month: { field: "date" } }], money: true, to: "transaction_list" },
+        {
+          label: "净资产", money: true, to: "account_list",
+          terms: [
+            { entity: "account", sum: "balance" },
+            { entity: "transaction", sum: "amount", where: { type: "income" } },
+            { entity: "transaction", sum: "amount", sign: -1, where: { type: "expense" } },
+          ],
+        },
+        { label: "3天内到期提醒", terms: [{ entity: "reminder", where: { status: "pending" }, dueWithin: { field: "due_date", days: 3 } }], to: "reminder_list" },
       ],
     },
     derived: {
@@ -293,12 +351,20 @@ const FLOWS: Record<string, TemplateFlow> = {
         terms: [
           { entity: "transaction", sum: "amount", where: { type: "income" }, match: { account_id: "id" } },
           { entity: "transaction", sum: "amount", sign: -1, where: { type: "expense" }, match: { account_id: "id" } },
+          { entity: "transaction", sum: "amount", sign: -1, where: { type: "transfer" }, match: { account_id: "id" } },
+          { entity: "transaction", sum: "amount", where: { type: "transfer" }, match: { to_account_id: "id" } },
         ],
       }],
-      budget: [{
-        field: "spent", label: "本月已用", money: true,
-        terms: [{ entity: "transaction", sum: "amount", where: { type: "expense" }, match: { category: "category" }, month: { field: "date", from: "month" } }],
-      }],
+      budget: [
+        {
+          field: "spent", label: "本月已用", money: true,
+          terms: [{ entity: "transaction", sum: "amount", where: { type: "expense" }, match: { category: "category" }, month: { field: "date", from: "month" } }],
+        },
+        {
+          field: "remaining", label: "剩余额度", initial: "limit_amount", money: true,
+          terms: [{ entity: "transaction", sum: "amount", sign: -1, where: { type: "expense" }, match: { category: "category" }, month: { field: "date", from: "month" } }],
+        },
+      ],
     },
     chart: { report: { groupBy: "category", sum: "amount", splitBy: "type", money: true } },
   },

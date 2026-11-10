@@ -87,7 +87,11 @@ class _EntityDashboardViewState extends State<EntityDashboardView>
         metric.terms,
         money: metric.money,
       );
-      return metric.money ? "¥${value.toStringAsFixed(2)}" : value.toString();
+      if (metric.money) return "¥${value.toStringAsFixed(2)}";
+      // 条数这类整数不显示成 3.0
+      return value == value.roundToDouble()
+          ? value.toStringAsFixed(0)
+          : value.toStringAsFixed(2);
     }
     final entity = EntityRegistry.byTable(metric.table);
     if (entity == null) return "—";

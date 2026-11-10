@@ -36,6 +36,34 @@ function validMonth(value) {
   return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
 
+function pad(value) {
+  return value < 10 ? `0${value}` : String(value);
+}
+
+function dayKey(date) {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 记录日期按本机时区换成 YYYY-MM-DD；只有日期的值原样使用。空值返回 null */
+function dateKey(value) {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string" || !/^\d{4}-(0[1-9]|1[0-2])-\d{2}/.test(value) || Number.isNaN(new Date(value).getTime())) {
+    throw new Error("统计日期无效");
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  return dayKey(new Date(value));
+}
+
+/** 本机时间的本月 */
+function currentMonth(now = new Date()) {
+  return dayKey(now).slice(0, 7);
+}
+
+/** 今天之后第 days 天 */
+function dueLimit(days, now = new Date()) {
+  return dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+}
+
 /** 一次页面加载共享原始表数据；不修改记录，也不跨加载保留缓存。 */
 function createScope(dataStore = store) {
   const tables = new Map();
@@ -76,17 +104,23 @@ function createScope(dataStore = store) {
         if (value === null || value === undefined || value === "") throw new Error("统计关联字段缺失");
         where[target] = value;
       }
-      const month = term.month && source && source[term.month.from];
-      if (term.month && !validMonth(month)) throw new Error("预算月份必须为 YYYY-MM");
+      let month = null;
+      if (term.month && term.month.from) {
+        month = source && source[term.month.from];
+        if (!validMonth(month)) throw new Error("预算月份必须为 YYYY-MM");
+      } else if (term.month) {
+        month = currentMonth();
+      }
+      const due = term.dueWithin ? dueLimit(term.dueWithin.days) : null;
       for (const row of await rows(entity)) {
         if (!Object.keys(where).every((key) => row[key] !== null && row[key] !== undefined && String(row[key]) === String(where[key]))) continue;
-        if (term.month) {
-          const date = row[term.month.field];
-          if (date === null || date === undefined || date === "") continue;
-          if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(date) || Number.isNaN(new Date(date).getTime())) {
-            throw new Error("统计日期无效");
-          }
-          if (date.slice(0, 7) !== month) continue;
+        if (month) {
+          const key = dateKey(row[term.month.field]);
+          if (!key || key.slice(0, 7) !== month) continue;
+        }
+        if (due) {
+          const key = dateKey(row[term.dueWithin.field]);
+          if (!key || key > due) continue;
         }
         const value = term.sum ? numeric(row[term.sum], money) : (money ? 100 : 1);
         result = add(result, value * (term.sign === -1 ? -1 : 1), money);
@@ -107,4 +141,4 @@ function createScope(dataStore = store) {
   return { rows, total, derived };
 }
 
-module.exports = { createScope, numeric, add, format, validMonth };
+module.exports = { createScope, numeric, add, format, validMonth, dateKey, currentMonth, dueLimit };

@@ -34,9 +34,16 @@ export class EntityChild {
   }
 }
 
+/** from 为空时统计本机时间的本月 */
 export class AggregateMonth {
   field: string = ''
   from: string = ''
+}
+
+/** 只统计日期不晚于今天之后 days 天的记录（含已过期） */
+export class AggregateDue {
+  field: string = ''
+  days: number = 0
 }
 
 export class AggregateTerm {
@@ -46,6 +53,7 @@ export class AggregateTerm {
   where: Record<string, string> = {}
   match: Record<string, string> = {}
   month: AggregateMonth | null = null
+  due: AggregateDue | null = null
 
   constructor(table: string = '') {
     this.table = table
@@ -111,8 +119,8 @@ export class EntityAction {
   route: string = ''
   message: string = ''
   confirm: string = ''
-  whenField: string = ''
-  whenValue: string = ''
+  /** 当前记录这些字段都等于给定值时才显示 */
+  when: Record<string, string> = {}
 }
 
 export class DashboardMetric {

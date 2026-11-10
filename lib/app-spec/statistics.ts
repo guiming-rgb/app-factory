@@ -11,6 +11,8 @@ type ObjectValue = Record<string, unknown>;
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/i;
 const NUMBER_TYPES = new Set(["int", "float"]);
 const DATE_TYPES = new Set(["date", "datetime"]);
+/** 到期统计最多往后看一年 */
+const MAX_DUE_DAYS = 366;
 
 function object(value: unknown): ObjectValue | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -57,7 +59,7 @@ function normalizeTerm(
   source?: AppSpecEntity
 ): AppSpecAggregateTerm | undefined {
   const raw = object(value);
-  if (!raw || !onlyKeys(raw, ["entity", "sum", "sign", "where", "match", "month"])) return undefined;
+  if (!raw || !onlyKeys(raw, ["entity", "sum", "sign", "where", "match", "month", "dueWithin"])) return undefined;
   const entity = entityNamed(entities, raw.entity);
   if (!entity || (raw.sum !== undefined && !numericField(entity, raw.sum))) return undefined;
   if (raw.sign !== undefined && raw.sign !== 1 && raw.sign !== -1) return undefined;
@@ -78,11 +80,26 @@ function normalizeTerm(
   }
   if (raw.month !== undefined) {
     const month = object(raw.month);
-    if (!source || !month || !onlyKeys(month, ["field", "from"])) return undefined;
+    if (!month || !onlyKeys(month, ["field", "from"])) return undefined;
     const date = field(entity, month.field);
-    const from = field(source, month.from);
-    if (!date || !DATE_TYPES.has(date.type) || !from || from.type !== "string") return undefined;
-    result.month = { field: date.name, from: from.name };
+    if (!date || !DATE_TYPES.has(date.type)) return undefined;
+    if (month.from === undefined) {
+      // 没有来源行时按设备本地的本月统计，总览的「本月支出」靠它
+      result.month = { field: date.name };
+    } else {
+      const from = field(source, month.from);
+      if (!from || from.type !== "string") return undefined;
+      result.month = { field: date.name, from: from.name };
+    }
+  }
+  if (raw.dueWithin !== undefined) {
+    const due = object(raw.dueWithin);
+    if (!due || !onlyKeys(due, ["field", "days"])) return undefined;
+    const date = field(entity, due.field);
+    const days = due.days;
+    if (!date || !DATE_TYPES.has(date.type) || typeof days !== "number" || !Number.isInteger(days)
+      || days < 0 || days > MAX_DUE_DAYS) return undefined;
+    result.dueWithin = { field: date.name, days };
   }
   return result;
 }

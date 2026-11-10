@@ -83,8 +83,10 @@ export type AppSpecAggregateTerm = {
   where?: Record<string, string>;
   /** 查询实体字段 → 当前行字段。 */
   match?: Record<string, string>;
-  /** 日期字段按当前行 from 字段保存的 YYYY-MM 匹配。 */
-  month?: { field: string; from: string };
+  /** 日期字段按月份匹配：有 from 时取当前行 from 字段保存的 YYYY-MM，没有 from 时取设备本地的本月。 */
+  month?: { field: string; from?: string };
+  /** 日期字段不晚于今天之后 days 天（含已过期）；日期为空的记录不计入。 */
+  dueWithin?: { field: string; days: number };
 };
 
 export type AppSpecMetric = {

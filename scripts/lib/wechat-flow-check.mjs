@@ -106,6 +106,44 @@ async function checkStatisticsHelpers(statistics, errors) {
   if (statistics.format(nullSum, true) !== "¥0.30") errors.push("统计未正确处理空值或分单位金额");
 }
 
+function dayKey(date) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 本月和到期统计跟着今天走：用相对今天的日期造数据，换哪天跑都成立 */
+async function checkTimeFilters(statistics, spec, errors) {
+  const now = new Date();
+  for (const screen of spec.screens) {
+    for (const metric of screen.metrics || []) {
+      for (const term of metric.terms) {
+        if (!(term.month && !term.month.from) && !term.dueWithin) continue;
+        const base = Object.assign({}, term.where || {}, term.sum ? { [term.sum]: 1 } : {});
+        const rows = term.dueWithin
+          ? [0, term.dueWithin.days, term.dueWithin.days + 1, -1].map((days, index) => Object.assign({
+            id: `due${index}`,
+            [term.dueWithin.field]: dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days))
+          }, base))
+          : [
+            Object.assign({ id: "now", [term.month.field]: now.toISOString() }, base),
+            Object.assign({ id: "old", [term.month.field]: dayKey(new Date(now.getTime() - 40 * 86400000)) }, base)
+          ];
+        rows.push(Object.assign({ id: "empty" }, base));
+        const probe = { table: "time_probe" };
+        const scope = statistics.createScope({
+          byTable: () => probe,
+          list: async (_entity, options) => rows.slice(options.offset, options.offset + options.limit)
+        });
+        const total = await scope.total([Object.assign({}, term, { entity: probe.table })], false);
+        const expected = term.dueWithin ? 3 : 1;
+        if (total !== expected) errors.push(`${screen.id}「${metric.label}」时间过滤错误：${total}，应为 ${expected}`);
+      }
+    }
+  }
+}
+
+const DATE_SHIFT = /^\$(nextWeek|nextMonth):(\w+)$/;
+
 export async function runWechatFlows(appDir) {
   const errors = [];
   const appJson = JSON.parse(readFileSync(join(appDir, "app.json"), "utf8"));
@@ -228,7 +266,7 @@ export async function runWechatFlows(appDir) {
       if (screen.type === "form") {
         const before = await store.count(entity);
         const page = await reload(pagePath, {});
-        const monthFields = new Set((entity.derived || []).flatMap((item) => item.terms.filter((term) => term.month).map((term) => term.month.from)));
+        const monthFields = new Set((entity.derived || []).flatMap((item) => item.terms.filter((term) => term.month && term.month.from).map((term) => term.month.from)));
         for (const field of entity.fields) {
           if (!field.inForm) continue;
           const text = monthFields.has(field.name) ? "2026-11" : (["text", "longText"].includes(field.kind) ? "流程测试" : "");
@@ -255,6 +293,23 @@ export async function runWechatFlows(appDir) {
         const failure = runtime.toasts.find((text) => String(text).startsWith("操作失败"));
         if (failure) errors.push(`${screen.id} 动作「${action.label}」：${failure}`);
         checkNav(`${screen.id} 动作「${action.label}」`);
+      }
+
+      // 周期提醒顺延：1 月 31 日加一周是 2 月 7 日，加一个月落到 2 月最后一天
+      for (const [index, action] of (screen.actions ?? []).entries()) {
+        if (action.kind !== "update") continue;
+        for (const [field, value] of Object.entries(action.values || {})) {
+          const shift = typeof value === "string" ? DATE_SHIFT.exec(value) : null;
+          if (!shift) continue;
+          const row = await store.insert(entity, { [entity.titleField]: "顺延测试", ...(action.when || {}), [shift[2]]: "2026-01-31" });
+          const page = await reload(pagePath, screen.type === "detail" ? { id: row.id } : {});
+          if (screen.type === "detail") await page.onTapAction(event({ index }));
+          else await page.onTapRowAction(event({ id: row.id, index }));
+          const expected = shift[1] === "nextWeek" ? "2026-02-07" : "2026-02-28";
+          const stored = (await store.get(entity, row.id))[field];
+          if (stored !== expected) errors.push(`${screen.id} 动作「${action.label}」顺延后是 ${stored}，应为 ${expected}`);
+          checkNav(`${screen.id} 顺延「${action.label}」`);
+        }
       }
     } catch (error) {
       errors.push(`${screen.id} 流程抛错：${error.message}`);
@@ -292,6 +347,7 @@ export async function runWechatFlows(appDir) {
     || Object.values(schema.entities).some((entity) => entity.derived && entity.derived.length > 0)) {
     try {
       await checkStatisticsHelpers(runtime.load("./utils/entity-statistics"), errors);
+      await checkTimeFilters(runtime.load("./utils/entity-statistics"), spec, errors);
     } catch (error) {
       errors.push(`统计边界验证失败：${error.message}`);
     }
@@ -308,18 +364,22 @@ export async function runWechatFlows(appDir) {
       for (const entity of [transaction, accountEntity, budgetEntity]) {
         for (const row of await statistics.createScope().rows(entity)) await store.remove(entity, row.id);
       }
+      // 总览统计本月：本月记三笔、上月记一笔，换哪天跑都成立
+      const today = new Date();
+      const month = dayKey(today).slice(0, 7);
+      const lastMonth = dayKey(new Date(today.getFullYear(), today.getMonth() - 1, 6));
       const account = await store.insert(accountEntity, { name: "统计账户", balance: 100 });
-      const budget = await store.insert(budgetEntity, { category: "统计分类", limit_amount: 200, spent: 0, month: "2026-11" });
+      const budget = await store.insert(budgetEntity, { category: "统计分类", limit_amount: 200, spent: 0, month });
       const form = async (entity, values, id) => {
         const page = await reload(entity.formPage || "pages/entity-form/entity-form", { table: entity.table, ...(id ? { id } : {}) });
         for (const [name, value] of Object.entries(values)) page.onInput(event({ name }, value));
         await page.onSubmit();
         if (page.data.error) throw new Error(page.data.error);
       };
-      await form(transaction, { account_id: account.id, amount: "12.34", type: "expense", category: "统计分类", date: "2026-11-06" });
-      await form(transaction, { account_id: account.id, amount: "50", type: "income", category: "统计分类", date: "2026-11-06" });
-      await form(transaction, { account_id: account.id, amount: "7", type: "expense", category: "其他分类", date: "2026-11-06" });
-      await form(transaction, { account_id: account.id, amount: "20", type: "expense", category: "统计分类", date: "2026-10-06" });
+      await form(transaction, { account_id: account.id, amount: "12.34", type: "expense", category: "统计分类", date: `${month}-01` });
+      await form(transaction, { account_id: account.id, amount: "50", type: "income", category: "统计分类", date: `${month}-01` });
+      await form(transaction, { account_id: account.id, amount: "7", type: "expense", category: "其他分类", date: `${month}-01` });
+      await form(transaction, { account_id: account.id, amount: "20", type: "expense", category: "统计分类", date: lastMonth });
       const rows = await statistics.createScope().rows(transaction);
       const expense = rows.find((row) => row.type === "expense" && Number(row.amount) === 12.34);
       const homePath = financeHome.id === "home" ? "pages/index/index" : appJson.pages.find((path) => path.endsWith(`/${financeHome.id}`));
@@ -352,7 +412,8 @@ export async function runWechatFlows(appDir) {
           if (Number((await store.get(budgetEntity, budget.id)).spent) !== 0) errors.push("预算派生金额写回了原始记录");
         }
       };
-      await verify("新增后", "¥39.34", "¥110.66", "¥12.34");
+      const monthly = expenseMetric.terms.every((term) => term.month && !term.month.from);
+      await verify("新增后", monthly ? "¥19.34" : "¥39.34", "¥110.66", "¥12.34");
       const chart = spec.screens.find((screen) => screen.entity === "transaction" && screen.chart && screen.chart.splitBy === "type");
       if (chart) {
         const page = await reload(appJson.pages.find((path) => path.endsWith(`/${chart.id}`)), {});
@@ -361,30 +422,46 @@ export async function runWechatFlows(appDir) {
         if (page.data.error || expenseGroup?.total !== "¥32.34" || incomeGroup?.total !== "¥50.00") errors.push("报表没有按分类分别统计收入和支出");
       }
       await form(transaction, { amount: "22.34" }, expense.id);
-      await verify("修改后", "¥49.34", "¥100.66", "¥22.34");
+      await verify("修改后", monthly ? "¥29.34" : "¥49.34", "¥100.66", "¥22.34");
       const deletePage = await reload("pages/entity-detail/entity-detail", { table: transaction.table, id: expense.id });
       // wx.showModal 的回调异步执行，等待真实删除完成后再读取统计。
       const originalModal = wx.showModal;
       let deletion;
       wx.showModal = (options) => { deletion = options.success({ confirm: true }); };
       try { deletePage.onTapDelete(); await deletion; } finally { wx.showModal = originalModal; }
-      await verify("删除后", "¥27.00", "¥123.00", "¥0.00");
+      await verify("删除后", monthly ? "¥7.00" : "¥27.00", "¥123.00", "¥0.00");
       if (budgetEntity.derived && budgetEntity.derived.length > 0) {
         const edit = await reload("pages/entity-form/entity-form", { table: budgetEntity.table, id: budget.id });
         if (edit.data.fields.some((item) => item.name === "spent")) errors.push("派生预算字段进入了编辑表单");
         edit.onInput(event({ name: "month" }, "2026-13"));
         await edit.onSubmit();
-        if (!edit.data.error || (await store.get(budgetEntity, budget.id)).month !== "2026-11") errors.push("预算表单保存了非法月份");
+        if (!edit.data.error || (await store.get(budgetEntity, budget.id)).month !== month) errors.push("预算表单保存了非法月份");
       }
       const badForm = await reload(transaction.formPage || "pages/entity-form/entity-form", { table: transaction.table });
       const beforeBad = await store.count(transaction);
       badForm.onInput(event({ name: "amount" }, "Infinity"));
       await badForm.onSubmit();
       if (!badForm.data.error || await store.count(transaction) !== beforeBad) errors.push("账单表单没有拒绝非有限金额");
-      const invalid = await store.insert(transaction, { account_id: account.id, amount: "bad", type: "expense", category: "统计分类", date: "2026-11-06" });
+      const invalid = await store.insert(transaction, { account_id: account.id, amount: "bad", type: "expense", category: "统计分类", date: `${month}-01` });
       const failedHome = await reload(homePath, {});
       if (!failedHome.data.error) errors.push("统计失败被伪装成零金额");
       await store.remove(transaction, invalid.id);
+      // 账户之间转账：转出账户减、转入账户加，不算支出
+      if ((accountEntity.derived || []).some((item) => item.terms.some((term) => term.match && term.match.to_account_id))) {
+        const rows = [
+          { id: "1", account_id: "a", to_account_id: "b", amount: 30, type: "transfer", category: "转账", date: "2026-11-06" },
+          { id: "2", account_id: "a", amount: 5, type: "expense", category: "餐饮", date: "2026-11-06" }
+        ];
+        const scope = statistics.createScope({
+          byTable: () => transaction,
+          list: async (_entity, options) => rows.slice(options.offset, options.offset + options.limit)
+        });
+        const from = await scope.derived(accountEntity, { id: "a", balance: 100 });
+        const to = await scope.derived(accountEntity, { id: "b", balance: 0 });
+        const spentTotal = await scope.total([{ entity: transaction.table, sum: "amount", where: { type: "expense" } }], true);
+        if (from.balance.value !== "¥65.00" || to.balance.value !== "¥30.00") errors.push("账户间转账没有一出一进");
+        if (statistics.format(spentTotal, true) !== "¥5.00") errors.push("账户间转账被算成了支出");
+      }
       checkNav("财务流程后");
     } catch (error) {
       errors.push(`财务统计流程失败：${error.message}`);

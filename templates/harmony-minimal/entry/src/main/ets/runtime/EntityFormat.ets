@@ -10,7 +10,9 @@ const STATUS_LABELS: Map<string, string> = new Map<string, string>([
   ['proposal', '方案中'], ['won', '赢单'], ['lost', '输单'], ['submitted', '已投递'],
   ['reviewing', '筛选中'], ['interview', '面试中'], ['rejected', '未通过'], ['hired', '已录用'],
   ['income', '收入'], ['expense', '支出'], ['transfer', '转账'], ['normal', '普通'],
-  ['urgent', '紧急'], ['liked', '已喜欢'], ['matched', '已匹配'], ['passed', '已跳过']
+  ['urgent', '紧急'], ['liked', '已喜欢'], ['matched', '已匹配'], ['passed', '已跳过'],
+  ['none', '不重复'], ['weekly', '每周'], ['monthly', '每月'],
+  ['cash', '现金'], ['bank', '银行卡'], ['credit', '信用卡'], ['alipay', '支付宝'], ['wechat', '微信']
 ])
 
 export function statusLabel(raw: string): string {
@@ -22,6 +24,8 @@ function pad(value: number): string {
 }
 
 function formatDate(raw: string, withTime: boolean): string {
+  // 只有日期的值不经 Date 解析：UTC 零点在西半球会显示成前一天
+  if (!withTime && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw)) return raw
   const date = new Date(raw)
   if (isNaN(date.getTime())) return raw
   const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`

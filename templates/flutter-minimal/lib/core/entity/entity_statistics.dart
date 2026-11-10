@@ -128,6 +128,35 @@ class EntityStatistics {
       RegExp(r"^[0-9]{4}-(0[1-9]|1[0-2])$").hasMatch(value) &&
       int.parse(value.substring(0, 4)) > 0;
 
+  static String _two(int value) => value.toString().padLeft(2, "0");
+
+  static String _dayKey(DateTime date) =>
+      "${date.year.toString().padLeft(4, "0")}-${_two(date.month)}-${_two(date.day)}";
+
+  /// 记录日期按本机时区换成 YYYY-MM-DD；只有日期的值原样使用。空值返回 null
+  static String? dateKey(Object? value) {
+    if (value == null || "$value".trim().isEmpty) return null;
+    final text = "$value".trim();
+    final parsed = DateTime.tryParse(text);
+    if (parsed == null ||
+        text.length < 10 ||
+        !isValidMonth(text.substring(0, 7))) {
+      throw const FormatException("统计数据包含无效日期");
+    }
+    if (RegExp(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$").hasMatch(text)) return text;
+    return _dayKey(parsed.toLocal());
+  }
+
+  /// 本机时间的本月，YYYY-MM
+  static String currentMonth([DateTime? now]) =>
+      _dayKey(now ?? DateTime.now()).substring(0, 7);
+
+  /// 今天之后第 days 天，YYYY-MM-DD
+  static String dueLimit(int days, [DateTime? now]) {
+    final today = now ?? DateTime.now();
+    return _dayKey(DateTime(today.year, today.month, today.day + days));
+  }
+
   static void validateFormValues(
     EntityDef entity,
     Map<String, dynamic> values,
@@ -182,12 +211,17 @@ class EntityStatistics {
         filters[match.key] = "$source";
       }
       String? month;
-      if (term.monthField != null || term.monthFrom != null) {
+      final monthField = term.monthField;
+      if (term.monthFrom != null) {
         month = "${row?[term.monthFrom] ?? ""}";
-        if (term.monthField == null || !isValidMonth(month)) {
+        if (monthField == null || !isValidMonth(month)) {
           throw const FormatException("统计月份须为 YYYY-MM");
         }
+      } else if (monthField != null) {
+        month = currentMonth();
       }
+      final dueField = term.dueField;
+      final due = dueField == null ? null : dueLimit(term.dueDays);
       for (final record in await allRows(entity)) {
         if (!filters.entries.every(
           (filter) =>
@@ -197,15 +231,12 @@ class EntityStatistics {
           continue;
         }
         if (month != null) {
-          final value = record[term.monthField];
-          if (value == null || "$value".isEmpty) continue;
-          final date = "$value";
-          if (date.length < 7 ||
-              !isValidMonth(date.substring(0, 7)) ||
-              DateTime.tryParse(date) == null) {
-            throw const FormatException("统计数据包含无效日期");
-          }
-          if (date.substring(0, 7) != month) continue;
+          final key = dateKey(record[monthField]);
+          if (key == null || key.substring(0, 7) != month) continue;
+        }
+        if (due != null) {
+          final key = dateKey(record[dueField]);
+          if (key == null || key.compareTo(due) > 0) continue;
         }
         total +=
             _units(term.sumField == null ? 1 : record[term.sumField], money) *

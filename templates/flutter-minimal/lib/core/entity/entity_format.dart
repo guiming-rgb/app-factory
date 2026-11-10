@@ -48,6 +48,14 @@ const _statusLabels = {
   "liked": "已喜欢",
   "matched": "已匹配",
   "passed": "已跳过",
+  "none": "不重复",
+  "weekly": "每周",
+  "monthly": "每月",
+  "cash": "现金",
+  "bank": "银行卡",
+  "credit": "信用卡",
+  "alipay": "支付宝",
+  "wechat": "微信",
 };
 
 String statusLabel(String raw) => _statusLabels[raw] ?? raw;

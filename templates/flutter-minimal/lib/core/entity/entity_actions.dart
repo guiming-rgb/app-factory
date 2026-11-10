@@ -59,10 +59,39 @@ class EntityAction {
       visibleWhen.entries.every((e) => "${row[e.key]}" == e.value);
 }
 
+String _two(int value) => value.toString().padLeft(2, "0");
+
+/// 周期提醒顺延：$nextWeek:字段 加 7 天，$nextMonth:字段 加一个月（月底按当月最后一天）。
+/// 字段为空或不是日期时从今天起算。只有日期的值仍写回 YYYY-MM-DD。
+Object? _shiftDate(String unit, Object? current) {
+  final text = "${current ?? ""}".trim();
+  final parsed = DateTime.tryParse(text);
+  final dateOnly = parsed == null ||
+      RegExp(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$").hasMatch(text);
+  final base = parsed?.toLocal() ?? DateTime.now();
+  final DateTime next;
+  if (unit == "nextWeek") {
+    next = DateTime(base.year, base.month, base.day + 7, base.hour, base.minute);
+  } else {
+    final lastDay = DateTime(base.year, base.month + 2, 0).day;
+    next = DateTime(
+      base.year,
+      base.month + 1,
+      base.day > lastDay ? lastDay : base.day,
+      base.hour,
+      base.minute,
+    );
+  }
+  if (!dateOnly) return next.toIso8601String();
+  return "${next.year.toString().padLeft(4, "0")}-${_two(next.month)}-${_two(next.day)}";
+}
+
 Object? _resolve(Object? value, Map<String, dynamic> row) {
   if (value is! String || !value.startsWith(r"$")) return value;
   final key = value.substring(1);
   if (key == "now") return DateTime.now().toIso8601String();
+  final shift = RegExp(r"^(nextWeek|nextMonth):(\w+)$").firstMatch(key);
+  if (shift != null) return _shiftDate(shift.group(1)!, row[shift.group(2)]);
   return row[key];
 }
 
@@ -72,8 +101,12 @@ Map<String, dynamic> _resolveAll(
 ) =>
     values.map((key, value) => MapEntry(key, _resolve(value, row)));
 
-String _resolveRoute(String route, Map<String, dynamic> row) => route
-    .replaceAllMapped(RegExp(r"\$(\w+)"), (m) => "${row[m.group(1)] ?? ""}");
+/// 路由里的 $字段 换成当前记录的值，值要编码，标题里的空格和 & 才不会把路由弄坏
+String _resolveRoute(String route, Map<String, dynamic> row) =>
+    route.replaceAllMapped(
+      RegExp(r"\$(\w+)"),
+      (m) => Uri.encodeQueryComponent("${row[m.group(1)] ?? ""}"),
+    );
 
 Future<bool> _confirm(BuildContext context, String text) async {
   final answer = await showDialog<bool>(

@@ -134,7 +134,10 @@ describe("statistics Spec contract", () => {
       [{ label: "bad", terms: [{ entity: "transaction", where: { type: 5 } }] }],
       [{ label: "bad", terms: [{ entity: "transaction", where: { "type.bad": "expense" } }] }],
       [{ label: "bad", terms: [{ entity: "transaction", match: { account_id: 3 } }] }],
-      [{ label: "bad", terms: [{ entity: "transaction", month: { field: "date" } }] }],
+      [{ label: "bad", terms: [{ entity: "transaction", month: { from: "month" } }] }],
+      [{ label: "bad", terms: [{ entity: "transaction", dueWithin: { field: "date" } }] }],
+      [{ label: "bad", terms: [{ entity: "transaction", dueWithin: { field: "date", days: -1 } }] }],
+      [{ label: "bad", terms: [{ entity: "transaction", dueWithin: { field: "date", days: 1.5 } }] }],
       [{ label: "bad", terms: [{ entity: "transaction", expression: "amount*2" }] }]
     ];
     for (const metrics of cases) {
@@ -172,6 +175,29 @@ describe("statistics reference normalization", () => {
     spec.screens[0].metrics = [{ label: "净额", terms: [term("income"), invalidTerm] }];
     expect(validateAppSpec(spec).ok).toBe(true);
     expect(normalizeSpecForCodegen(spec).screens[0].metrics).toEqual([]);
+  });
+
+  it("keeps current-month and due-date metrics without a source row", () => {
+    const spec = baseSpec();
+    const metrics = normalizeMetrics([
+      { label: "本月支出", terms: [{ ...term(), month: { field: "date" } }], money: true },
+      { label: "三天内", terms: [{ entity: "transaction", dueWithin: { field: "date", days: 3 } }] }
+    ], parseEntities(spec), spec.screens);
+    expect(metrics).toEqual([
+      { label: "本月支出", terms: [{ ...term(), month: { field: "date" } }], money: true },
+      { label: "三天内", terms: [{ entity: "transaction", dueWithin: { field: "date", days: 3 } }] }
+    ]);
+  });
+
+  it.each([
+    { month: { field: "category" } },
+    { dueWithin: { field: "category", days: 3 } },
+    { dueWithin: { field: "missing", days: 3 } },
+    { dueWithin: { field: "date", days: 367 } },
+    { dueWithin: { field: "date", days: 3, extra: true } }
+  ])("drops a metric whose date filter is not a valid date field or range: %j", (patch) => {
+    const spec = baseSpec();
+    expect(normalizeMetrics([{ label: "失效", terms: [{ entity: "transaction", ...patch }] }], parseEntities(spec), spec.screens)).toEqual([]);
   });
 
   it("drops unknown destination routes and keeps valid count metrics", () => {
@@ -267,17 +293,42 @@ describe("financial template statistics", () => {
     return normalizeSpecForCodegen(getTemplateById(id)!.spec);
   }
 
-  it("shows income and expense amounts on the finance overview instead of record counts", () => {
+  it("shows this month's income and expense, net worth and due reminders on the finance overview", () => {
     const home = templateSpec("finance_tracker").screens.find((screen) => screen.id === "home")!;
-    expect(home.metrics).toHaveLength(2);
+    expect(home.metrics!.map((metric) => metric.label)).toEqual(["本月支出", "本月收入", "净资产", "3天内到期提醒"]);
     for (const type of ["income", "expense"]) {
       const metric = home.metrics!.find((item) => item.terms.some((item) => item.where?.type === type))!;
       expect(metric).toMatchObject({ money: true, to: "transaction_list" });
-      expect(metric.label).toMatch(type === "income" ? /收入/ : /支出/);
-      expect(metric.terms).toHaveLength(1);
-      expect(metric.terms[0]).toMatchObject({ entity: "transaction", sum: "amount", where: { type } });
-      expect(metric.terms[0].sign ?? 1).toBe(1);
+      expect(metric.label).toMatch(type === "income" ? /本月收入/ : /本月支出/);
+      expect(metric.terms).toEqual([{ entity: "transaction", sum: "amount", where: { type }, month: { field: "date" } }]);
     }
+    const net = home.metrics!.find((metric) => metric.label === "净资产")!;
+    expect(net).toMatchObject({ money: true, to: "account_list" });
+    expect(net.terms).toEqual([
+      { entity: "account", sum: "balance" },
+      { entity: "transaction", sum: "amount", where: { type: "income" } },
+      { entity: "transaction", sum: "amount", sign: -1, where: { type: "expense" } }
+    ]);
+    const due = home.metrics!.find((metric) => metric.label === "3天内到期提醒")!;
+    expect(due).toEqual({
+      label: "3天内到期提醒", to: "reminder_list",
+      terms: [{ entity: "reminder", where: { status: "pending" }, dueWithin: { field: "due_date", days: 3 } }]
+    });
+  });
+
+  it("lists bill reminders by due date with record, finish and roll-forward actions", () => {
+    const spec = templateSpec("finance_tracker");
+    const list = spec.screens.find((screen) => screen.id === "reminder_list")!;
+    expect(list).toMatchObject({ type: "list", entity: "reminder", sort: { field: "due_date", ascending: true } });
+    const reminder = presentEntities(spec).find((item) => item.name === "reminder")!;
+    expect(isUserDataEntity(reminder)).toBe(true);
+    expect(reminder.fields.find((field) => field.name === "due_date")).toMatchObject({ kind: "date", label: "到期日" });
+    expect(reminder.statusField).toBe("status");
+    const actions = Object.fromEntries(list.actions!.map((action) => [action.label, action]));
+    expect(actions["记一笔"]).toMatchObject({ kind: "navigate", to: "add_transaction?amount=$amount&category=$category&note=$title&type=expense" });
+    expect(actions["已处理"]).toMatchObject({ values: { status: "done" }, when: { status: "pending", repeat: "none" } });
+    expect(actions["已处理，下周再提醒"]).toMatchObject({ values: { due_date: "$nextWeek:due_date" }, when: { status: "pending", repeat: "weekly" } });
+    expect(actions["已处理，下月再提醒"]).toMatchObject({ values: { due_date: "$nextMonth:due_date" }, when: { status: "pending", repeat: "monthly" } });
   });
 
   it("adds income and subtracts expense only for the current account, retaining its opening balance", () => {
@@ -287,15 +338,25 @@ describe("financial template statistics", () => {
     expect(balance).toMatchObject({ field: "balance", initial: "balance", label: "当前余额", money: true });
     expect(balance.terms.map((item) => ({
       entity: item.entity, sum: item.sum, type: item.where?.type, sign: item.sign ?? 1, match: item.match
-    })).sort((a, b) => a.type!.localeCompare(b.type!))).toEqual([
+    }))).toEqual([
+      { entity: "transaction", sum: "amount", type: "income", sign: 1, match: { account_id: "id" } },
       { entity: "transaction", sum: "amount", type: "expense", sign: -1, match: { account_id: "id" } },
-      { entity: "transaction", sum: "amount", type: "income", sign: 1, match: { account_id: "id" } }
+      { entity: "transaction", sum: "amount", type: "transfer", sign: -1, match: { account_id: "id" } },
+      { entity: "transaction", sum: "amount", type: "transfer", sign: 1, match: { to_account_id: "id" } }
     ]);
+    const target = presentEntities(templateSpec("finance_tracker"))
+      .find((item) => item.name === "transaction")!.fields.find((field) => field.name === "to_account_id");
+    expect(target).toMatchObject({ kind: "relation", target: "accounts", inForm: true });
   });
 
   it("derives budget usage from expense amounts in the same category and YYYY-MM month", () => {
     const budget = entity(templateSpec("finance_tracker"), "budget");
-    expect(budget.derived).toHaveLength(1);
+    expect(budget.derived).toHaveLength(2);
+    expect(budget.derived![1]).toMatchObject({ field: "remaining", label: "剩余额度", initial: "limit_amount", money: true });
+    expect(budget.derived![1].terms).toEqual([{
+      entity: "transaction", sum: "amount", sign: -1, where: { type: "expense" },
+      match: { category: "category" }, month: { field: "date", from: "month" }
+    }]);
     const spent = budget.derived![0];
     expect(spent).toMatchObject({ field: "spent", label: "本月已用", money: true });
     expect(spent.initial).toBeUndefined();
@@ -314,7 +375,7 @@ describe("financial template statistics", () => {
       chart: { groupBy: "category", sum: "amount", splitBy: "type", money: true }
     });
     const transaction = entity(templateSpec("finance_tracker"), "transaction");
-    expect(transaction.fields.find((field) => field.name === "type")!.options).toEqual(["expense", "income"]);
+    expect(transaction.fields.find((field) => field.name === "type")!.options).toEqual(["expense", "income", "transfer"]);
   });
 
   it("excludes pending payments from the completed net amount and subtracts outgoing transfers", () => {
@@ -344,7 +405,7 @@ describe("financial template statistics", () => {
   });
 
   it.each([
-    ["finance_tracker", ["account", "transaction", "budget"]],
+    ["finance_tracker", ["account", "transaction", "budget", "reminder"]],
     ["payment", ["transaction"]]
   ] as const)("starts %s financial records empty in generated apps", (id, names) => {
     const spec = templateSpec(id);

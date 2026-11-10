@@ -6,7 +6,9 @@ const STATUS_LABELS = {
   failed: "失败", confirmed: "已确认", lead: "线索", qualified: "已验证", proposal: "方案中",
   won: "赢单", lost: "输单", submitted: "已投递", reviewing: "筛选中", interview: "面试中",
   rejected: "未通过", hired: "已录用", income: "收入", expense: "支出", transfer: "转账",
-  normal: "普通", urgent: "紧急", liked: "已喜欢", matched: "已匹配", passed: "已跳过"
+  normal: "普通", urgent: "紧急", liked: "已喜欢", matched: "已匹配", passed: "已跳过",
+  none: "不重复", weekly: "每周", monthly: "每月",
+  cash: "现金", bank: "银行卡", credit: "信用卡", alipay: "支付宝", wechat: "微信"
 };
 
 function statusLabel(raw) {
@@ -18,6 +20,7 @@ function pad(number) {
 }
 
 function formatDate(value, withTime) {
+  if (!withTime && /^\d{4}-\d{2}-\d{2}$/.test(String(value))) return String(value);
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;

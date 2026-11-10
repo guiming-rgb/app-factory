@@ -60,6 +60,8 @@ class AggregateTerm {
     this.match = const {},
     this.monthField,
     this.monthFrom,
+    this.dueField,
+    this.dueDays = 0,
   });
 
   final String table;
@@ -67,8 +69,14 @@ class AggregateTerm {
   final int sign;
   final Map<String, String> where;
   final Map<String, String> match;
+
+  /// 按月统计的日期字段。monthFrom 为空时统计本机时间的本月
   final String? monthField;
   final String? monthFrom;
+
+  /// 只统计这个日期字段不晚于今天之后 dueDays 天的记录（含已过期）
+  final String? dueField;
+  final int dueDays;
 }
 
 class DerivedField {

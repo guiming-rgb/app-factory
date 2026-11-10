@@ -120,7 +120,7 @@ const BASE_TEMPLATES: SpecTemplate[] = [
       {name:"account",fields:[f("id","uuid",true),f("user_id","uuid"),f("name","string"),f("type","string"),f("balance","float"),f("currency","string"),f("icon","string")]},
       {name:"transaction",fields:[f("id","uuid",true),f("user_id","uuid"),f("account_id","uuid"),f("amount","float"),f("type","string"),f("category","string"),f("note","string"),f("date","datetime")],relations:[{target:"account",type:"belongs_to"}]},
       {name:"budget",fields:[f("id","uuid",true),f("user_id","uuid"),f("category","string"),f("limit_amount","float"),f("spent","float"),f("month","string")]},
-    ],["home","transaction_list","report","profile"],["图表需自定义","银行同步需Plaid"])},
+    ],["home","transaction_list","report","profile"],["银行同步需Plaid","到期提醒在App内显示，系统推送通知需真机配置"])},
   // 13. 医疗 — 对标 平安好医生/春雨医生
   { id: "medical_appointment", name: "在线问诊", description: "科室+医生筛选+预约+问诊+处方+病历", category: "医疗", icon: "🏥",
     spec: base("medical_app","在线问诊",[

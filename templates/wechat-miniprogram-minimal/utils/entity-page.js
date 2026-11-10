@@ -320,7 +320,7 @@ function formPage(config) {
       }
       for (const item of this.entity.derived || []) {
         for (const term of item.terms) {
-          if (term.month && !statistics.validMonth(this.values[term.month.from])) return "预算月份必须为 YYYY-MM";
+          if (term.month && term.month.from && !statistics.validMonth(this.values[term.month.from])) return "预算月份必须为 YYYY-MM";
         }
       }
       return "";

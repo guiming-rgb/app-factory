@@ -1,10 +1,40 @@
 const store = require("./entity-store");
 
+function pad(value) {
+  return value < 10 ? `0${value}` : String(value);
+}
+
+/**
+ * 周期提醒顺延：$nextWeek:字段 加 7 天，$nextMonth:字段 加一个月（月底按当月最后一天）。
+ * 字段为空或不是日期时从今天起算。只有日期的值仍写回 YYYY-MM-DD。
+ */
+function shiftDate(unit, current) {
+  const text = current === null || current === undefined ? "" : String(current).trim();
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  const parsed = !day && text ? new Date(text) : null;
+  const valid = parsed && !Number.isNaN(parsed.getTime());
+  const base = day
+    ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]))
+    : valid ? parsed : new Date();
+  let next;
+  if (unit === "nextWeek") {
+    next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 7, base.getHours(), base.getMinutes());
+  } else {
+    const lastDay = new Date(base.getFullYear(), base.getMonth() + 2, 0).getDate();
+    next = new Date(base.getFullYear(), base.getMonth() + 1, Math.min(base.getDate(), lastDay), base.getHours(), base.getMinutes());
+  }
+  if (valid) return next.toISOString();
+  return `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`;
+}
+
 /** 业务动作，来自 App Spec 的 screens[].actions。逻辑和 Flutter 运行时一致 */
 function resolve(value, row) {
   if (typeof value !== "string" || value.charAt(0) !== "$") return value;
   const key = value.slice(1);
-  return key === "now" ? new Date().toISOString() : row[key];
+  if (key === "now") return new Date().toISOString();
+  const shift = /^(nextWeek|nextMonth):(\w+)$/.exec(key);
+  if (shift) return shiftDate(shift[1], row[shift[2]]);
+  return row[key];
 }
 
 function resolveAll(values, row) {
@@ -15,8 +45,10 @@ function resolveAll(values, row) {
   return out;
 }
 
+/** 路由里的 $字段 换成当前记录的值，值要编码，标题里的空格和 & 才不会把路由弄坏 */
 function resolveRoute(route, row) {
-  return route.replace(/\$(\w+)/g, (_, key) => (row[key] === undefined ? "" : row[key]));
+  return route.replace(/\$(\w+)/g, (_, key) =>
+    encodeURIComponent(row[key] === undefined || row[key] === null ? "" : String(row[key])));
 }
 
 function isVisible(action, row) {
@@ -80,4 +112,4 @@ async function run(action, entity, row, tabPages) {
   return action.kind !== "navigate";
 }
 
-module.exports = { run, isVisible, open };
+module.exports = { run, isVisible, open, shiftDate };

@@ -1,7 +1,7 @@
-import type { AppSpec, AppSpecAction, AppSpecScreen } from "@/lib/app-spec/types";
+import type { AppSpec, AppSpecAction, AppSpecAggregateTerm, AppSpecScreen } from "@/lib/app-spec/types";
 import type { PresentedEntity } from "@/lib/app-spec/entity-presentation";
 import { pageWidgetRef } from "./dart-emit";
-import { routePath, type PageContext } from "./emit-entity-pages";
+import { aggregateTermLiteral, routePath, type PageContext } from "./emit-entity-pages";
 import { pascalCase } from "./screen-page-names";
 
 /**
@@ -48,7 +48,7 @@ const NUMBER_KINDS = new Set(["integer", "decimal", "money", "rating"]);
 function formFillLines(entity: PresentedEntity): string {
   const title = entity.fields.find((f) => f.name === entity.titleField);
   const monthFields = new Set(entity.derived?.flatMap((derived) =>
-    derived.terms.flatMap((term) => term.month ? [term.month.from] : [])) ?? []);
+    derived.terms.flatMap((term) => term.month?.from ? [term.month.from] : [])) ?? []);
   const targets = entity.fields.filter(
     (f) => f.inForm && (f.required || f === title || monthFields.has(f.name)) && (TEXT_KINDS.has(f.kind) || NUMBER_KINDS.has(f.kind)),
   );
@@ -114,6 +114,75 @@ ${counted}    final button = find.text(${quote(action.label)}).first;
     expect(find.text("这个页面不存在"), findsNothing);
 ${verify}    expect(id, isNotEmpty);
   });`;
+}
+
+const DATE_SHIFT = /^\$(nextWeek|nextMonth):(\w+)$/;
+
+/** 周期提醒顺延：1 月 31 日加一周是 2 月 7 日，加一个月落到 2 月最后一天 */
+function dateShiftTests(screen: AppSpecScreen, entity: PresentedEntity): string[] {
+  return (screen.actions ?? []).flatMap((action) => {
+    if (action.kind !== "update") return [];
+    return Object.entries(action.values ?? {}).flatMap(([field, value]) => {
+      const shift = typeof value === "string" ? DATE_SHIFT.exec(value) : null;
+      if (!shift) return [];
+      const expected = shift[1] === "nextWeek" ? "2026-02-07" : "2026-02-28";
+      const when = Object.entries(action.when ?? {}).map(([key, item]) => `${quote(key)}: ${quote(item)}, `).join("");
+      return [`  testWidgets(${quote(`顺延 ${screen.id} ${action.label}`)}, (tester) async {
+    final router = await boot(tester);
+    final id = await rowWhere(tester, ${entityConst(entity)}, {${when}${quote(shift[2])}: "2026-01-31"});
+    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    final button = find.text(${quote(action.label)}).first;
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await settle(tester);
+    if (find.text("确定").evaluate().isNotEmpty) {
+      await tester.tap(find.text("确定"));
+      await settle(tester);
+    }
+    final row = await tester.runAsync(() => AppRepository.get(${entityConst(entity)}, id));
+    expect(row![${quote(field)}], ${quote(expected)});
+  });`];
+    });
+  });
+}
+
+function timeTerms(context: PageContext): Array<{ label: string; term: AppSpecAggregateTerm }> {
+  return context.spec.screens.flatMap((screen) => (screen.metrics ?? []).flatMap((metric) =>
+    metric.terms
+      .filter((term) => (term.month && !term.month.from) || term.dueWithin)
+      .map((term) => ({ label: `${screen.id} ${metric.label}`, term }))));
+}
+
+/** 本月和到期统计跟着今天走：用相对今天的日期造数据，换哪天跑都成立 */
+function timeFilterTests(context: PageContext): string[] {
+  return timeTerms(context).map(({ label, term }) => {
+    const base = Object.entries(term.where ?? {}).map(([key, value]) => `${quote(key)}: ${quote(value)}, `).join("")
+      + (term.sum ? `${quote(term.sum)}: 1, ` : "");
+    const literal = aggregateTermLiteral(term, context.entities);
+    const rows = term.dueWithin
+      ? [
+          ["today", "0"], ["edge", String(term.dueWithin.days)], ["late", String(term.dueWithin.days + 1)], ["overdue", "-1"]
+        ].map(([id, days]) => `      {"id": ${quote(id)}, ${base}${quote(term.dueWithin!.field)}: key(DateTime(now.year, now.month, now.day + ${days}))},`)
+      : [
+          `      {"id": "now", ${base}${quote(term.month!.field)}: now.toIso8601String()},`,
+          `      {"id": "old", ${base}${quote(term.month!.field)}: key(now.subtract(const Duration(days: 40)))},`
+        ];
+    return `  test(${quote(`时间统计 ${label}`)}, () async {
+    final now = DateTime.now();
+    String key(DateTime date) =>
+        "\${date.year.toString().padLeft(4, "0")}-\${date.month.toString().padLeft(2, "0")}-\${date.day.toString().padLeft(2, "0")}";
+    final rows = <Map<String, dynamic>>[
+${rows.join("\n")}
+      {"id": "empty", ${base}},
+    ];
+    final statistics = EntityStatistics(loader: (entity, {required int limit, required int offset}) async {
+      return rows.skip(offset).take(limit).toList();
+    });
+    expect(await statistics.aggregate([${literal}]), ${term.dueWithin ? 3 : 1});
+  });`;
+  });
 }
 
 function checkoutTest(context: PageContext): string {
@@ -290,13 +359,17 @@ function financeFlowTest(context: PageContext): string {
   const initialBalance = account.fields.find((field) => field.name === "balance");
   const spent = budget.fields.find((field) => field.name === "spent");
   if (!amount || !initialBalance || !spent) return "";
+  const transfer = transaction.fields.find((field) => field.name === "to_account_id")
+    && transaction.fields.find((field) => field.name === "type")?.options.includes("transfer");
   return `  testWidgets("记账后总览、余额和预算随修改删除更新", (tester) async {
+    // 总览统计本月，账单日期和预算月份都跟着今天走
+    final month = DateTime.now().toIso8601String().substring(0, 7);
     await tester.runAsync(() => AppRepository.deleteAllMyData());
     final accountRow = await tester.runAsync(() => AppRepository.insert(${entityConst(account)}, {
       "name": "现金", "balance": 100, "currency": "CNY",
     }));
     final budgetRow = await tester.runAsync(() => AppRepository.insert(${entityConst(budget)}, {
-      "category": "餐饮", "month": "2026-11", "limit_amount": 500, "spent": 999,
+      "category": "餐饮", "month": month, "limit_amount": 500, "spent": 999,
     }));
     final accountId = "\${accountRow!["id"]}";
     final budgetId = "\${budgetRow!["id"]}";
@@ -315,7 +388,7 @@ function financeFlowTest(context: PageContext): string {
     }
     Future<void> addEntry(String type, String category, String amount) async {
       await show(${entityConst(transaction)}.newPath({
-        "account_id": accountId, "type": type, "category": category, "date": "2026-11-06T12:00:00",
+        "account_id": accountId, "type": type, "category": category, "date": "$month-01T12:00:00",
       }));
       await saveAmount(amount);
     }
@@ -389,7 +462,26 @@ function financeFlowTest(context: PageContext): string {
     expect(groups.map((group) => group.total), unorderedEquals([57.25, 1000]));
     expect(groups.any((group) => group.displayLabel.contains("收入")), isTrue);
     expect(groups.any((group) => group.displayLabel.contains("支出")), isTrue);
-  });`;
+  });${transfer ? `
+
+  test("账户之间转账两边余额一出一进，不算收支", () async {
+    final rows = <Map<String, dynamic>>[
+      {"id": "1", "account_id": "a", "to_account_id": "b", "amount": 30, "type": "transfer", "category": "转账", "date": "2026-11-06"},
+      {"id": "2", "account_id": "a", "amount": 5, "type": "expense", "category": "餐饮", "date": "2026-11-06"},
+    ];
+    final statistics = EntityStatistics(loader: (entity, {required int limit, required int offset}) async {
+      expect(entity.table, ${entityConst(transaction)}.table);
+      return rows.skip(offset).take(limit).toList();
+    });
+    final from = await statistics.displayRow(${entityConst(account)}, {"id": "a", "balance": 100});
+    final to = await statistics.displayRow(${entityConst(account)}, {"id": "b", "balance": 0});
+    expect(from["balance"], 65);
+    expect(to["balance"], 30);
+    final spent = await statistics.aggregate([
+      AggregateTerm(table: ${entityConst(transaction)}.table, sumField: "amount", where: const {"type": "expense"}),
+    ], money: true);
+    expect(spent, 5);
+  });` : ""}`;
 }
 
 function collectTests(context: PageContext): string[] {
@@ -407,12 +499,14 @@ function collectTests(context: PageContext): string[] {
     for (const action of screen.actions ?? []) {
       tests.push(actionTest(screen, action, entity, context));
     }
+    tests.push(...dateShiftTests(screen, entity));
   }
   tests.push(...spec.screens.filter((s) => s.sort).map((s) => sortTest(s, context)).filter(Boolean));
   tests.push(...spec.screens.filter((s) => s.type === "chat").slice(0, 1).map(chatTest));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);
   tests.push(...statisticsTests(context));
+  tests.push(...timeFilterTests(context));
   const finance = financeFlowTest(context);
   if (finance) tests.push(finance);
   return tests;
@@ -420,6 +514,12 @@ function collectTests(context: PageContext): string[] {
 
 export function emitAppFlowTestDart(spec: AppSpec, context: PageContext): string {
   const pkg = spec.appName;
+  const tests = collectTests(context).join("\n\n");
+  const helpers = helperBlocks(tests);
+  const body = `${helpers}\n${tests}`;
+  // 辅助函数按需生成后，这两个 import 也可能用不到
+  const repositoryImport = body.includes("AppRepository") ? `import "package:${pkg}/core/data/app_repository.dart";\n` : "";
+  const schemaImport = /\b(EntityDef|AggregateTerm)\b/.test(body) ? `import "package:${pkg}/core/entity/entity_schema.dart";\n` : "";
   return `import "dart:async";
 
 import "package:flutter/material.dart";
@@ -428,10 +528,8 @@ import "package:go_router/go_router.dart";
 import "package:intl/date_symbol_data_local.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
-import "package:${pkg}/core/data/app_repository.dart";
-${spec.screens.some((s) => s.type === "chat") ? `import "package:${pkg}/core/entity/chat_views.dart";\n` : ""}${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
-import "package:${pkg}/core/entity/entity_schema.dart";
-${hasStatistics(context) ? `import "package:${pkg}/core/entity/entity_statistics.dart";\n` : ""}\
+${repositoryImport}${spec.screens.some((s) => s.type === "chat") ? `import "package:${pkg}/core/entity/chat_views.dart";\n` : ""}${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
+${schemaImport}${hasStatistics(context) ? `import "package:${pkg}/core/entity/entity_statistics.dart";\n` : ""}\
 import "package:${pkg}/core/theme/app_theme.dart";
 import "package:${pkg}/generated/app_schema.dart";
 import "package:${pkg}/router/app_router.dart";
@@ -458,23 +556,38 @@ void main() {
     return router;
   }
 
-  /// 等异步数据和 SnackBar 结束
+${body}
+}
+`;
+}
+
+/** 测试辅助函数只在被用到时生成，否则 dart analyze 报 unused_element */
+const HELPERS: Array<{ name: string; source: string; needs?: string[] }> = [
+  {
+    name: "settle",
+    source: `  /// 等异步数据和 SnackBar 结束
   Future<void> settle(WidgetTester tester) async {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-  }
-
-  Future<void> shortSettle(WidgetTester tester) async {
+  }`,
+  },
+  {
+    name: "shortSettle",
+    source: `  Future<void> shortSettle(WidgetTester tester) async {
     await tester.pump(const Duration(seconds: 1));
-  }
-
-  Future<int> countRows(WidgetTester tester, EntityDef entity) async {
+  }`,
+  },
+  {
+    name: "countRows",
+    source: `  Future<int> countRows(WidgetTester tester, EntityDef entity) async {
     final count = await tester.runAsync(() => AppRepository.count(entity));
     return count ?? 0;
-  }
-
-  Future<String> rowWhere(
+  }`,
+  },
+  {
+    name: "rowWhere",
+    source: `  Future<String> rowWhere(
     WidgetTester tester,
     EntityDef entity,
     Map<String, String> values,
@@ -484,15 +597,23 @@ void main() {
           ...values,
         }));
     return "\${row?["id"]}";
-  }
-
-  Future<String> firstRowId(WidgetTester tester, EntityDef entity) async {
+  }`,
+  },
+  {
+    name: "firstRowId",
+    needs: ["rowWhere"],
+    source: `  Future<String> firstRowId(WidgetTester tester, EntityDef entity) async {
     final rows = await tester.runAsync(() => AppRepository.list(entity, limit: 1));
     if (rows != null && rows.isNotEmpty) return "\${rows.first["id"]}";
     return rowWhere(tester, entity, const {});
-  }
+  }`,
+  },
+];
 
-${collectTests(context).join("\n\n")}
-}
-`;
+function helperBlocks(tests: string): string {
+  const used = new Set(HELPERS.filter((helper) => tests.includes(`${helper.name}(`)).map((helper) => helper.name));
+  for (const helper of HELPERS) {
+    if (used.has(helper.name)) helper.needs?.forEach((name) => used.add(name));
+  }
+  return HELPERS.filter((helper) => used.has(helper.name)).map((helper) => `${helper.source}\n`).join("\n");
 }

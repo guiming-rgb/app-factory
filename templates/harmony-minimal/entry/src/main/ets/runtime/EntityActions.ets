@@ -3,12 +3,43 @@ import { EntityAction, EntityDef, EntityRegistry } from './EntitySchema'
 import { ListQuery, EntityStore } from './EntityStore'
 import { text } from './EntityFormat'
 
+function pad2(value: number): string {
+  return value < 10 ? `0${value}` : `${value}`
+}
+
+/**
+ * 周期提醒顺延：$nextWeek:字段 加 7 天，$nextMonth:字段 加一个月（月底按当月最后一天）。
+ * 字段为空或不是日期时从今天起算。只有日期的值仍写回 YYYY-MM-DD。
+ */
+function shiftDate(unit: string, current: string): string {
+  const day = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(current)
+  const valid = day === null && current.length > 0 && Number.isFinite(Date.parse(current))
+  let base: Date = new Date()
+  if (day !== null) {
+    base = new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]))
+  } else if (valid) {
+    base = new Date(current)
+  }
+  let next: Date
+  if (unit === 'nextWeek') {
+    next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + 7, base.getHours(), base.getMinutes())
+  } else {
+    const lastDay = new Date(base.getFullYear(), base.getMonth() + 2, 0).getDate()
+    next = new Date(base.getFullYear(), base.getMonth() + 1, Math.min(base.getDate(), lastDay),
+      base.getHours(), base.getMinutes())
+  }
+  if (valid) return next.toISOString()
+  return `${next.getFullYear()}-${pad2(next.getMonth() + 1)}-${pad2(next.getDate())}`
+}
+
 function resolveValue(value: Object, row: Record<string, Object>): Object {
   if (typeof value !== 'string') return value
   const raw = value as string
   if (!raw.startsWith('$')) return raw
   const key = raw.substring(1)
   if (key === 'now') return new Date().toISOString()
+  const shift = /^(nextWeek|nextMonth):(\w+)$/.exec(key)
+  if (shift !== null) return shiftDate(shift[1], text(row, shift[2]))
   const found: Object | undefined = row[key]
   return found === undefined || found === null ? '' : found
 }
@@ -37,7 +68,7 @@ export function openRoute(route: string, row: Record<string, Object>): void {
 }
 
 export function isVisible(action: EntityAction, row: Record<string, Object>): boolean {
-  return action.whenField.length === 0 || text(row, action.whenField) === action.whenValue
+  return Object.keys(action.when).every((key: string) => text(row, key) === action.when[key])
 }
 
 async function confirmed(message: string): Promise<boolean> {
