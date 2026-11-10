@@ -1,5 +1,6 @@
 import type { AppSpec, AppSpecDerivedField, AppSpecScreen } from "./types";
 import { normalizeStatistics } from "./statistics";
+import { couponDiscountField, isCouponEntityName, orderCouponFields } from "./checkout-coupon";
 import {
   entityTableName,
   listTitleField,
@@ -415,12 +416,35 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
     return rest;
   });
 
+  const paid = needsOrder ? unique.map(withPaymentFields) : unique;
   const normalized: AppSpec = {
     ...spec,
     screens: checked,
-    entities: needsOrder ? unique.map(withPaymentFields) : unique
+    entities: needsOrder ? withCouponFields(paid) : paid
   };
   return normalizeStatistics(normalized, parseEntities(normalized));
+}
+
+/**
+ * 购物车结算又有优惠券时，订单要能记用了哪张券、抵了多少。
+ * 订单的认法和三栈生成器找购物车订单一致：名字带 order、有金额字段的第一个实体。
+ */
+function withCouponFields(entities: unknown[]): unknown[] {
+  const list = entities as AppSpecEntity[];
+  const hasCart = list.some((entity) => /cart|basket/.test(String(entity?.name).toLowerCase()));
+  const coupon = list.find((entity) => isCouponEntityName(String(entity?.name)) && couponDiscountField(entity));
+  const order = list.find((entity) =>
+    /order/.test(String(entity?.name).toLowerCase()) && !isCouponEntityName(String(entity?.name))
+    && (entity.fields ?? []).some((field) => MONEY_FIELD.test(field.name)));
+  if (!hasCart || !coupon || !order) return entities;
+  const { couponField, discountField } = orderCouponFields(coupon);
+  const names = new Set(order.fields.map((field) => field.name));
+  const extra = [
+    ...(names.has(couponField) ? [] : [{ name: couponField, type: "uuid" }]),
+    ...(names.has(discountField) ? [] : [{ name: discountField, type: "float" }])
+  ];
+  if (extra.length === 0) return entities;
+  return entities.map((raw) => raw === order ? { ...order, fields: [...order.fields, ...extra] } : raw);
 }
 
 /** 订单类实体没有金额字段时补上，否则支付页没地方写 */
@@ -441,6 +465,8 @@ export { primaryKeyField };
 export type SeedValue = string | number | boolean | string[] | { daysFromNow: number };
 
 const SAMPLE_MONEY = [29.9, 59, 128, 199, 268, 399];
+const SAMPLE_DISCOUNT = [5, 8, 10, 15, 20, 30];
+const SAMPLE_MIN_ORDER = [20, 30, 40, 60, 80, 120];
 /** 北京、上海、广州、深圳、成都、杭州 */
 const SAMPLE_CITIES = [[39.9, 116.4], [31.2, 121.5], [23.1, 113.3], [22.5, 114.1], [30.6, 104.1], [30.3, 120.2]];
 const SAMPLE_VIDEO = "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4";
@@ -453,6 +479,12 @@ function seedValue(field: PresentedField, entity: PresentedEntity, index: number
   if (field.name === "latitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][0];
   if (field.name === "longitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][1];
   if (field.name === entity.videoField) return SAMPLE_VIDEO;
+  if (field.kind === "money" && field.name === "discount") return SAMPLE_DISCOUNT[index % SAMPLE_DISCOUNT.length];
+  if (field.kind === "money" && field.name === "min_order") return SAMPLE_MIN_ORDER[index % SAMPLE_MIN_ORDER.length];
+  if (field.name === entity.titleField && isCouponEntityName(entity.name)) {
+    const position = index % SAMPLE_DISCOUNT.length;
+    return `满${SAMPLE_MIN_ORDER[position]}减${SAMPLE_DISCOUNT[position]}`;
+  }
   switch (field.kind) {
     case "money": return SAMPLE_MONEY[index % SAMPLE_MONEY.length];
     case "rating": return Number((4.2 + index * 0.1).toFixed(1));

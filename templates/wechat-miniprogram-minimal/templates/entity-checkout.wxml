@@ -9,6 +9,14 @@
     <view class="entity-field-label">收货地址</view>
     <input class="entity-input" value="{{address}}" bindinput="onAddressInput" />
   </view>
+  <view class="entity-form-item" wx:if="{{hasCoupons}}">
+    <view class="entity-field-label">优惠券</view>
+    <view class="entity-subtitle" wx:if="{{couponLabels.length <= 1}}">暂无可用优惠券</view>
+    <picker wx:else range="{{couponLabels}}" value="{{couponIndex}}" bindchange="onPickCoupon">
+      <view class="entity-input">{{couponLabels[couponIndex]}}</view>
+    </picker>
+  </view>
+  <view class="entity-subtitle" wx:if="{{discount}}">商品金额 ¥{{subtotal}} · 优惠 -¥{{discount}}</view>
   <view class="entity-total">合计 ¥{{total}}</view>
   <view class="entity-subtitle">未接入在线支付，提交后订单状态为待支付</view>
   <view class="entity-error" wx:if="{{error}}">{{error}}</view>

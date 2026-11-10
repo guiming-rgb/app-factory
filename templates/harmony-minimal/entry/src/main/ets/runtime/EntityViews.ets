@@ -8,6 +8,7 @@ import {
   formatValue, parseInput, rowImage, rowPrice, rowStatus, rowSubtitle, rowTitle, statusLabel, text
 } from './EntityFormat'
 import { EntityStatistics, StatisticsGroup, unavailableStatistics, validateStatisticsForm } from './EntityStatistics'
+import { CouponConfig, centsText, eligibleCoupons, moneyCents } from './EntityCoupons'
 
 function shownField(entity: EntityDef, row: Record<string, Object>, name: string): string {
   if (entity.derivedField(name) !== undefined) return text(row, name)
@@ -767,7 +768,18 @@ export struct CheckoutView {
   statusField: string = ''
   addressField: string = ''
   ordersRoute: string = ''
+  /** 有优惠券时结算页可以选券抵扣；couponTable 为空表示没有优惠券 */
+  couponTable: string = ''
+  couponOwnerField: string = ''
+  couponDiscountField: string = ''
+  couponMinField: string = ''
+  couponExpireField: string = ''
+  orderCouponField: string = ''
+  orderDiscountField: string = ''
   @State rows: Array<Record<string, Object>> = []
+  @State coupons: Array<Record<string, Object>> = []
+  /** 0 是不使用，其余是第几张可用券 */
+  @State couponIndex: number = 0
   @State address: string = ''
   @State saving: boolean = false
   @State errorText: string = ''
@@ -776,18 +788,57 @@ export struct CheckoutView {
     this.load()
   }
 
-  async load(): Promise<void> {
-    const query = new ListQuery()
-    query.limit = 200
-    this.rows = await EntityStore.list(requireEntity(this.cartTable), query)
+  couponConfig(): CouponConfig {
+    const config = new CouponConfig()
+    config.table = this.couponTable
+    config.ownerField = this.couponOwnerField
+    config.discountField = this.couponDiscountField
+    config.minField = this.couponMinField
+    config.expireField = this.couponExpireField
+    config.orderCouponField = this.orderCouponField
+    config.orderDiscountField = this.orderDiscountField
+    return config
   }
 
-  sum(): number {
+  async load(): Promise<void> {
+    try {
+      const query = new ListQuery()
+      query.limit = 200
+      this.rows = await EntityStore.list(requireEntity(this.cartTable), query)
+      if (this.couponTable.length > 0) {
+        // 券和订单都读全量，判断哪张已经用过
+        const statistics = new EntityStatistics()
+        this.coupons = eligibleCoupons(this.couponConfig(), await statistics.rows(this.couponTable),
+          await statistics.rows(this.orderTable), this.subtotalCents(), this.statusField,
+          EntityStore.isCloud() ? EntityStore.currentUserId() : '', new Date())
+        // 默认用抵扣最多的那张
+        this.couponIndex = this.coupons.length > 0 ? 1 : 0
+      }
+    } catch (error) {
+      this.errorText = `加载失败：${String(error)}`
+    }
+  }
+
+  /** 金额按分算，避免 19.9 × 2 这种浮点误差 */
+  subtotalCents(): number {
     let total = 0
     this.rows.forEach((row: Record<string, Object>) => {
-      total += Number(text(row, this.priceField)) * Number(text(row, this.quantityField))
+      const quantity = Number(text(row, this.quantityField) || '1')
+      total += Math.round(moneyCents(row[this.priceField]) * (Number.isFinite(quantity) ? quantity : 1))
     })
     return total
+  }
+
+  discountCents(): number {
+    if (this.couponIndex <= 0 || this.couponIndex > this.coupons.length) return 0
+    return Math.min(moneyCents(this.coupons[this.couponIndex - 1][this.couponDiscountField]), this.subtotalCents())
+  }
+
+  couponLabel(row: Record<string, Object>): string {
+    const title = rowTitle(requireEntity(this.couponTable), row)
+    const min = this.couponMinField.length > 0 ? moneyCents(row[this.couponMinField]) : 0
+    const rule = min > 0 ? ` · 满¥${centsText(min)}可用` : ''
+    return `${title} 减¥${centsText(moneyCents(row[this.couponDiscountField]))}${rule}`
   }
 
   async submit(): Promise<void> {
@@ -798,10 +849,15 @@ export struct CheckoutView {
     this.saving = true
     this.errorText = ''
     try {
+      const discount = this.discountCents()
       const values: Record<string, Object> = {}
-      values[this.totalField] = this.sum()
+      values[this.totalField] = (this.subtotalCents() - discount) / 100
       if (this.statusField.length > 0) values[this.statusField] = 'unpaid'
       if (this.addressField.length > 0) values[this.addressField] = this.address.trim()
+      if (this.couponIndex > 0 && this.couponIndex <= this.coupons.length) {
+        values[this.orderCouponField] = text(this.coupons[this.couponIndex - 1], 'id')
+        values[this.orderDiscountField] = discount / 100
+      }
       await EntityStore.insert(requireEntity(this.orderTable), values)
       for (const row of this.rows) {
         await EntityStore.remove(requireEntity(this.cartTable), text(row, 'id'))
@@ -839,7 +895,30 @@ export struct CheckoutView {
               this.address = value
             })
         }
-        Text(`合计 ¥${this.sum().toFixed(2)}`).fontSize(18).fontWeight(FontWeight.Bold).width('100%')
+        if (this.couponTable.length > 0) {
+          Text('优惠券').fontSize(15).fontWeight(FontWeight.Medium).width('100%').margin({ top: 8 })
+          if (this.coupons.length === 0) {
+            Text('暂无可用优惠券').fontSize(13).fontColor(MUTED).width('100%').margin({ top: 4, bottom: 8 })
+          } else {
+            Text(`${this.couponIndex === 0 ? '●' : '○'} 不使用优惠券`)
+              .fontSize(14).width('100%').padding({ top: 6, bottom: 6 })
+              .onClick(() => {
+                this.couponIndex = 0
+              })
+            ForEach(this.coupons, (row: Record<string, Object>, index: number) => {
+              Text(`${this.couponIndex === index + 1 ? '●' : '○'} ${this.couponLabel(row)}`)
+                .fontSize(14).width('100%').padding({ top: 6, bottom: 6 })
+                .onClick(() => {
+                  this.couponIndex = index + 1
+                })
+            }, (row: Record<string, Object>) => `${text(row, 'id')}-${this.couponIndex}`)
+          }
+        }
+        if (this.discountCents() > 0) {
+          Text(`商品金额 ¥${centsText(this.subtotalCents())} · 优惠 -¥${centsText(this.discountCents())}`)
+            .fontSize(13).fontColor(MUTED).width('100%')
+        }
+        Text(`合计 ¥${centsText(this.subtotalCents() - this.discountCents())}`).fontSize(18).fontWeight(FontWeight.Bold).width('100%')
         Text('未接入在线支付，提交后订单状态为待支付').fontSize(12).fontColor(MUTED).width('100%').margin({ bottom: 12 })
         if (this.errorText.length > 0) {
           Text(this.errorText).fontSize(13).fontColor(Color.Red).margin({ bottom: 8 })

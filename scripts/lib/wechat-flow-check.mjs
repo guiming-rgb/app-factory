@@ -337,6 +337,44 @@ export async function runWechatFlows(appDir) {
         if ((await store.count(order)) !== before + 1) errors.push("结算没有生成订单");
         if ((await store.count(cart)) !== 0) errors.push("结算后购物车没有清空");
         checkNav("结算后");
+
+        // 结算用券：自动选最优、能取消、过期和不够门槛的不出现、用过的不能再用
+        if (page.couponConfig) {
+          const config = page.couponConfig;
+          const couponEntity = store.byTable(config.table);
+          for (const row of await store.list(couponEntity, { limit: 1000 })) await store.remove(couponEntity, row.id);
+          const make = (title, discount, minimum, days) => store.insert(couponEntity, Object.assign(
+            { [couponEntity.titleField]: title, [config.discountField]: discount },
+            config.minField ? { [config.minField]: minimum } : {},
+            config.expireField ? { [config.expireField]: new Date(Date.now() + days * 86400000).toISOString() } : {}
+          ));
+          if (config.expireField) await make("已过期券", 20, 0, -1);
+          if (config.minField) await make("门槛太高", 15, 100, 7);
+          const usable = await make("满30减10", 10, 30, 7);
+          await store.insert(cart, { [cart.titleField]: "优惠测试商品", [cart.priceField]: 19.9, qty: 2 });
+          const couponPage = await reload(pagePath, {});
+          if (couponPage.data.total !== "29.80" || couponPage.data.discount !== "10.00") {
+            errors.push(`优惠券没有自动抵扣：合计 ${couponPage.data.total}`);
+          }
+          if (couponPage.data.couponLabels.some((label) => /已过期券|门槛太高/.test(label))) errors.push("不可用的优惠券出现在结算页");
+          couponPage.onPickCoupon(event({}, 0));
+          if (couponPage.data.total !== "39.80") errors.push("不使用优惠券后金额没有恢复");
+          couponPage.onPickCoupon(event({}, 1));
+          couponPage.onAddressInput(event({}, "测试地址"));
+          const beforeCoupon = await store.count(order);
+          await couponPage.onSubmit();
+          const created = (await store.list(order, { limit: 1000 }))
+            .find((row) => String(row[config.orderCouponField]) === String(usable.id));
+          if ((await store.count(order)) !== beforeCoupon + 1 || !created
+            || Number(created[order.priceField]) !== 29.8 || Number(created[config.orderDiscountField]) !== 10) {
+            errors.push("用券订单的金额或券记录不对");
+          }
+          await store.insert(cart, { [cart.titleField]: "优惠测试商品", [cart.priceField]: 19.9, qty: 2 });
+          const again = await reload(pagePath, {});
+          if (again.data.total !== "39.80" || again.data.couponLabels.length > 1) errors.push("同一张优惠券可以重复使用");
+          for (const row of await store.list(cart, { limit: 1000 })) await store.remove(cart, row.id);
+          checkNav("优惠券结算后");
+        }
       } catch (error) {
         errors.push(`结算流程抛错：${error.message}`);
       }

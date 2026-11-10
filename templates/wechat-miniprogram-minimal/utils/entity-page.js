@@ -3,6 +3,7 @@ const actions = require("./entity-actions");
 const { formatValue, parseInput, field, firstImage, rowView, statusLabel } = require("./entity-format");
 const schema = require("../generated/app_schema");
 const statistics = require("./entity-statistics");
+const coupons = require("./entity-coupons");
 
 /**
  * 页面逻辑只写一份。生成的页面只声明绑定哪个实体、有哪些动作。
@@ -393,26 +394,71 @@ function dashboardPage(config) {
 
 function checkoutPage(config) {
   return {
-    data: { rows: [], total: "0.00", address: "", needsAddress: Boolean(config.addressField), loading: true, saving: false, error: "" },
+    data: {
+      rows: [], subtotal: "0.00", discount: "", total: "0.00", address: "", needsAddress: Boolean(config.addressField),
+      hasCoupons: Boolean(config.coupon), couponLabels: [], couponIndex: 0, loading: true, saving: false, error: ""
+    },
     onLoad() {
       this.cart = schema.entities[config.cart];
       this.order = schema.entities[config.order];
+      this.couponConfig = config.coupon || null;
+      this.couponEntity = config.coupon ? store.byTable(config.coupon.table) : null;
+      this.eligible = [];
+      this.couponIndex = 0;
       setTitle(config.title);
     },
     onShow() {
       return this.load();
     },
-    sum() {
+    /** 金额按分算，避免 19.9 × 2 这种浮点误差 */
+    subtotalCents() {
       return this.rawRows.reduce((total, row) =>
-        total + (Number(row[config.priceField]) || 0) * (Number(row[config.quantityField]) || 1), 0);
+        total + Math.round(coupons.cents(row[config.priceField]) * (Number(row[config.quantityField]) || 1)), 0);
+    },
+    discountCents() {
+      const coupon = this.couponIndex > 0 ? this.eligible[this.couponIndex - 1] : null;
+      if (!coupon) return 0;
+      return Math.min(coupons.cents(coupon[this.couponConfig.discountField]), this.subtotalCents());
     },
     async load() {
-      this.rawRows = await store.list(this.cart, { limit: 200 });
+      try {
+        this.rawRows = await store.list(this.cart, { limit: 200 });
+        this.eligible = [];
+        if (this.couponEntity) {
+          // 券和订单都读全量，判断哪张已经用过
+          const scope = statistics.createScope();
+          this.eligible = coupons.eligible(this.couponConfig, await scope.rows(this.couponEntity), await scope.rows(this.order), {
+            subtotal: this.subtotalCents(),
+            statusField: config.statusField,
+            userId: store.isCloud() ? store.currentUserId() : ""
+          });
+        }
+        // 第 0 项是不使用，默认用抵扣最多的那张
+        this.couponIndex = this.eligible.length > 0 ? 1 : 0;
+        this.render();
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    render() {
+      const subtotal = this.subtotalCents();
+      const discount = this.discountCents();
       this.setData({
         rows: this.rawRows.map((row) => Object.assign(rowView(this.cart, row), { quantity: row[config.quantityField] || 1 })),
-        total: this.sum().toFixed(2),
+        subtotal: coupons.centsText(subtotal),
+        discount: discount > 0 ? coupons.centsText(discount) : "",
+        total: coupons.centsText(subtotal - discount),
+        couponLabels: this.couponEntity
+          ? ["不使用优惠券"].concat(this.eligible.map((row) => coupons.label(this.couponConfig, this.couponEntity.titleField, row)))
+          : [],
+        couponIndex: this.couponIndex,
         loading: false
       });
+    },
+    onPickCoupon(event) {
+      const index = Number(event.detail.value) || 0;
+      this.couponIndex = index >= 0 && index <= this.eligible.length ? index : 0;
+      this.render();
     },
     onAddressInput(event) {
       this.setData({ address: event.detail.value });
@@ -424,9 +470,16 @@ function checkoutPage(config) {
       }
       this.setData({ saving: true, error: "" });
       try {
-        const values = { [config.totalField]: this.sum() };
+        const subtotal = this.subtotalCents();
+        const discount = this.discountCents();
+        const values = { [config.totalField]: (subtotal - discount) / 100 };
         if (config.statusField) values[config.statusField] = "unpaid";
         if (config.addressField) values[config.addressField] = this.data.address.trim();
+        const coupon = this.couponIndex > 0 ? this.eligible[this.couponIndex - 1] : null;
+        if (coupon) {
+          values[this.couponConfig.orderCouponField] = coupon.id;
+          values[this.couponConfig.orderDiscountField] = discount / 100;
+        }
         await store.insert(this.order, values);
         for (const row of this.rawRows) await store.remove(this.cart, row.id);
         wx.showToast({ title: "订单已提交", icon: "success" });

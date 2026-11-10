@@ -8,6 +8,7 @@ import {
   type PresentedField,
   type SeedValue
 } from "@/lib/app-spec/entity-presentation";
+import { findCouponSetup, type CouponSetup } from "@/lib/app-spec/checkout-coupon";
 import { flutterPageClassName, pascalCase } from "./screen-page-names";
 
 /**
@@ -49,6 +50,8 @@ type CartSetup = {
   addressField?: string;
   checkoutRoute: string;
   ordersRoute?: string;
+  /** 有优惠券实体时结算可选券抵扣 */
+  coupon?: CouponSetup;
 };
 
 function findEntity(context: Context, name?: string): PresentedEntity | undefined {
@@ -82,7 +85,8 @@ function findCartSetup(spec: AppSpec, entities: PresentedEntity[]): CartSetup | 
     statusField: order.statusField,
     addressField: order.fields.find((f) => f.name === "address")?.name,
     checkoutRoute: routePath(checkout.id),
-    ordersRoute: orderList ? routePath(orderList.id) : undefined
+    ordersRoute: orderList ? routePath(orderList.id) : undefined,
+    coupon: findCouponSetup(entities, order)
   };
 }
 
@@ -580,6 +584,20 @@ class ${className} extends StatelessWidget {
 `;
 }
 
+function couponArg(coupon?: CouponSetup): string {
+  if (!coupon) return "";
+  const optional = [
+    coupon.minField ? `\n          minField: ${dartString(coupon.minField)},` : "",
+    coupon.expireField ? `\n          expireField: ${dartString(coupon.expireField)},` : ""
+  ].join("");
+  return `\n        coupon: const CheckoutCoupon(
+          entity: ${entityConst(coupon.coupon)},
+          discountField: ${dartString(coupon.discountField)},
+          orderCouponField: ${dartString(coupon.orderCouponField)},
+          orderDiscountField: ${dartString(coupon.orderDiscountField)},${optional}
+        ),`;
+}
+
 export function emitCheckoutPage(screen: AppSpecScreen, context: Context): string {
   const cart = context.cart;
   if (!cart) return emitAmountPaymentPage(screen, context);
@@ -596,7 +614,7 @@ class ${className} extends StatelessWidget {
         order: ${entityConst(cart.order)},
         priceField: ${dartString(cart.priceField)},
         quantityField: ${dartString(cart.quantityField)},
-        totalField: ${dartString(cart.totalField)},${optionalField("statusField", cart.statusField).replace("\n  ", "\n        ")}${optionalField("addressField", cart.addressField).replace("\n  ", "\n        ")}${cart.ordersRoute ? `\n        ordersRoute: ${dartString(cart.ordersRoute)},` : ""}
+        totalField: ${dartString(cart.totalField)},${optionalField("statusField", cart.statusField).replace("\n  ", "\n        ")}${optionalField("addressField", cart.addressField).replace("\n  ", "\n        ")}${cart.ordersRoute ? `\n        ordersRoute: ${dartString(cart.ordersRoute)},` : ""}${couponArg(cart.coupon)}
       );
 }
 `;

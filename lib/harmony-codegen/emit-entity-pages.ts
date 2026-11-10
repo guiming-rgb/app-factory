@@ -8,6 +8,7 @@ import {
   type PresentedEntity,
   type SeedValue
 } from "@/lib/app-spec/entity-presentation";
+import { findCouponSetup, type CouponSetup } from "@/lib/app-spec/checkout-coupon";
 import { harmonyPageComponentName } from "./emit";
 
 /**
@@ -25,6 +26,7 @@ type CartSetup = {
   addressField?: string;
   checkoutScreen: AppSpecScreen;
   orderList?: AppSpecScreen;
+  coupon?: CouponSetup;
 };
 
 export type HarmonyPageContext = {
@@ -82,7 +84,8 @@ function findCartSetup(spec: AppSpec, entities: PresentedEntity[]): CartSetup | 
     statusField: order.statusField,
     addressField: order.fields.find((f) => f.name === "address")?.name,
     checkoutScreen,
-    orderList: firstScreen(spec, order, "list")
+    orderList: firstScreen(spec, order, "list"),
+    coupon: findCouponSetup(entities, order)
   };
 }
 
@@ -416,7 +419,11 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
       const cart = context.cart;
       if (cart) {
         const orders = cart.orderList ? screenRoute(cart.orderList, context) : "";
-        return `CheckoutView({ cartTable: ${quote(cart.cart.table)}, orderTable: ${quote(cart.order.table)}, priceField: ${quote(cart.priceField)}, quantityField: ${quote(cart.quantityField)}, totalField: ${quote(cart.totalField)}, statusField: ${quote(cart.statusField ?? "")}, addressField: ${quote(cart.addressField ?? "")}, ordersRoute: ${quote(orders)} })`;
+        const coupon = cart.coupon;
+        const couponArgs = coupon
+          ? `, couponTable: ${quote(coupon.coupon.table)}, couponOwnerField: ${quote(coupon.coupon.ownerField)}, couponDiscountField: ${quote(coupon.discountField)}, couponMinField: ${quote(coupon.minField ?? "")}, couponExpireField: ${quote(coupon.expireField ?? "")}, orderCouponField: ${quote(coupon.orderCouponField)}, orderDiscountField: ${quote(coupon.orderDiscountField)}`
+          : "";
+        return `CheckoutView({ cartTable: ${quote(cart.cart.table)}, orderTable: ${quote(cart.order.table)}, priceField: ${quote(cart.priceField)}, quantityField: ${quote(cart.quantityField)}, totalField: ${quote(cart.totalField)}, statusField: ${quote(cart.statusField ?? "")}, addressField: ${quote(cart.addressField ?? "")}, ordersRoute: ${quote(orders)}${couponArgs} })`;
       }
       const order = context.entities.find((e) => /order|payment|transaction/.test(e.name.toLowerCase()) && e.priceField);
       if (!order) throw new Error("支付屏幕没有可写入的订单实体");

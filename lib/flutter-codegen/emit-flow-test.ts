@@ -209,6 +209,62 @@ ${address}    await tester.tap(find.text("提交订单"));
   });`;
 }
 
+/** 结算用券：自动选最优、能取消、过期和不够门槛的不出现、用过的不能再用 */
+function couponTest(context: PageContext): string {
+  const cart = context.cart;
+  const coupon = cart?.coupon;
+  if (!cart || !coupon) return "";
+  const couponEntity = entityConst(coupon.coupon);
+  const cartEntity = entityConst(cart.cart);
+  const values = (title: string, discount: number, minimum: number, days: number) => {
+    const parts = [`${quote(coupon.coupon.titleField)}: ${quote(title)}`, `${quote(coupon.discountField)}: ${discount}`];
+    if (coupon.minField) parts.push(`${quote(coupon.minField)}: ${minimum}`);
+    if (coupon.expireField) parts.push(`${quote(coupon.expireField)}: DateTime.now().add(const Duration(days: ${days})).toIso8601String()`);
+    return `{${parts.join(", ")}}`;
+  };
+  const cartRow = `{${quote(cart.cart.titleField)}: "流程测试商品", ${quote(cart.priceField)}: 19.9, ${quote(cart.quantityField)}: 2}`;
+  const address = cart.addressField
+    ? `    await tester.enterText(find.widgetWithText(TextField, "收货地址"), "测试地址");\n`
+    : "";
+  return `  testWidgets("结算用优惠券抵扣，一张券只用一次", (tester) async {
+    final router = await boot(tester);
+    final couponId = await tester.runAsync(() async {
+      for (final row in await AppRepository.list(${couponEntity}, limit: 500)) {
+        await AppRepository.remove(${couponEntity}, "\${row["id"]}");
+      }
+${coupon.expireField ? `      await AppRepository.insert(${couponEntity}, ${values("已过期券", 20, 0, -1)});\n` : ""}${coupon.minField ? `      await AppRepository.insert(${couponEntity}, ${values("门槛太高", 15, 100, 7)});\n` : ""}      final usable = await AppRepository.insert(${couponEntity}, ${values("满30减10", 10, 30, 7)});
+      await AppRepository.insert(${cartEntity}, ${cartRow});
+      return "\${usable["id"]}";
+    });
+    unawaited(openRouteWith(router, ${quote(cart.checkoutRoute)}));
+    await settle(tester);
+    expect(find.text("合计 ¥29.80"), findsOneWidget);
+    expect(find.textContaining("已过期券"), findsNothing);
+    expect(find.textContaining("门槛太高"), findsNothing);
+    await tester.tap(find.text("不使用优惠券"));
+    await tester.pumpAndSettle();
+    expect(find.text("合计 ¥39.80"), findsOneWidget);
+    await tester.tap(find.textContaining("满30减10"));
+    await tester.pumpAndSettle();
+    expect(find.text("合计 ¥29.80"), findsOneWidget);
+${address}    final submit = find.text("提交订单");
+    await tester.ensureVisible(submit);
+    await tester.pumpAndSettle();
+    await tester.tap(submit);
+    await settle(tester);
+    final orders = await tester.runAsync(() => AppRepository.list(${entityConst(cart.order)}, limit: 10));
+    expect(orders, hasLength(1));
+    expect(orders!.single[${quote(cart.totalField)}], 29.8);
+    expect(orders.single[${quote(coupon.orderDiscountField)}], 10);
+    expect("\${orders.single[${quote(coupon.orderCouponField)}]}", couponId);
+    await tester.runAsync(() => AppRepository.insert(${cartEntity}, ${cartRow}));
+    unawaited(openRouteWith(router, ${quote(cart.checkoutRoute)}));
+    await settle(tester);
+    expect(find.text("合计 ¥39.80"), findsOneWidget);
+    expect(find.text("暂无可用优惠券"), findsOneWidget);
+  });`;
+}
+
 function amountPaymentTest(context: PageContext): string {
   const screen = context.spec.screens.find((s) => s.type === "payment");
   if (!screen) return "";
@@ -505,6 +561,8 @@ function collectTests(context: PageContext): string[] {
   tests.push(...spec.screens.filter((s) => s.type === "chat").slice(0, 1).map(chatTest));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);
+  const coupon = couponTest(context);
+  if (coupon) tests.push(coupon);
   tests.push(...statisticsTests(context));
   tests.push(...timeFilterTests(context));
   const finance = financeFlowTest(context);

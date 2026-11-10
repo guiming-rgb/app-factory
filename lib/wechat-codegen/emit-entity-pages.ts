@@ -8,6 +8,7 @@ import {
   type PresentedEntity,
   type SeedValue
 } from "@/lib/app-spec/entity-presentation";
+import { findCouponSetup, type CouponSetup } from "@/lib/app-spec/checkout-coupon";
 import { wechatPagePath } from "./emit";
 
 /**
@@ -25,6 +26,7 @@ type CartSetup = {
   addressField?: string;
   checkoutPage: string;
   ordersPage?: string;
+  coupon?: CouponSetup;
 };
 
 export type WechatPageContext = {
@@ -65,7 +67,8 @@ function findCartSetup(spec: AppSpec, entities: PresentedEntity[]): CartSetup | 
     statusField: order.statusField,
     addressField: order.fields.find((f) => f.name === "address")?.name,
     checkoutPage: wechatPagePath(checkout.id),
-    ordersPage: orderList ? wechatPagePath(orderList.id) : undefined
+    ordersPage: orderList ? wechatPagePath(orderList.id) : undefined,
+    coupon: findCouponSetup(entities, order)
   };
 }
 
@@ -364,7 +367,16 @@ function checkoutFiles(screen: AppSpecScreen, context: WechatPageContext): Wecha
       totalField: cart.totalField,
       statusField: cart.statusField,
       addressField: cart.addressField,
-      ordersPage: cart.ordersPage
+      ordersPage: cart.ordersPage,
+      coupon: cart.coupon ? {
+        table: cart.coupon.coupon.table,
+        ownerField: cart.coupon.coupon.ownerField,
+        discountField: cart.coupon.discountField,
+        minField: cart.coupon.minField,
+        expireField: cart.coupon.expireField,
+        orderCouponField: cart.coupon.orderCouponField,
+        orderDiscountField: cart.coupon.orderDiscountField
+      } : undefined
     })
   };
 }
