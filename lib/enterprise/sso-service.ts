@@ -238,7 +238,7 @@ export async function getSSOConfigByDomain(
  */
 export async function initiateSSOLogin(
   workspaceId: string
-): Promise<string> {
+): Promise<{ url: string; state: string; nonce: string }> {
   const config = await getSSOConfig(workspaceId);
   if (!config) {
     throw new Error("SSO not configured for this workspace");
@@ -250,6 +250,8 @@ export async function initiateSSOLogin(
   const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
   const callbackUrl = `${baseUrl}/api/enterprise/sso/callback`;
   const state = crypto.randomUUID();
+  // id_token 里必须带回同一个 nonce，防止别处签发的 token 被拿来重放
+  const nonce = crypto.randomUUID();
 
   if (config.provider === "saml") {
     // SAML HTTP-Redirect binding: construct AuthnRequest redirect
@@ -267,16 +269,19 @@ export async function initiateSSOLogin(
       // The IdP's metadata XML at config.metadataUrl contains the
       // AssertionConsumerService URL and the IdP's certificate.
     });
-    return `${config.metadataUrl}?${params.toString()}`;
+    return { url: `${config.metadataUrl}?${params.toString()}`, state, nonce };
   }
 
-  // OIDC: standard authorization code flow
+  // OIDC：回调只处理表单 POST 回来的 id_token，所以请求 id_token + form_post
+  // （以前请求的是 code，但回调从不拿 code 换 token，真实 IdP 下这条路走不通）
   const params = new URLSearchParams({
-    response_type: "code",
+    response_type: "id_token",
+    response_mode: "form_post",
     client_id: config.clientId || "",
     redirect_uri: callbackUrl,
     scope: "openid email profile",
     state,
+    nonce,
   });
   // OIDC metadata URL typically points to the discovery endpoint.
   // The authorization endpoint is derived from it (or configured directly).
@@ -288,7 +293,7 @@ export async function initiateSSOLogin(
     "/.well-known/openid-configuration",
     "/authorize"
   );
-  return `${authUrl}?${params.toString()}`;
+  return { url: `${authUrl}?${params.toString()}`, state, nonce };
 }
 
 /**
@@ -300,6 +305,7 @@ export async function initiateSSOLogin(
 export async function handleSSOCallback(
   workspaceId: string,
   idToken: string,
+  nonce: string,
 ): Promise<SSOCallbackResult> {
   const config = await getSSOConfig(workspaceId);
   if (!config) {
@@ -315,6 +321,9 @@ export async function handleSSOCallback(
   }
 
   const claims = await verifyAndDecodeIdToken(idToken, config);
+  if (!nonce || claims.nonce !== nonce) {
+    throw new Error("SSO callback: id_token nonce does not match this login");
+  }
   const email = typeof claims.email === "string"
     ? claims.email.toLowerCase().trim()
     : "";
@@ -377,9 +386,14 @@ async function upsertSSOUser(
   // Check if a user with this email already has an SSO link
   const { data: existing } = await supabase
     .from("sso_users")
-    .select("user_id, display_name")
+    .select("user_id, display_name, workspace_id")
     .eq("email", email.toLowerCase().trim())
     .maybeSingle();
+
+  // 一个邮箱只属于一个工作区的 SSO：别的工作区（可能是冒领了同一个域名）拿不到这个用户
+  if (existing && existing.workspace_id && String(existing.workspace_id) !== workspaceId) {
+    throw new Error("SSO callback: this email is linked to another workspace");
+  }
 
   if (existing) {
     // Update display_name if name changed
@@ -457,10 +471,15 @@ export async function verifyAndDecodeIdToken(
       return payload as Record<string, unknown>;
     } catch (jwksError) {
       if (!config.clientSecret) throw jwksError;
-      // Fallback: try HS256 with client_secret
+      // Fallback: try HS256 with client_secret（同样核对签发方和受众）
       const secretBytes = new TextEncoder().encode(config.clientSecret);
+      const issuer = config.metadataUrl
+        .replace("/.well-known/openid-configuration", "")
+        .replace(/\/$/, "");
       const { payload } = await jwtVerify(token, secretBytes, {
         algorithms: ["HS256"],
+        issuer,
+        audience: config.clientId || undefined,
       });
       return payload as Record<string, unknown>;
     }

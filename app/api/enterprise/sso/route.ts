@@ -7,6 +7,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
+import { setSsoStateCookie } from "@/lib/enterprise/sso-cookie";
 import {
   configureSSO,
   getSSOConfigSafe,
@@ -170,8 +171,10 @@ export async function GET(req: NextRequest) {
 
     // Initiate login: generates the IdP redirect URL
     if (action === "login") {
-      const url = await initiateSSOLogin(workspaceId);
-      return NextResponse.json({ redirectUrl: url });
+      const login = await initiateSSOLogin(workspaceId);
+      const response = NextResponse.json({ redirectUrl: login.url });
+      setSsoStateCookie(response, { state: login.state, nonce: login.nonce, workspaceId });
+      return response;
     }
 
     const auth = await requireEnterpriseAdmin(workspaceId);

@@ -189,11 +189,18 @@ export const cleanupArtifactsDaily = inngest.createFunction(
     retries: 1,
     triggers: [{ cron: "TZ=America/Los_Angeles 0 3 * * *" }],
   },
-  async ({ step }) =>
-    step.run("cleanup-artifacts", async () => {
+  async ({ step }) => {
+    const artifacts = await step.run("cleanup-artifacts", async () => {
       const { cleanupAllArtifacts } = await import("@/lib/codegen/artifacts-cleanup");
       return cleanupAllArtifacts();
-    }),
+    });
+    // 顺带清理过期的限流计数
+    await step.run("cleanup-rate-limits", async () => {
+      const { cleanupOldRateLimitEvents } = await import("@/lib/auth/rate-limit-supabase");
+      await cleanupOldRateLimitEvents();
+    });
+    return artifacts;
+  },
 );
 
 export const codegenInngestFunctions = [

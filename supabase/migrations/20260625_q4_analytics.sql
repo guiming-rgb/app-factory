@@ -68,7 +68,8 @@ CREATE POLICY "service_role_all_sessions" ON analytics_sessions
 -- ═══════════════════════════════════════════
 -- 5. 启用 Realtime（仅 sessions 表）
 -- ═══════════════════════════════════════════
-ALTER PUBLICATION supabase_realtime ADD ONLY analytics_sessions;
+-- 2026-11-10：原写法 ADD ONLY analytics_sessions 缺 TABLE 关键字，任何版本的 Postgres 都报语法错，整个迁移执行不成功
+ALTER PUBLICATION supabase_realtime ADD TABLE ONLY analytics_sessions;
 
 -- ═══════════════════════════════════════════
 -- 6. 周期性清理 90 天前的原始事件

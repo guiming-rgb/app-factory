@@ -14,8 +14,21 @@ type BucketOptions = {
   limit?: number;
   windowMs?: number;
   action?: string;
+  /** 限流查询出错时拒绝（昂贵接口用）；默认放行，免得数据库抖动把整站挡住 */
+  failClosed?: boolean;
 };
 
+let missingWarned = false;
+
+function isMissingFunction(message: string): boolean {
+  return /could not find the function|function .*does not exist|schema cache/i.test(message);
+}
+
+/**
+ * 记一次访问并判断是否超限。计数在数据库里原子自增（rate_limit_hit），
+ * 并发请求不会都读到旧值；以前先 count 再不等待地 insert，而且 action 不在
+ * api_rate_limit_events 的允许值里，全局 API 和埋点的计数一条都没写进去过
+ */
 export async function checkSupabaseRateLimitBucket(
   bucketKey: string,
   options: BucketOptions = {},
@@ -23,41 +36,29 @@ export async function checkSupabaseRateLimitBucket(
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
   const limit = options.limit ?? DEFAULT_API_LIMIT;
   const action = options.action ?? "api";
-  const key = `${bucketKey}-${Math.floor(Date.now() / windowMs)}`;
 
   try {
-    const supabase = getSupabaseAdmin();
-    const { count, error } = await supabase
-      .from("api_rate_limit_events")
-      .select("*", { count: "exact", head: true })
-      .eq("bucket_key", key)
-      .eq("action", action)
-      .gte("created_at", new Date(Date.now() - windowMs).toISOString());
-
+    const { data, error } = await getSupabaseAdmin().rpc("rate_limit_hit", {
+      p_bucket: bucketKey,
+      p_action: action,
+      p_window_seconds: Math.max(1, Math.round(windowMs / 1000)),
+      p_limit: limit,
+    });
     if (error) {
-      if (/relation.*does not exist|schema cache/i.test(error.message)) {
+      if (isMissingFunction(error.message)) {
+        if (!missingWarned) {
+          missingWarned = true;
+          console.warn("[rate-limit] 限流函数未部署，暂不限流：请执行 supabase/migrations/20261110_audit_security.sql");
+        }
         return true;
       }
-      console.warn("[rate-limit-middleware] query error, allowing:", error.message);
-      return true;
+      console.warn("[rate-limit] 限流查询失败：", error.message);
+      return !options.failClosed;
     }
-
-    if ((count ?? 0) >= limit) return false;
-
-    void supabase
-      .from("api_rate_limit_events")
-      .insert({ bucket_key: key, action })
-      .then(
-        () => {},
-        (e) => {
-          if (!/relation.*does not exist/i.test(e?.message ?? "")) {
-            console.warn("[rate-limit-middleware] insert error:", e?.message);
-          }
-        },
-      );
-    return true;
-  } catch {
-    return true;
+    return data === true;
+  } catch (e) {
+    console.warn("[rate-limit] 限流异常：", e instanceof Error ? e.message : String(e));
+    return !options.failClosed;
   }
 }
 
@@ -73,12 +74,12 @@ export async function checkSupabaseRateLimit(
   });
 }
 
-/** 定期清理旧事件（可在 warmup 或 cron 中调用） */
+/** 清理过期的限流计数（每日定时任务调用） */
 export async function cleanupOldRateLimitEvents(): Promise<void> {
   try {
     const supabase = getSupabaseAdmin();
     const cutoff = new Date(Date.now() - 2 * DEFAULT_WINDOW_MS).toISOString();
-    await supabase.from("api_rate_limit_events").delete().lt("created_at", cutoff);
+    await supabase.from("api_rate_limit_counters").delete().lt("window_start", cutoff);
   } catch {
     // 静默忽略
   }

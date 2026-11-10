@@ -31,7 +31,8 @@ vi.mock("@/lib/billing/subscription-service", () => ({
 vi.mock("@/lib/enterprise/sso-service", () => ({
   handleSSOCallback: mocks.handleSSOCallback,
 }));
-vi.mock("@/lib/enterprise/sso-cookie", () => ({
+vi.mock("@/lib/enterprise/sso-cookie", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/enterprise/sso-cookie")>()),
   buildSsoRedirectResponse: vi.fn(),
 }));
 vi.mock("@/lib/logger", () => ({
@@ -103,23 +104,39 @@ describe("第一批核心交付修复", () => {
     expect(mocks.handleSSOCallback).not.toHaveBeenCalled();
   });
 
-  it("SSO 将 id_token 交给验证服务", async () => {
+  const ssoCookie = (login: { state: string; nonce: string; workspaceId: string }) =>
+    `sso_state=${Buffer.from(JSON.stringify(login), "utf8").toString("base64url")}`;
+  const ssoCallback = async (body: Record<string, unknown>, cookie?: string) => {
+    const { POST } = await import("@/app/api/enterprise/sso/callback/route");
+    return POST(new NextRequest("http://localhost/api/enterprise/sso/callback", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+      body: JSON.stringify(body),
+    }));
+  };
+
+  it("SSO 将 id_token 交给验证服务，工作区和 nonce 取自本浏览器发起登录时的 cookie", async () => {
     mocks.handleSSOCallback.mockResolvedValue({
       user: { id: "u1", email: "user@example.com", name: null, workspaceId: "ws1" },
       token: "session-token",
     });
-    const { POST } = await import("@/app/api/enterprise/sso/callback/route");
-    const response = await POST(new NextRequest(
-      "http://localhost/api/enterprise/sso/callback",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ workspaceId: "ws1", id_token: "verified-token" }),
-      },
-    ));
+    const response = await ssoCallback(
+      { workspaceId: "ws-attacker", id_token: "verified-token", state: "s1" },
+      ssoCookie({ state: "s1", nonce: "n1", workspaceId: "ws1" }),
+    );
 
     expect(response.status).toBe(200);
-    expect(mocks.handleSSOCallback).toHaveBeenCalledWith("ws1", "verified-token");
+    expect(mocks.handleSSOCallback).toHaveBeenCalledWith("ws1", "verified-token", "n1");
+    expect(response.headers.get("set-cookie")).toContain("sso_state=;");
+  });
+
+  it("SSO 回调不是从本浏览器发起的登录一律拒绝（登录 CSRF）", async () => {
+    expect((await ssoCallback({ id_token: "attacker-token", state: "s1" })).status).toBe(401);
+    expect((await ssoCallback(
+      { id_token: "attacker-token", state: "forged" },
+      ssoCookie({ state: "s1", nonce: "n1", workspaceId: "ws1" }),
+    )).status).toBe(401);
+    expect(mocks.handleSSOCallback).not.toHaveBeenCalled();
   });
 
   it.each([

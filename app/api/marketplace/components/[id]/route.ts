@@ -9,6 +9,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
+import { requireAdmin } from "@/lib/auth/require-admin";
 import { isAuthEnabled } from "@/lib/auth-config";
 import {
   getComponent,
@@ -48,7 +49,13 @@ async function requireOwner(id: string): Promise<void> {
     throw NextResponse.json({ error: "组件不存在" }, { status: 404 });
   }
 
-  if (data.author_id && data.author_id !== user!.id) {
+  // 作者账号删除后 author_id 会被置空：这样的组件只有平台管理员能改、能删
+  if (!data.author_id) {
+    const admin = await requireAdmin();
+    if (!admin.ok) throw admin.response;
+    return;
+  }
+  if (data.author_id !== user!.id) {
     throw NextResponse.json({ error: "无权操作该组件" }, { status: 403 });
   }
 }

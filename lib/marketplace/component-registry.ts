@@ -305,6 +305,8 @@ export async function updateComponent(
   if (updates.previewImage !== undefined) {
     payload.preview_image = updates.previewImage || null;
   }
+  // 内容一改就回到待审核：否则审核通过后可以换成任意文件立刻对外分发
+  if (Object.keys(payload).length > 0) payload.approved = false;
 
   const { error } = await supabase
     .from("marketplace_components")

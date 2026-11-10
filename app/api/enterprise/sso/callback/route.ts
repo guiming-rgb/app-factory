@@ -3,87 +3,73 @@
  *
  * POST /api/enterprise/sso/callback
  *
- * Handles the IdP callback after a SAML or OIDC authentication flow.
- * Expects:
- *   - workspaceId: the workspace the user is authenticating for
- *   - id_token: cryptographically verified OIDC identity token
- *   - RelayState (optional): base64-encoded JSON with workspace info
+ * IdP 认证后回调（OIDC form_post，或 JSON）。需要：
+ *   - id_token：IdP 签发、带本次登录 nonce 的身份令牌
+ *   - state：发起登录时下发的随机值，要和本浏览器 sso_state cookie 里的一致
+ *
+ * 工作区取自发起登录时写下的 cookie，不再相信请求里传来的 workspaceId：
+ * 以前 state 就是工作区 ID，任何人都能拿自己 IdP 签的 token 直接调回调（登录 CSRF）。
  *
  * Returns a JWT token and user info on success.
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { handleSSOCallback } from "@/lib/enterprise/sso-service";
-import { buildSsoRedirectResponse } from "@/lib/enterprise/sso-cookie";
+import {
+  buildSsoRedirectResponse,
+  clearSsoStateCookie,
+  readSsoStateCookie,
+} from "@/lib/enterprise/sso-cookie";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const STALE_LOGIN = "SSO 登录已过期或不是从本站发起，请重新登录";
+
 /**
  * POST: Handle SSO callback from identity provider.
  *
- * Accepts both JSON body and form-encoded POST (standard OIDC callback).
- *
- * JSON body:
- *   { workspaceId: string, id_token: string }
- *
- * Form-encoded (OIDC standard):
- *   id_token: string
- *   state: string (JSON-encoded workspace info)
+ * Form-encoded (OIDC form_post): id_token, state
+ * JSON body: { id_token: string, state: string }
  */
 export async function POST(req: NextRequest) {
   try {
     const contentType = req.headers.get("content-type") || "";
-
-    let workspaceId: string;
     let idToken: string;
+    let state: string;
 
     if (contentType.includes("application/x-www-form-urlencoded")) {
-      // OIDC form_post response. SAML remains fail-closed until assertion
-      // signature validation is implemented.
+      // SAML remains fail-closed until assertion signature validation is implemented.
       const formData = await req.formData();
       idToken = String(formData.get("id_token") || "");
-
-      // Extract state/RelayState
-      const stateRaw = String(
-        formData.get("state") || formData.get("RelayState") || ""
-      );
-
-      try {
-        const decoded = JSON.parse(
-          Buffer.from(stateRaw, "base64url").toString("utf8")
-        );
-        workspaceId = decoded.workspaceId || decoded.workspace_id || "";
-      } catch {
-        workspaceId = stateRaw;
-      }
+      state = String(formData.get("state") || formData.get("RelayState") || "");
     } else {
-      // JSON body
       const body = (await req.json()) as Record<string, unknown>;
-      workspaceId = String(body.workspaceId || "");
       idToken = String(body.id_token || "");
+      state = String(body.state || "");
     }
 
-    if (!workspaceId || !idToken) {
+    if (!idToken) {
       return NextResponse.json(
-        { error: "缺少必要参数: workspaceId, id_token" },
+        { error: "缺少必要参数: id_token" },
         { status: 400 }
       );
     }
 
-    const result = await handleSSOCallback(workspaceId, idToken);
-
-    const wantsRedirect = req.headers.get("accept")?.includes("text/html");
-    if (wantsRedirect) {
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-      return buildSsoRedirectResponse(result.token, appUrl);
+    const login = readSsoStateCookie(req.cookies);
+    if (!login || !state || state !== login.state) {
+      return NextResponse.json({ error: STALE_LOGIN }, { status: 401 });
     }
 
-    return NextResponse.json({
-      ok: true,
-      user: result.user,
-      token: result.token,
-    });
+    const result = await handleSSOCallback(login.workspaceId, idToken, login.nonce);
+
+    const wantsRedirect = req.headers.get("accept")?.includes("text/html");
+    const response = wantsRedirect
+      ? buildSsoRedirectResponse(result.token, process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000")
+      : NextResponse.json({ ok: true, user: result.user, token: result.token });
+    // state 只能用一次
+    clearSsoStateCookie(response);
+    return response;
   } catch (e) {
     const message = e instanceof Error ? e.message : "SSO 登录失败";
     console.error("[enterprise:sso:callback] POST error:", message);
@@ -92,45 +78,39 @@ export async function POST(req: NextRequest) {
 }
 
 /**
- * GET: Handle SAML HTTP-Redirect binding (GET-based callback).
- *
- * Query params:
- *   workspaceId: string (from state)
- *   id_token: string
+ * GET: query 方式回调（id_token、state 在查询串里）。
  */
 export async function GET(req: NextRequest) {
+  const failed = () => NextResponse.redirect(
+    `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/login?error=sso_failed`
+  );
   try {
     const { searchParams } = new URL(req.url);
     const idToken = searchParams.get("id_token") || "";
-    const stateRaw = searchParams.get("state") || searchParams.get("RelayState") || "";
+    const state = searchParams.get("state") || searchParams.get("RelayState") || "";
 
-    let workspaceId: string;
-
-    try {
-      const decoded = JSON.parse(
-        Buffer.from(stateRaw, "base64url").toString("utf8")
-      );
-      workspaceId = decoded.workspaceId || decoded.workspace_id || "";
-    } catch {
-      workspaceId = stateRaw;
-    }
-
-    if (!workspaceId || !idToken) {
+    if (!idToken) {
       return NextResponse.json(
-        { error: "Invalid callback: missing workspaceId or id_token" },
+        { error: "Invalid callback: missing id_token" },
         { status: 400 }
       );
     }
 
-    const result = await handleSSOCallback(workspaceId, idToken);
+    const login = readSsoStateCookie(req.cookies);
+    if (!login || !state || state !== login.state) {
+      console.error("[enterprise:sso:callback] GET error:", STALE_LOGIN);
+      return failed();
+    }
+
+    const result = await handleSSOCallback(login.workspaceId, idToken, login.nonce);
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
-    return buildSsoRedirectResponse(result.token, appUrl);
+    const response = buildSsoRedirectResponse(result.token, appUrl);
+    clearSsoStateCookie(response);
+    return response;
   } catch (e) {
     const message = e instanceof Error ? e.message : "SSO 登录失败";
     console.error("[enterprise:sso:callback] GET error:", message);
-    return NextResponse.redirect(
-      `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/login?error=sso_failed`
-    );
+    return failed();
   }
 }

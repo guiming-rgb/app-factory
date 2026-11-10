@@ -58,10 +58,11 @@ describe("handleSSOCallback", () => {
         email: "user@example.com",
         email_verified: true,
         name: "Test User",
+        nonce: "nonce-1",
       },
     });
 
-    const result = await handleSSOCallback("ws1", "signed-id-token");
+    const result = await handleSSOCallback("ws1", "signed-id-token", "nonce-1");
 
     expect(mocks.jwtVerify).toHaveBeenCalledWith(
       "signed-id-token",
@@ -80,11 +81,31 @@ describe("handleSSOCallback", () => {
       payload: {
         email: "user@example.com",
         email_verified: false,
+        nonce: "nonce-1",
       },
     });
 
-    await expect(handleSSOCallback("ws1", "signed-id-token")).rejects.toThrow(
+    await expect(handleSSOCallback("ws1", "signed-id-token", "nonce-1")).rejects.toThrow(
       "verified email claim is required",
     );
+  });
+
+  it("拒绝不是本次登录签发的 id_token（nonce 对不上）", async () => {
+    mocks.jwtVerify.mockResolvedValue({
+      payload: { email: "user@example.com", email_verified: true, nonce: "other-login" },
+    });
+    await expect(handleSSOCallback("ws1", "signed-id-token", "nonce-1")).rejects.toThrow("nonce");
+  });
+
+  it("别的工作区冒领同一个域名也拿不到已有用户", async () => {
+    mocks.jwtVerify.mockResolvedValue({
+      payload: { email: "user@example.com", email_verified: true, nonce: "nonce-1" },
+    });
+    const configs = mocks.from.getMockImplementation()!;
+    mocks.from.mockImplementation((table: string) =>
+      table === "sso_users"
+        ? query({ data: { user_id: "victim", display_name: null, workspace_id: "ws-victim" }, error: null })
+        : configs(table));
+    await expect(handleSSOCallback("ws1", "signed-id-token", "nonce-1")).rejects.toThrow("another workspace");
   });
 });

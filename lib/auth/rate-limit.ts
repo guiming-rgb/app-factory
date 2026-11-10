@@ -26,12 +26,47 @@ export function getRateLimitPerHour(action: RateLimitAction): number {
   return parseLimit(process.env.RATE_LIMIT_CODEGEN_PER_HOUR?.trim(), 20);
 }
 
-export function getClientIp(req: NextRequest): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0]?.trim() || "unknown";
+/** 内网、本机、链路本地地址：反向代理、负载均衡通常是这些 */
+export function isPrivateAddress(ip: string): boolean {
+  const value = ip.toLowerCase().replace(/^::ffff:/, "");
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(value);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 10 || a === 127 || a === 0
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 169 && b === 254)
+      || (a === 100 && b >= 64 && b <= 127);
   }
-  return req.headers.get("x-real-ip")?.trim() || "unknown";
+  return value === "::1" || value.startsWith("fc") || value.startsWith("fd") || value.startsWith("fe80:");
+}
+
+/**
+ * 客户端 IP。Vercel 上用平台写入的地址，客户端改不了。
+ * 其余部署从 X-Forwarded-For 右边往左找：跳过内网地址（自己的代理），再跳过
+ * RATE_LIMIT_TRUSTED_PROXIES 个公网可信代理（CDN，默认 0），第一个就是客户端。
+ * 客户端只能在左边塞伪造值，影响不到它。以前取最左一项，每次请求带个新值就能换一个限流桶
+ */
+export function getClientIp(req: NextRequest): string {
+  if (process.env.VERCEL === "1") {
+    const platform = (req as NextRequest & { ip?: string }).ip
+      ?? req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+    if (platform) return platform;
+  }
+  const forwarded = (req.headers.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  let trusted = Math.max(0, Math.floor(Number(process.env.RATE_LIMIT_TRUSTED_PROXIES ?? "0")) || 0);
+  for (let index = forwarded.length - 1; index >= 0; index--) {
+    if (isPrivateAddress(forwarded[index])) continue;
+    if (trusted > 0) {
+      trusted--;
+      continue;
+    }
+    return forwarded[index];
+  }
+  return forwarded[0] || req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
 export function rateLimitBucketKey(
@@ -91,8 +126,9 @@ export async function consumeRateLimit(input: {
       );
       return { ok: true };
     }
+    // 生成、代码生成很贵：限流查询出错时拒绝，不再放行
     console.warn("[rate-limit] count failed:", countError.message);
-    return { ok: true };
+    return { ok: false, retryAfterSec: 60, limit: input.limit };
   }
 
   if ((count ?? 0) >= input.limit) {
@@ -128,7 +164,7 @@ export async function consumeRateLimit(input: {
       return { ok: true };
     }
     console.warn("[rate-limit] insert failed:", insertError.message);
-    return { ok: true };
+    return { ok: false, retryAfterSec: 60, limit: input.limit };
   }
 
   void pruneOldRateLimitEvents();
