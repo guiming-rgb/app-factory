@@ -10,6 +10,7 @@ import "../supabase/supabase_client.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
 import "entity_schema.dart";
+import "entity_statistics.dart";
 
 const chatRoomEntity = EntityDef(
   table: "chat_rooms",
@@ -49,15 +50,24 @@ const chatMessageEntity = EntityDef(
 );
 
 class ChatListView extends StatefulWidget {
-  const ChatListView({super.key, required this.title});
+  const ChatListView({super.key, required this.title, this.route});
 
   final String title;
+
+  /// 这个页面的路由：Tab 切回来时重新加载，别处新开的聊天才看得到
+  final String? route;
 
   @override
   State<ChatListView> createState() => _ChatListViewState();
 }
 
-class _ChatListViewState extends State<ChatListView> {
+class _ChatListViewState extends State<ChatListView>
+    with StatisticsRouteRefresh<ChatListView> {
+  @override
+  String? get statisticsRoute => widget.route;
+  @override
+  Future<void> reloadStatistics() => _load();
+
   List<Map<String, dynamic>> _rooms = const [];
   bool _loading = true;
   String? _error;

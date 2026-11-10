@@ -625,7 +625,18 @@ function groupedPage(config) {
       this.setData({ loading: true, error: "" });
       try {
         const scope = statistics.createScope();
-        const rows = await scope.rows(this.entity);
+        const rows = (await scope.rows(this.entity)).slice();
+        // 组内排序，比如课表按上课时间
+        if (config.orderBy) {
+          rows.sort((a, b) => {
+            const left = a[config.orderBy];
+            const right = b[config.orderBy];
+            const order = typeof left === "number" && typeof right === "number"
+              ? left - right
+              : String(left === undefined || left === null ? "" : left).localeCompare(String(right === undefined || right === null ? "" : right));
+            return config.ascending ? order : -order;
+          });
+        }
         const groups = new Map();
         const chart = config.chart;
         const groupField = chart ? chart.groupBy : config.groupField;
@@ -636,12 +647,18 @@ function groupedPage(config) {
           const group = config.byDay && raw ? String(raw).slice(0, 10) : statusLabel(raw || "未分类");
           const split = chart && chart.splitBy ? statusLabel(row[chart.splitBy] || "未分类") : "";
           const id = JSON.stringify([chart && chart.splitBy ? row[chart.splitBy] : null, config.byDay ? group : raw]);
-          if (!groups.has(id)) groups.set(id, { key: split ? `${split} · ${group}` : group, total: 0, rows: [] });
+          if (!groups.has(id)) groups.set(id, { key: split ? `${split} · ${group}` : group, raw: raw === undefined || raw === null ? "" : String(raw), total: 0, rows: [] });
           const item = groups.get(id);
           item.total = statistics.add(item.total, valueField ? statistics.numeric(row[valueField], money) : 1, money);
           item.rows.push(rowView(this.entity, row, await scope.derived(this.entity, row)));
         }
-        const list = [...groups.values()].sort((a, b) => a.key.localeCompare(b.key)).map((group) =>
+        // 看板列按选项顺序（周一到周日、待处理到已完成），其余按名字
+        const columns = config.columns || [];
+        const rank = (group) => {
+          const index = columns.indexOf(group.raw);
+          return index < 0 ? columns.length : index;
+        };
+        const list = [...groups.values()].sort((a, b) => rank(a) - rank(b) || a.key.localeCompare(b.key)).map((group) =>
           Object.assign(group, { total: money ? statistics.format(group.total, true) : group.total.toFixed(valueField ? 2 : 0) }));
         this.setData({ groups: list, loading: false });
       } catch (error) {

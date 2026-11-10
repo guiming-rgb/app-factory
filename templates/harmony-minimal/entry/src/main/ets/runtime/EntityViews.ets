@@ -5,7 +5,7 @@ import {
 import { ListQuery, EntityStore } from './EntityStore'
 import { isVisible, openRoute, runAction } from './EntityActions'
 import {
-  formatValue, parseInput, rowImage, rowPrice, rowStatus, rowSubtitle, rowTitle, statusLabel, text
+  formatValue, parseInput, rowImage, rowPrice, rowStatus, rowSubtitle, rowTimeRange, rowTitle, statusLabel, text
 } from './EntityFormat'
 import { EntityStatistics, StatisticsGroup, unavailableStatistics, validateStatisticsForm } from './EntityStatistics'
 import { CouponConfig, centsText, eligibleCoupons, moneyCents } from './EntityCoupons'
@@ -31,6 +31,8 @@ function shownPrice(entity: EntityDef, row: Record<string, Object>): string {
 
 function shownSubtitle(entity: EntityDef, row: Record<string, Object>): string {
   const parts: string[] = []
+  const time = rowTimeRange(entity, row)
+  if (time.length > 0) parts.push(time)
   if (entity.subtitleField.length > 0 && text(row, entity.subtitleField).length > 0) {
     parts.push(shownField(entity, row, entity.subtitleField))
   }
@@ -757,6 +759,10 @@ export struct GroupedView {
   valueField: string = ''
   byDay: boolean = false
   chart: ChartConfig = new ChartConfig()
+  /** 看板列按选项顺序（周一到周日），组内按 orderBy 排 */
+  columns: string[] = []
+  orderBy: string = ''
+  ascending: boolean = false
   @Prop @Watch('load') refreshKey: number = 0
   @State groups: StatisticsGroup[] = []
   @State loading: boolean = true
@@ -779,6 +785,10 @@ export struct GroupedView {
       }
       const query = new ListQuery()
       query.limit = 500
+      if (this.orderBy.length > 0) {
+        query.orderBy = this.orderBy
+        query.ascending = this.ascending
+      }
       const rows = await EntityStore.list(requireEntity(this.table), query)
       const groups: Map<string, StatisticsGroup> = new Map<string, StatisticsGroup>()
       const sums: Map<string, number> = new Map<string, number>()
@@ -797,6 +807,13 @@ export struct GroupedView {
       list.forEach((group: StatisticsGroup) => {
         group.total = (sums.get(group.key) ?? 0).toFixed(this.valueField.length > 0 ? 2 : 0)
       })
+      if (this.columns.length > 0) {
+        const rank = (group: StatisticsGroup): number => {
+          const index = this.columns.indexOf(text(group.rows[0], this.groupField))
+          return index < 0 ? this.columns.length : index
+        }
+        list.sort((a: StatisticsGroup, b: StatisticsGroup) => rank(a) - rank(b))
+      }
       if (version === this.loadVersion) this.groups = list
     } catch (error) {
       if (version === this.loadVersion) {
@@ -828,11 +845,17 @@ export struct GroupedView {
               Text(group.total).fontSize(15).fontColor(PRIMARY)
             }.width('100%').margin({ bottom: 6 })
             ForEach(group.rows, (row: Record<string, Object>) => {
-              Text(rowTitle(requireEntity(this.table), row))
-                .fontSize(14).width('100%').padding({ top: 6, bottom: 6 })
-                .onClick(() => {
-                  openRoute(detailRoute(requireEntity(this.table), text(row, 'id')), row)
-                })
+              Column() {
+                Text(rowTitle(requireEntity(this.table), row)).fontSize(14).width('100%')
+                if (shownSubtitle(requireEntity(this.table), row).length > 0) {
+                  Text(shownSubtitle(requireEntity(this.table), row))
+                    .fontSize(12).fontColor(MUTED).margin({ top: 2 }).maxLines(1).width('100%')
+                }
+              }
+              .width('100%').padding({ top: 6, bottom: 6 })
+              .onClick(() => {
+                openRoute(detailRoute(requireEntity(this.table), text(row, 'id')), row)
+              })
             }, (row: Record<string, Object>) => text(row, 'id'))
           }.padding(12).margin({ bottom: 8 }).backgroundColor(Color.White).borderRadius(12)
         }

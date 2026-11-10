@@ -14,7 +14,8 @@ const STATUS_LABELS: Map<string, string> = new Map<string, string>([
   ['none', '不重复'], ['weekly', '每周'], ['monthly', '每月'],
   ['cash', '现金'], ['bank', '银行卡'], ['credit', '信用卡'], ['alipay', '支付宝'], ['wechat', '微信'],
   ['topup', '充值'], ['transfer_in', '转入'], ['female', '女'], ['male', '男'],
-  ['economy', '经济型'], ['comfort', '舒适型'], ['premium', '高档型'], ['luxury', '豪华型']
+  ['economy', '经济型'], ['comfort', '舒适型'], ['premium', '高档型'], ['luxury', '豪华型'],
+  ['mon', '周一'], ['tue', '周二'], ['wed', '周三'], ['thu', '周四'], ['fri', '周五'], ['sat', '周六'], ['sun', '周日']
 ])
 
 export function statusLabel(raw: string): string {
@@ -67,8 +68,18 @@ export function rowTitle(entity: EntityDef, row: Record<string, Object>): string
   return title.length > 0 ? title : '未命名'
 }
 
+/** 起止时间（课表的上课时间），比如「08:00–09:40」；没填开始时间返回空串 */
+export function rowTimeRange(entity: EntityDef, row: Record<string, Object>): string {
+  const start = entity.timeStartField.length > 0 ? text(row, entity.timeStartField).trim() : ''
+  if (start.length === 0) return ''
+  const end = entity.timeEndField.length > 0 ? text(row, entity.timeEndField).trim() : ''
+  return end.length > 0 ? `${start}–${end}` : start
+}
+
 export function rowSubtitle(entity: EntityDef, row: Record<string, Object>): string {
   const parts: string[] = []
+  const time = rowTimeRange(entity, row)
+  if (time.length > 0) parts.push(time)
   const subtitle = entity.field(entity.subtitleField)
   if (subtitle && text(row, subtitle.name).length > 0) parts.push(formatValue(subtitle, row))
   const date = entity.field(entity.dateField)

@@ -148,7 +148,7 @@ function entityLiteral(entity: PresentedEntity, spec: AppSpec, entities: Present
   label: ${dartString(entity.label)},
   titleField: ${dartString(entity.titleField)},
   ownerField: ${dartString(entity.ownerField)},
-  icon: ${entity.icon},${entity.readOnly ? "\n  readOnly: true," : ""}${optionalField("subtitleField", entity.subtitleField)}${optionalField("imageField", entity.imageField)}${optionalField("priceField", entity.priceField)}${optionalField("statusField", entity.statusField)}${optionalField("dateField", entity.dateField)}${routeArg("listRoute", screensOf(spec, entity, "list")[0])}${routeArg("detailRoute", screensOf(spec, entity, "detail")[0])}${routeArg("formRoute", screensOf(spec, entity, "form")[0])}
+  icon: ${entity.icon},${entity.readOnly ? "\n  readOnly: true," : ""}${optionalField("subtitleField", entity.subtitleField)}${optionalField("imageField", entity.imageField)}${optionalField("priceField", entity.priceField)}${optionalField("statusField", entity.statusField)}${optionalField("dateField", entity.dateField)}${optionalField("timeStartField", entity.timeStartField)}${optionalField("timeEndField", entity.timeEndField)}${routeArg("listRoute", screensOf(spec, entity, "list")[0])}${routeArg("detailRoute", screensOf(spec, entity, "detail")[0])}${routeArg("formRoute", screensOf(spec, entity, "form")[0])}
   fields: [
 ${entity.fields.map(fieldLiteral).join("\n")}
   ],
@@ -537,7 +537,8 @@ class ${className} extends StatelessWidget {
         entity: ${entityConst(entity)},
         title: ${dartString(screen.title)},
         statusField: ${dartString(status)},
-        columns: const [${columns.map(dartString).join(", ")}],
+        columns: const [${columns.map(dartString).join(", ")}],${sortArgs(screen)}
+        route: ${dartString(routePath(screen.id))},
       );
 }
 `;
@@ -553,7 +554,7 @@ class ${className} extends StatelessWidget {
   const ${className}({super.key});
 
   @override
-  Widget build(BuildContext context) => ChatListView(title: ${dartString(screen.title)});
+  Widget build(BuildContext context) => ChatListView(title: ${dartString(screen.title)}, route: ${dartString(routePath(screen.id))});
 }
 `;
 }

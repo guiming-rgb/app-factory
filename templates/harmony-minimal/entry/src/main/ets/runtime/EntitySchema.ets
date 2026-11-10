@@ -84,6 +84,9 @@ export class EntityDef {
   priceField: string = ''
   statusField: string = ''
   dateField: string = ''
+  /** 起止时间（课表的上课时间），卡片上显示「08:00–09:40」 */
+  timeStartField: string = ''
+  timeEndField: string = ''
   videoField: string = ''
   readOnly: boolean = false
   fields: FieldDef[] = []

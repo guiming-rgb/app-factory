@@ -55,6 +55,9 @@ export type PresentedEntity = {
   priceField?: string;
   statusField?: string;
   dateField?: string;
+  /** 起止时间（课表的上课时间）：列表和看板卡片显示「08:00–09:40」 */
+  timeStartField?: string;
+  timeEndField?: string;
   /** 视频地址字段：详情页显示播放器 */
   videoField?: string;
   /** 目录型数据：用户只读 */
@@ -164,7 +167,7 @@ const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
 /** 发布时系统自动填的署名，不让用户每次自己写 */
 const AUTO_FIELD = /^author_name$/;
-const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
+const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note|classroom|location|venue)$/;
 // 用户自己记下的东西（训练、体测、病历、作业成绩、报修、访客、对战记录）开局为空，不放假数据
 const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|follow|save|record|attendance|chat|reminder|resume|workout|measure|homework|exam|grade|repair|visitor/;
 const FINANCIAL_USER_DATA_ENTITIES = new Set(["account", "transaction", "budget"]);
@@ -297,6 +300,10 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
         ? "user_id"
         : "owner_id";
     const subtitleField = shown.find((f) => f.name !== title && SUBTITLE_FIELD.test(f.name))?.name;
+    const timeStart = shown.find((f) => f.kind === "text" && /(^|_)start_time$/.test(f.name))?.name;
+    const timeEnd = timeStart
+      ? shown.find((f) => f.kind === "text" && f.name === timeStart.replace(/start_time$/, "end_time"))?.name
+      : undefined;
     const children = entities
       .filter((other) => other.name !== entity.name && !PERSONAL_ENTITY.test(other.name.toLowerCase()))
       .flatMap((other) => {
@@ -320,7 +327,9 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
       priceField: firstOf(["money"]),
       statusField: shown.find((f) => f.kind === "choice")?.name,
       // 创建时间对用户没有信息量，只在没有别的副标题时才显示
-      dateField: firstOf(["date", "dateTime"]) ?? (subtitleField ? undefined : "created_at"),
+      dateField: firstOf(["date", "dateTime"]) ?? (subtitleField || timeStart ? undefined : "created_at"),
+      ...(timeStart ? { timeStartField: timeStart } : {}),
+      ...(timeEnd ? { timeEndField: timeEnd } : {}),
       videoField: /video/.test(entity.name.toLowerCase())
         ? fields.find((f) => /^(url|video_url)$/.test(f.name))?.name
         : undefined,
@@ -507,6 +516,8 @@ export type SeedValue = string | number | boolean | string[] | { daysFromNow: nu
 const SAMPLE_MONEY = [29.9, 59, 128, 199, 268, 399];
 const SAMPLE_DISCOUNT = [5, 8, 10, 15, 20, 30];
 const SAMPLE_MIN_ORDER = [20, 30, 40, 60, 80, 120];
+const SAMPLE_START = ["08:00", "10:00", "14:00", "16:00", "19:00", "08:00"];
+const SAMPLE_END = ["09:40", "11:40", "15:40", "17:40", "20:40", "09:40"];
 /** 北京、上海、广州、深圳、成都、杭州 */
 const SAMPLE_CITIES = [[39.9, 116.4], [31.2, 121.5], [23.1, 113.3], [22.5, 114.1], [30.6, 104.1], [30.3, 120.2]];
 const SAMPLE_CITY_NAMES = ["北京", "上海", "广州", "深圳", "成都", "杭州"];
@@ -530,6 +541,9 @@ function seedValue(field: PresentedField, entity: PresentedEntity, index: number
   if (field.name === "longitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][1];
   if (field.name === entity.videoField) return SAMPLE_VIDEO;
   if (field.kind === "money" && field.name === "discount") return SAMPLE_DISCOUNT[index % SAMPLE_DISCOUNT.length];
+  // 课程时间用真实的上下课时间，周视图按它排
+  if (field.kind === "text" && /(^|_)start_time$/.test(field.name)) return SAMPLE_START[index % SAMPLE_START.length];
+  if (field.kind === "text" && /(^|_)end_time$/.test(field.name)) return SAMPLE_END[index % SAMPLE_END.length];
   if (field.kind === "money" && field.name === "min_order") return SAMPLE_MIN_ORDER[index % SAMPLE_MIN_ORDER.length];
   if (field.name === entity.titleField && isCouponEntityName(entity.name)) {
     const position = index % SAMPLE_DISCOUNT.length;

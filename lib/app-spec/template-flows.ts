@@ -50,6 +50,8 @@ type TemplateFlow = {
   direct?: Record<string, AppSpecDirect>;
   /** 列表筛选：屏幕 → 选项字段 */
   filters?: Record<string, string[]>;
+  /** 屏幕换展示方式，让页面做到描述里承诺的样子，比如「课表」改成按星期分列 */
+  types?: Record<string, string>;
 };
 
 const id: Field = { name: "id", type: "uuid", primary: true };
@@ -331,15 +333,24 @@ const FLOWS: Record<string, TemplateFlow> = {
     },
   },
   schedule: {
-    fields: { homework: [choice("status", ["pending", "completed"])] },
+    fields: {
+      homework: [choice("status", ["pending", "completed"])],
+      // 星期用选项，课表按周一到周日分列
+      course: [{ ...choice("day_of_week", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]), label: "星期" }],
+    },
     entities: [
       { name: "attendance", fields: [id, uuid("course_id"), text("title"), time("date")], relations: belongsTo("course") },
     ],
     screens: [
       { id: "course_detail", title: "课程详情", type: "detail", entity: "course" },
       { id: "attendance_list", title: "签到记录", type: "list", entity: "attendance" },
+      // 作业按截止日期的日历原来占着「课表」，单独成页保留
+      { id: "homework_calendar", title: "作业日历", type: "calendar", entity: "homework" },
     ],
-    bind: { timetable: "homework" },
+    // 「课表」是周视图：周一到周日各一列，每列按上课时间排
+    types: { timetable: "kanban" },
+    bind: { timetable: "course" },
+    sort: { timetable: { field: "start_time", ascending: true } },
     actions: {
       course_detail: [{
         label: "签到",
@@ -680,6 +691,7 @@ function patchScreens(screens: AppSpecScreen[], flow: TemplateFlow): AppSpecScre
     .filter((screen) => !flow.dropScreens?.includes(screen.id))
     .map((screen) => ({
       ...screen,
+      ...(flow.types?.[screen.id] ? { type: flow.types[screen.id] } : {}),
       ...(flow.bind?.[screen.id] ? { entity: flow.bind[screen.id] } : {}),
       ...(flow.then?.[screen.id] ? { then: flow.then[screen.id] } : {}),
       ...(flow.sort?.[screen.id] ? { sort: flow.sort[screen.id] } : {}),

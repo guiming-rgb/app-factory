@@ -10,7 +10,8 @@ const STATUS_LABELS = {
   none: "不重复", weekly: "每周", monthly: "每月",
   cash: "现金", bank: "银行卡", credit: "信用卡", alipay: "支付宝", wechat: "微信",
   topup: "充值", transfer_in: "转入", female: "女", male: "男",
-  economy: "经济型", comfort: "舒适型", premium: "高档型", luxury: "豪华型"
+  economy: "经济型", comfort: "舒适型", premium: "高档型", luxury: "豪华型",
+  mon: "周一", tue: "周二", wed: "周三", thu: "周四", fri: "周五", sat: "周六", sun: "周日"
 };
 
 function statusLabel(raw) {
@@ -86,9 +87,20 @@ function field(entity, name) {
 }
 
 /** 列表行的展示数据：WXML 不能调方法，全部在这里算好 */
+// 起止时间（课表的上课时间），比如「08:00–09:40」；没填开始时间返回空串
+function timeRange(entity, row) {
+  const value = (name) => (name && row[name] !== undefined && row[name] !== null ? String(row[name]).trim() : "");
+  const start = value(entity.timeStartField);
+  if (!start) return "";
+  const end = value(entity.timeEndField);
+  return end ? `${start}–${end}` : start;
+}
+
 function rowView(entity, row, derived = {}) {
   const display = (name) => derived[name] ? derived[name].value : formatValue(field(entity, name), row[name]);
   const parts = [];
+  const time = timeRange(entity, row);
+  if (time) parts.push(time);
   if (entity.subtitleField && (derived[entity.subtitleField] || row[entity.subtitleField])) {
     const value = derived[entity.subtitleField];
     parts.push(value ? `${value.label} ${value.value}` : display(entity.subtitleField));
@@ -114,4 +126,4 @@ function rowView(entity, row, derived = {}) {
   };
 }
 
-module.exports = { statusLabel, formatValue, parseInput, firstImage, field, rowView };
+module.exports = { statusLabel, formatValue, parseInput, firstImage, field, rowView, timeRange };

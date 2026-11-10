@@ -5,6 +5,16 @@ import "../data/app_repository.dart";
 import "entity_schema.dart";
 
 final _dateFormat = DateFormat("yyyy-MM-dd");
+
+/// 起止时间（课表的上课时间），比如「08:00–09:40」；没填开始时间返回空串
+String timeRangeText(EntityDef entity, Map<String, dynamic> row) {
+  final startField = entity.timeStartField;
+  final endField = entity.timeEndField;
+  final start = startField == null ? "" : "${row[startField] ?? ""}".trim();
+  if (start.isEmpty) return "";
+  final end = endField == null ? "" : "${row[endField] ?? ""}".trim();
+  return end.isEmpty ? start : "$start–$end";
+}
 final _dateTimeFormat = DateFormat("yyyy-MM-dd HH:mm");
 
 const _statusLabels = {
@@ -64,6 +74,13 @@ const _statusLabels = {
   "comfort": "舒适型",
   "premium": "高档型",
   "luxury": "豪华型",
+  "mon": "周一",
+  "tue": "周二",
+  "wed": "周三",
+  "thu": "周四",
+  "fri": "周五",
+  "sat": "周六",
+  "sun": "周日",
 };
 
 String statusLabel(String raw) => _statusLabels[raw] ?? raw;

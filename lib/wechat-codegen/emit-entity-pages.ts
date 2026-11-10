@@ -108,6 +108,8 @@ function entityLiteral(entity: PresentedEntity, context: WechatPageContext): str
     priceField: entity.priceField,
     statusField: entity.statusField,
     dateField: entity.dateField,
+    timeStartField: entity.timeStartField,
+    timeEndField: entity.timeEndField,
     videoField: entity.videoField,
     readOnly: entity.readOnly,
     ownerField: entity.ownerField,
@@ -332,7 +334,11 @@ function groupedFiles(screen: AppSpecScreen, context: WechatPageContext): Wechat
       groupField,
       valueField,
       byDay,
-      chart: screen.chart
+      chart: screen.chart,
+      // 看板列按选项顺序，组内按屏幕排序
+      columns: screen.type === "kanban" ? entity.fields.find((field) => field.name === groupField)?.options : undefined,
+      orderBy: screen.sort?.field,
+      ascending: screen.sort?.ascending
     })
   };
 }

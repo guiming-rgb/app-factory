@@ -257,6 +257,8 @@ class _EntityListViewState extends State<EntityListView>
 
   String _subtitle(Map<String, dynamic> row) {
     final parts = <String>[];
+    final time = timeRangeText(_entity, row);
+    if (time.isNotEmpty) parts.add(time);
     final subtitle = _entity.subtitleField;
     if (subtitle != null) {
       final field = _entity.field(subtitle);

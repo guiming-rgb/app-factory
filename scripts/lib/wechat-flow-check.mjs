@@ -381,6 +381,54 @@ export async function runWechatFlows(appDir) {
         if (!ids.includes(picked.id) || (other && ids.includes(other.id))) errors.push(`${screen.id} 没有只显示关注对象的内容`);
       }
 
+      // 看板（比如周视图课表）：列按选项顺序，列内按排序字段，卡片显示起止时间
+      if (screen.type === "kanban") {
+        const source = readFileSync(join(appDir, `${pagePath}.js`), "utf8");
+        const config = JSON.parse(source.slice(source.indexOf("groupedPage(") + "groupedPage(".length, source.lastIndexOf("}") + 1));
+        const order = config.columns || [];
+        const sort = screen.sort;
+        if (sort && (config.orderBy !== sort.field || Boolean(config.ascending) !== Boolean(sort.ascending))) {
+          errors.push(`${screen.id} 看板没有按 ${sort.field} 排序`);
+        }
+        // 同一列插三条乱序记录（中、早、晚），页面要排成早、中、晚
+        const kind = sort ? (entity.fields.find((item) => item.name === sort.field) || {}).kind : undefined;
+        const numeric = ["integer", "decimal", "money", "rating"].includes(kind);
+        const titles = ["排序早", "排序中", "排序晚"];
+        const timed = Boolean(sort && entity.timeStartField === sort.field && entity.timeEndField);
+        const probes = [];
+        if (sort && order.length > 0 && (numeric || kind === "text")) {
+          const values = numeric ? [10, 50, 90] : ["07:00", "12:00", "21:00"];
+          const ends = ["08:00", "13:00", "22:00"];
+          // 页面先按 id 取数：id 顺序和期望顺序正好相反，不排序就一定排错
+          const position = (index) => (sort.ascending ? index : 2 - index);
+          for (const index of [1, 0, 2]) {
+            const row = {
+              id: `zz-sort-probe-${2 - position(index)}`,
+              [entity.titleField]: titles[index], [sort.field]: values[index], [config.groupField]: order[0]
+            };
+            if (timed) row[entity.timeEndField] = ends[index];
+            probes.push(await store.insert(entity, row));
+          }
+        }
+        const page = await reload(pagePath, {});
+        const raws = page.data.groups.map((group) => group.raw);
+        const ranks = raws.map((raw) => order.indexOf(raw)).filter((index) => index >= 0);
+        if (order.length > 0 && ranks.some((rank, index) => index > 0 && rank < ranks[index - 1])) {
+          errors.push(`${screen.id} 看板列没有按选项顺序排：${raws.join(",")}`);
+        }
+        if (probes.length > 0) {
+          const expected = sort.ascending ? titles : [...titles].reverse();
+          const column = page.data.groups.find((group) => group.raw === order[0]);
+          const shown = column ? column.rows.map((row) => row.title).filter((title) => titles.includes(title)) : [];
+          if (shown.join(",") !== expected.join(",")) errors.push(`${screen.id} 列内没有按${sort.field}排序：${shown.join(",")}`);
+          const early = column && column.rows.find((row) => row.title === "排序早");
+          if (timed && !String((early && early.subtitle) || "").includes("07:00–08:00")) {
+            errors.push(`${screen.id} 卡片没有显示起止时间：${early ? early.subtitle : "找不到这条"}`);
+          }
+          for (const row of probes) await store.remove(entity, row.id);
+        }
+      }
+
       // 筛选：点一个选项只看这类，再点一次恢复
       if (screen.filters && screen.filters.length > 0 && (screen.type === "list" || screen.type === "card_grid")) {
         const name = screen.filters[0];

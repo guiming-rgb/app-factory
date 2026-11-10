@@ -106,6 +106,8 @@ class EntityDef {
     this.priceField,
     this.statusField,
     this.dateField,
+    this.timeStartField,
+    this.timeEndField,
     this.ownerField = "owner_id",
     this.children = const [],
     this.derived = const [],
@@ -125,6 +127,10 @@ class EntityDef {
   final String? priceField;
   final String? statusField;
   final String? dateField;
+
+  /// 起止时间（课表的上课时间），卡片上显示「08:00–09:40」
+  final String? timeStartField;
+  final String? timeEndField;
   final String ownerField;
   final List<EntityChild> children;
   final List<DerivedField> derived;

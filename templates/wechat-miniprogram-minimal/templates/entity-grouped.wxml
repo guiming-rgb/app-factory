@@ -8,6 +8,9 @@
       <view class="entity-heading">{{group.key}}</view>
       <view class="entity-price">{{group.total}}</view>
     </view>
-    <view class="entity-link" wx:for="{{group.rows}}" wx:key="id" bindtap="onTapRow" data-id="{{item.id}}">{{item.title}}</view>
+    <view class="entity-link" wx:for="{{group.rows}}" wx:key="id" bindtap="onTapRow" data-id="{{item.id}}">
+      <view>{{item.title}}</view>
+      <view class="entity-subtitle" wx:if="{{item.subtitle}}">{{item.subtitle}}</view>
+    </view>
   </view>
 </view>

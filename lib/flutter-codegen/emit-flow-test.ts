@@ -1,5 +1,6 @@
 import type { AppSpec, AppSpecAction, AppSpecAggregateTerm, AppSpecScreen } from "@/lib/app-spec/types";
 import type { PresentedEntity } from "@/lib/app-spec/entity-presentation";
+import { resolveTabScreens } from "@/lib/app-spec/resolve-tabs";
 import { pageWidgetRef } from "./dart-emit";
 import { aggregateTermLiteral, routePath, type PageContext } from "./emit-entity-pages";
 import { pascalCase } from "./screen-page-names";
@@ -373,6 +374,7 @@ ${status}${destination}  });`;
 function sortTest(screen: AppSpecScreen, context: PageContext): string {
   const entity = context.entities.find((e) => e.name.toLowerCase() === screen.entity?.toLowerCase());
   if (!entity || !screen.sort) return "";
+  if (screen.type === "kanban") return kanbanSortTest(screen, entity, context);
   const field = quote(screen.sort.field);
   const kind = entity.fields.find((f) => f.name === screen.sort?.field)?.kind;
   const numeric = kind !== undefined && NUMBER_KINDS.has(kind);
@@ -390,6 +392,53 @@ function sortTest(screen: AppSpecScreen, context: PageContext): string {
     final view = tester.widget<EntityListView>(find.byType(EntityListView));
     expect(view.orderBy, ${field});
 ${order}  });`;
+}
+
+/**
+ * 看板（比如周视图课表）：同一列插三条乱序记录（中、早、晚），
+ * 页面上要从上到下排成早、中、晚；有起止时间的卡片要显示「07:00–08:00」
+ */
+function kanbanSortTest(screen: AppSpecScreen, entity: PresentedEntity, context: PageContext): string {
+  const sort = screen.sort!;
+  const field = quote(sort.field);
+  const status = entity.statusField ?? "status";
+  const column = entity.fields.find((f) => f.name === status)?.options?.[0] ?? "pending";
+  const kind = entity.fields.find((f) => f.name === sort.field)?.kind;
+  const numeric = kind !== undefined && NUMBER_KINDS.has(kind);
+  const open = `    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    final view = tester.widget<EntityKanbanView>(find.byType(EntityKanbanView));
+    expect(view.orderBy, ${field});
+    expect(view.ascending, ${sort.ascending === true});
+`;
+  const head = `  testWidgets(${quote(`排序 ${screen.id}`)}, (tester) async {
+    final router = await boot(tester);
+`;
+  if (!numeric && kind !== "text") return `${head}${open}  });`;
+  const titles = ["排序早", "排序中", "排序晚"];
+  const values = numeric ? ["10", "50", "90"] : ["07:00", "12:00", "21:00"].map(quote);
+  const ends = ["08:00", "13:00", "22:00"].map(quote);
+  const end = entity.timeStartField === sort.field ? entity.timeEndField : undefined;
+  const rows = [1, 0, 2]
+    .map((i) => `      {${quote(entity.titleField)}: ${quote(titles[i])}, ${field}: ${values[i]}, ${quote(status)}: ${quote(column)}${end ? `, ${quote(end)}: ${ends[i]}` : ""}},`)
+    .join("\n");
+  const expected = sort.ascending ? titles : [...titles].reverse();
+  // 课表是 Tab 时启动就加载过了：先切到别的 Tab 再切回来，重新显示时要刷新出新加的课
+  const tabs = resolveTabScreens(context.spec).map((item) => item.id);
+  const away = tabs.includes(screen.id) ? tabs.find((id) => id !== screen.id) : undefined;
+  const visit = (id: string) => `    unawaited(openRouteWith(router, ${quote(routePath(id))}));
+    await settle(tester);
+`;
+  const before = away ? visit(screen.id) : "";
+  const leave = away ? visit(away) : "";
+  return `${head}${before}    for (final row in <Map<String, dynamic>>[
+${rows}
+    ]) {
+      await tester.runAsync(() => AppRepository.insert(${entityConst(entity)}, row));
+    }
+${leave}${open}    final tops = [${expected.map(quote).join(", ")}].map((title) => tester.getTopLeft(find.text(title)).dy).toList();
+    expect(tops[0] < tops[1] && tops[1] < tops[2], isTrue, reason: ${quote(`列内要按 ${sort.field} 从上到下排`)} + ": \$tops");
+${end ? `    expect(find.text("07:00–08:00"), findsOneWidget);\n` : ""}  });`;
 }
 
 function chatTest(screen: AppSpecScreen): string {
@@ -657,7 +706,7 @@ import "package:go_router/go_router.dart";
 import "package:intl/date_symbol_data_local.dart";
 import "package:shared_preferences/shared_preferences.dart";
 
-${repositoryImport}${spec.screens.some((s) => s.type === "chat") ? `import "package:${pkg}/core/entity/chat_views.dart";\n` : ""}${spec.screens.some((s) => s.sort) ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
+${repositoryImport}${spec.screens.some((s) => s.type === "chat") ? `import "package:${pkg}/core/entity/chat_views.dart";\n` : ""}${spec.screens.some((s) => s.sort && s.type !== "kanban") ? `import "package:${pkg}/core/entity/entity_list_view.dart";\n` : ""}${spec.screens.some((s) => s.sort && s.type === "kanban") ? `import "package:${pkg}/core/entity/entity_kanban_view.dart";\n` : ""}import "package:${pkg}/core/entity/entity_navigation.dart";
 ${schemaImport}${/\bEntityStatistics\b/.test(body) ? `import "package:${pkg}/core/entity/entity_statistics.dart";\n` : ""}\
 import "package:${pkg}/core/theme/app_theme.dart";
 import "package:${pkg}/generated/app_schema.dart";

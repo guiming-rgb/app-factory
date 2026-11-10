@@ -199,6 +199,8 @@ function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): s
   e.priceField = ${quote(entity.priceField ?? "")}
   e.statusField = ${quote(entity.statusField ?? "")}
   e.dateField = ${quote(entity.dateField ?? "")}
+  e.timeStartField = ${quote(entity.timeStartField ?? "")}
+  e.timeEndField = ${quote(entity.timeEndField ?? "")}
   e.videoField = ${quote(entity.videoField ?? "")}
   e.readOnly = ${entity.readOnly}
   e.detailPage = ${quote(pagePath(detail))}
@@ -426,7 +428,10 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
         ? entity.priceField ?? entity.fields.find((f) => f.kind === "integer" || f.kind === "decimal")?.name ?? ""
         : "";
       const chart = screen.type === "chart" ? `, chart: chartFor(${quote(screen.id)})` : "";
-      return `GroupedView({ table: ${quote(entity.table)}, groupField: ${quote(groupField)}, valueField: ${quote(valueField)}, byDay: ${byDay}${chart}, ${refresh} })`;
+      const columns = screen.type === "kanban" ? entity.fields.find((field) => field.name === groupField)?.options ?? [] : [];
+      const kanban = columns.length > 0 ? `, columns: [${columns.map(quote).join(", ")}]` : "";
+      const order = screen.sort ? `, orderBy: ${quote(screen.sort.field)}, ascending: ${screen.sort.ascending === true}` : "";
+      return `GroupedView({ table: ${quote(entity.table)}, groupField: ${quote(groupField)}, valueField: ${quote(valueField)}, byDay: ${byDay}${chart}${kanban}${order}, ${refresh} })`;
     }
     case "payment": {
       const cart = context.cart;
