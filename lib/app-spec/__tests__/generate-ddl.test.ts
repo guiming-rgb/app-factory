@@ -15,9 +15,9 @@ function makeSpec(overrides: Partial<AppSpec> = {}): AppSpec {
 }
 
 describe("generateCreateTableDDL", () => {
-  it("无实体时应返回空表名列表", () => {
+  it("无实体时只有系统的昵称表", () => {
     const ddl = generateCreateTableDDL(makeSpec());
-    expect(ddl.tableNames).toEqual([]);
+    expect(ddl.tableNames).toEqual(["nicknames"]);
     expect(ddl.fullSql).toContain("DDL");
   });
 
@@ -84,8 +84,9 @@ describe("generateCreateTableDDL", () => {
       ]}]
     }));
 
-    expect(ddl.createTables.match(/\bcreated_at\b/g)).toHaveLength(1);
-    expect(ddl.createTables.match(/\bupdated_at\b/g)).toHaveLength(1);
+    const note = ddl.createTables.split("\n\n").find((block) => block.includes("create table if not exists notes"))!;
+    expect(note.match(/\bcreated_at\b/g)).toHaveLength(1);
+    expect(note.match(/\bupdated_at\b/g)).toHaveLength(1);
   });
 
   it("应生成外键关系", () => {
@@ -126,7 +127,17 @@ describe("generateCreateTableDDL", () => {
     expect(ddl.createTables).toContain(
       "owner_id uuid not null default auth.uid() references auth.users(id)"
     );
-    expect(ddl.rlsPolicies).not.toContain("using (true)");
+    const places = ddl.rlsPolicies.split("\n").filter((line) => line.includes(" on places "));
+    expect(places.length).toBeGreaterThan(0);
+    expect(places.some((line) => line.includes("using (true)"))).toBe(false);
+  });
+
+  it("昵称表所有人可读、只能写自己的", () => {
+    const ddl = generateCreateTableDDL(makeSpec());
+    expect(ddl.rlsPolicies).toContain('on nicknames for select using (true);');
+    expect(ddl.rlsPolicies).toContain('on nicknames for insert with check (auth.uid() = id);');
+    expect(ddl.rlsPolicies).toContain('on nicknames for update using (auth.uid() = id) with check (auth.uid() = id);');
+    expect(ddl.rlsPolicies).not.toMatch(/on nicknames for delete/);
   });
 
   it("banking/insurance screen 应自动生成金融表", () => {

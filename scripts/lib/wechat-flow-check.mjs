@@ -477,6 +477,24 @@ export async function runWechatFlows(appDir) {
     }
   }
 
+  // 发布动态、照片时系统自动署名：没设昵称是「我」，设了用昵称；「我的」页显示昵称
+  const signed = Object.values(schema.entities).find((entity) => !entity.readOnly && entity.fields.some((field) => field.name === "author_name"));
+  if (signed) {
+    try {
+      const nicknames = runtime.load("./utils/nicknames");
+      const first = await store.insert(signed, { [signed.titleField]: "未设昵称" });
+      if (first.author_name !== "我") errors.push("没设昵称时发布没有署名「我」");
+      await nicknames.save("小明");
+      const second = await store.insert(signed, { [signed.titleField]: "设了昵称" });
+      if (second.author_name !== "小明") errors.push("发布没有自动署名昵称");
+      const profile = await reload("pages/profile/profile", {});
+      if (profile.data.nickname !== "小明") errors.push("「我的」页没有显示昵称");
+      if (signed.fields.find((field) => field.name === "author_name").inForm) errors.push("署名字段还让用户自己填");
+    } catch (error) {
+      errors.push(`署名流程抛错：${error.message}`);
+    }
+  }
+
   const financeHome = spec.screens.find((screen) => screen.metrics && screen.metrics.some((metric) =>
     metric.terms.some((term) => term.entity === "transaction" && term.where && term.where.type === "expense")));
   if (financeHome && schema.entities.transaction && schema.entities.account && schema.entities.budget) {

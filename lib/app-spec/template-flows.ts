@@ -353,8 +353,11 @@ const FLOWS: Record<string, TemplateFlow> = {
     catalog: ["video"],
     entities: [
       { name: "favorite", fields: [id, uuid("video_id"), text("title")], relations: belongsTo("video") },
-      { name: "watch_record", fields: [id, uuid("video_id"), text("title"), time("watched_at")], relations: belongsTo("video") },
+      { name: "watch_record", fields: [id, uuid("video_id"), text("title"), text("category"), time("watched_at")], relations: belongsTo("video") },
     ],
+    // 推荐：首页按评分排（热门），「猜你喜欢」只看自己看过的分类里的视频
+    screens: [{ id: "recommend", title: "猜你喜欢", type: "list", entity: "video", within: { field: "category", entity: "watch_record", value: "category" } }],
+    sort: { home: { field: "rating" } },
     bind: { favorites: "favorite", history: "watch_record" },
     actions: {
       video_detail: [
@@ -364,7 +367,7 @@ const FLOWS: Record<string, TemplateFlow> = {
           kind: "create",
           icon: "history",
           entity: "watch_record",
-          values: { video_id: "$id", title: "$title", watched_at: "$now" },
+          values: { video_id: "$id", title: "$title", category: "$category", watched_at: "$now" },
           message: "已记入历史",
         },
       ],

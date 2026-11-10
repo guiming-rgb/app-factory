@@ -145,6 +145,21 @@ end;
 $$;`
 ];
 
+/** 昵称：聊天发送人、动态署名都用它。所有人可读，只能写自己的 */
+const NICKNAME_TABLE = `create table if not exists nicknames (
+  id uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  nickname text not null default '' check (char_length(nickname) <= 20),
+  created_at timestamptz default now(),
+  updated_at timestamptz default now()
+);`;
+
+const NICKNAME_RLS = [
+  "alter table nicknames enable row level security;",
+  `create policy "所有用户可查看昵称" on nicknames for select using (true);`,
+  `create policy "用户可设置自己的昵称" on nicknames for insert with check (auth.uid() = id);`,
+  `create policy "用户可修改自己的昵称" on nicknames for update using (auth.uid() = id) with check (auth.uid() = id);`
+];
+
 /** 迁移要能重跑：重新生成 App 后，新增的表才建得出来 */
 function repeatable(block: string): string {
   const match = block.match(/^create policy ("[^"]+") on (\S+)/);
@@ -270,6 +285,11 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
       triggerBlocks.push(...transferTriggerSql(tableName, entity, entityTableName(transferLedger), transferLedger, entity.transfer));
     }
   }
+
+  // 昵称表：每个 App 都有「我的」页，昵称在聊天、署名里都要用
+  tableBlocks.push(NICKNAME_TABLE);
+  tableNames.push("nicknames");
+  rlsBlocks.push(...NICKNAME_RLS);
 
   // 聊天功能表（如果 Spec 包含 chat screen type）
   if (hasChat) {

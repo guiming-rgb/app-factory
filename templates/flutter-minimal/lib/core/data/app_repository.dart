@@ -6,6 +6,7 @@ import "package:shared_preferences/shared_preferences.dart";
 import "../config/env.dart";
 import "../entity/entity_schema.dart";
 import "../supabase/supabase_client.dart";
+import "nicknames.dart";
 
 /// App 的唯一数据入口。
 /// 配了 Supabase 走云端；没配走本机存储，装上就能完整使用，数据只留在这台设备。
@@ -84,8 +85,15 @@ class AppRepository {
 
   static Future<Map<String, dynamic>> insert(
     EntityDef entity,
-    Map<String, dynamic> values,
+    Map<String, dynamic> input,
   ) async {
+    // 署名由系统填：动态、照片的作者昵称不让用户每次自己写
+    final values = Map<String, dynamic>.of(input);
+    if (!entity.readOnly &&
+        entity.field("author_name") != null &&
+        "${values["author_name"] ?? ""}".trim().isEmpty) {
+      values["author_name"] = await Nicknames.signature();
+    }
     if (isCloud) {
       final client = await supabaseClientWithSession();
       final owner = client!.auth.currentUser?.id;

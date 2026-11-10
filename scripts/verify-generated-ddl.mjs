@@ -190,6 +190,16 @@ async function checkChat(fixture, ddl, errors) {
       await db.query("delete from chat_room_members where user_id = $1", [USER_B]);
       expect((await countRows(db, "chat_messages")) === 0, "退出后还能看到消息");
     });
+
+    // 昵称：所有人可读，只能改自己的
+    await asUser(db, USER_A, () => insertRow(db, "nicknames", {}, { nickname: "小明" }));
+    await asUser(db, USER_B, async () => {
+      const { rows } = await db.query("select nickname from nicknames where id = $1", [USER_A]);
+      expect(rows[0]?.nickname === "小明", "别人看不到昵称");
+      const updated = await db.query("update nicknames set nickname = '冒充' where id = $1", [USER_A]);
+      expect((updated.affectedRows ?? 0) === 0, "能改别人的昵称");
+      expect(await denied(() => insertRow(db, "nicknames", {}, { id: USER_C, nickname: "冒充" })), "能替别人设昵称");
+    });
   } finally {
     await db.close();
   }

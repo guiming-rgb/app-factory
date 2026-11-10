@@ -5,6 +5,7 @@ const schema = require("../generated/app_schema");
 const statistics = require("./entity-statistics");
 const coupons = require("./entity-coupons");
 const weather = require("./weather");
+const nicknames = require("./nicknames");
 
 /**
  * 页面逻辑只写一份。生成的页面只声明绑定哪个实体、有哪些动作。
@@ -704,13 +705,14 @@ function chatRoomPage() {
       try {
         const rows = await store.list(this.entity, { where: { room_id: this.roomId }, ascending: true, limit: 200 });
         const me = store.currentUserId();
+        const names = await nicknames.lookup(rows.map((row) => row.user_id));
         const messages = rows.map((row) => {
           const sender = String(row.user_id || "");
           return {
             id: row.id,
             content: row.content,
             mine: !store.isCloud() || sender === me,
-            sender: `用户 ${sender.slice(0, 4)}`
+            sender: names[sender] || nicknames.display(sender)
           };
         });
         this.setData({ messages, loading: false, error: "", bottom: messages.length > 0 ? `m${messages.length - 1}` : "" });

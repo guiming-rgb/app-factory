@@ -4,6 +4,9 @@
     <view class="muted">{{modeLabel}}</view>
     <view class="muted" wx:if="{{accountId}}" bindtap="onTapCopyId">我的账号 ID：{{accountId}}（点击复制）</view>
   </view>
+  <view class="card">
+    <view class="profile-item" bindtap="onTapNickname">昵称：{{nickname || "还没设置"}} 〉</view>
+  </view>
   <view class="card" wx:if="{{menu.length > 0}}">
     <view class="profile-item" wx:for="{{menu}}" wx:key="page" bindtap="onTapMenu" data-page="{{item.page}}">{{item.label}} 〉</view>
   </view>

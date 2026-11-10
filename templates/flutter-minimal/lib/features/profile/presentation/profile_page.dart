@@ -4,6 +4,7 @@ import "package:go_router/go_router.dart";
 
 import "../../../core/config/env.dart";
 import "../../../core/data/app_repository.dart";
+import "../../../core/data/nicknames.dart";
 import "../../../core/entity/entity_navigation.dart";
 import "../../../core/supabase/supabase_client.dart";
 import "../../../generated/app_menu.dart";
@@ -21,6 +22,27 @@ class _ProfilePageState extends State<ProfilePage> {
 
   /// 云端账号 ID：别人给你转账、找到你都要用它；本机模式没有
   late final Future<String?> _accountId = AppRepository.currentUserId();
+
+  /// 昵称：聊天、动态署名都用它
+  Future<String> _nickname = Nicknames.mine();
+
+  Future<void> _editNickname() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final current = await _nickname;
+    if (!mounted) return;
+    final answer = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => _NicknameDialog(initial: current),
+    );
+    if (answer == null) return;
+    try {
+      await Nicknames.save(answer);
+      setState(() => _nickname = Nicknames.mine());
+      messenger.showSnackBar(const SnackBar(content: Text("昵称已保存")));
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text("保存失败：$error")));
+    }
+  }
 
   String? get _email {
     if (!Env.hasSupabase) return null;
@@ -87,6 +109,18 @@ class _ProfilePageState extends State<ProfilePage> {
               ],
             ),
           ),
+          FutureBuilder<String>(
+            future: _nickname,
+            builder: (context, snapshot) => ListTile(
+              leading: const Icon(Icons.face_outlined),
+              title: const Text("昵称"),
+              subtitle: Text(
+                (snapshot.data ?? "").isEmpty ? "还没设置，聊天和发布时显示为「用户」" : snapshot.data!,
+              ),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: _editNickname,
+            ),
+          ),
           if (Env.hasSupabase)
             FutureBuilder<String?>(
               future: _accountId,
@@ -144,4 +178,45 @@ class _ProfilePageState extends State<ProfilePage> {
       ),
     );
   }
+}
+
+/// 改昵称的输入框；控制器放在 State 里，弹窗退场动画时还在用
+class _NicknameDialog extends StatefulWidget {
+  const _NicknameDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_NicknameDialog> createState() => _NicknameDialogState();
+}
+
+class _NicknameDialogState extends State<_NicknameDialog> {
+  late final TextEditingController _controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text("设置昵称"),
+        content: TextField(
+          controller: _controller,
+          autofocus: true,
+          maxLength: Nicknames.maxLength,
+          decoration: const InputDecoration(hintText: "别人看到的名字"),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text("取消"),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(_controller.text),
+            child: const Text("保存"),
+          ),
+        ],
+      );
 }

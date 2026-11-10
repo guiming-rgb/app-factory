@@ -9,6 +9,7 @@ import {
 } from './EntityFormat'
 import { EntityStatistics, StatisticsGroup, unavailableStatistics, validateStatisticsForm } from './EntityStatistics'
 import { CouponConfig, centsText, eligibleCoupons, moneyCents } from './EntityCoupons'
+import { Nicknames } from './Nicknames'
 
 function shownField(entity: EntityDef, row: Record<string, Object>, name: string): string {
   if (entity.derivedField(name) !== undefined) return text(row, name)
@@ -965,6 +966,33 @@ export struct CheckoutView {
 @Component
 export struct ProfileView {
   entries: MenuEntry[] = []
+  /** 昵称：聊天、动态署名都用它 */
+  @State nickname: string = ''
+  @State editingNickname: boolean = false
+  @State nicknameDraft: string = ''
+
+  aboutToAppear(): void {
+    this.loadNickname()
+  }
+
+  async loadNickname(): Promise<void> {
+    try {
+      this.nickname = await Nicknames.mine()
+    } catch (error) {
+      this.nickname = ''
+    }
+  }
+
+  async saveNickname(): Promise<void> {
+    try {
+      await Nicknames.save(this.nicknameDraft)
+      this.nickname = this.nicknameDraft.trim()
+      this.editingNickname = false
+      promptAction.showToast({ message: '昵称已保存' })
+    } catch (error) {
+      promptAction.showToast({ message: `保存失败：${String(error)}` })
+    }
+  }
 
   async deleteAll(): Promise<void> {
     const result = await promptAction.showDialog({
@@ -985,6 +1013,25 @@ export struct ProfileView {
     Column() {
       Text(EntityStore.isCloud() ? '已连接云端' : '本机用户')
         .fontSize(20).fontWeight(FontWeight.Bold).width('100%').padding(20).backgroundColor('#ccfbf1')
+      if (this.editingNickname) {
+        Row() {
+          TextInput({ placeholder: '别人看到的名字', text: this.nicknameDraft })
+            .maxLength(Nicknames.maxLength).layoutWeight(1)
+            .onChange((value: string) => {
+              this.nicknameDraft = value
+            })
+          Button('保存').margin({ left: 8 }).onClick(() => {
+            this.saveNickname()
+          })
+        }.width('100%').padding(14)
+      } else {
+        Text(`昵称：${this.nickname.length > 0 ? this.nickname : '还没设置'} 〉`)
+          .fontSize(15).width('100%').padding(14)
+          .onClick(() => {
+            this.nicknameDraft = this.nickname
+            this.editingNickname = true
+          })
+      }
       // 云端账号 ID：别人给你转账、找到你都要用它，长按可复制
       if (EntityStore.isCloud() && EntityStore.currentUserId().length > 0) {
         Text(`我的账号 ID：${EntityStore.currentUserId()}`)

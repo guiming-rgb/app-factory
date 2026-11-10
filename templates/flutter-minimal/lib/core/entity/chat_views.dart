@@ -5,6 +5,7 @@ import "package:flutter/services.dart";
 import "package:supabase_flutter/supabase_flutter.dart";
 
 import "../data/app_repository.dart";
+import "../data/nicknames.dart";
 import "../supabase/supabase_client.dart";
 import "../widgets/polished_widgets.dart";
 import "entity_format.dart";
@@ -255,6 +256,7 @@ class _ChatRoomViewState extends State<ChatRoomView> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   List<Map<String, dynamic>> _messages = [];
+  Map<String, String> _names = const {};
   RealtimeChannel? _channel;
   bool _loading = true;
   bool _sending = false;
@@ -281,9 +283,11 @@ class _ChatRoomViewState extends State<ChatRoomView> {
       ascending: true,
       limit: 200,
     );
+    final names = await Nicknames.lookup(rows.map((m) => "${m["user_id"] ?? ""}"));
     if (!mounted) return;
     setState(() {
       _messages = rows;
+      _names = names;
       _loading = false;
     });
     _toBottom();
@@ -309,6 +313,10 @@ class _ChatRoomViewState extends State<ChatRoomView> {
           if (seen) return;
           setState(() => _messages = [..._messages, record]);
           _toBottom();
+          // 新来的发送人补查昵称
+          Nicknames.lookup(["${record["user_id"] ?? ""}"]).then((names) {
+            if (mounted) setState(() => _names = {..._names, ...names});
+          });
         },
       )
       ..subscribe();
@@ -389,7 +397,6 @@ class _ChatRoomViewState extends State<ChatRoomView> {
     final me = supabaseOrNull?.auth.currentUser?.id;
     final sender = "${message["user_id"] ?? ""}";
     final mine = me == null || sender == me;
-    final short = sender.length > 4 ? sender.substring(0, 4) : sender;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Column(
@@ -400,7 +407,7 @@ class _ChatRoomViewState extends State<ChatRoomView> {
           if (!mine)
             Padding(
               padding: const EdgeInsets.only(left: 14, top: 4),
-              child: Text("用户 $short", style: theme.textTheme.labelSmall),
+              child: Text(_names[sender] ?? Nicknames.display(sender), style: theme.textTheme.labelSmall),
             ),
           Container(
             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),

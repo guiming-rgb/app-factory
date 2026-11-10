@@ -59,6 +59,37 @@ export class EntityStore {
     return SupabaseConfig.isConfigured()
   }
 
+  /** 本机设置（比如自己的昵称），和业务表分开存 */
+  static async setting(key: string): Promise<string> {
+    const prefs = EntityStore.prefs
+    if (prefs === null) return ''
+    return await prefs.get(`setting:${key}`, '') as string
+  }
+
+  static async saveSetting(key: string, value: string): Promise<void> {
+    const prefs = EntityStore.prefs
+    if (prefs === null) throw new Error('本机存储尚未初始化')
+    await prefs.put(`setting:${key}`, value)
+    await prefs.flush()
+  }
+
+  /** 发布署名：有昵称用昵称；云端没设时用「用户 + 账号前 4 位」；本机模式用「我」 */
+  static async signature(): Promise<string> {
+    if (!EntityStore.isCloud()) {
+      const local = await EntityStore.setting('nickname')
+      return local.length > 0 ? local : '我'
+    }
+    await SupabaseConfig.ensureSession()
+    const id = EntityStore.currentUserId()
+    const rows = await SupabaseConfig.request(`nicknames?select=nickname&id=eq.${encodeURIComponent(id)}&limit=1`)
+    if (Array.isArray(rows) && (rows as Object[]).length > 0) {
+      const row = (rows as Object[])[0] as Record<string, Object>
+      const name = text(row, 'nickname')
+      if (name.length > 0) return name
+    }
+    return `用户 ${id.substring(0, 4)}`
+  }
+
   private static async readTable(table: string): Promise<Array<Record<string, Object>>> {
     const prefs = EntityStore.prefs
     if (prefs === null) throw new Error('本机存储尚未初始化')
@@ -134,7 +165,12 @@ export class EntityStore {
     return row === undefined ? null : row
   }
 
-  static async insert(entity: EntityDef, values: Record<string, Object>): Promise<Record<string, Object>> {
+  static async insert(entity: EntityDef, input: Record<string, Object>): Promise<Record<string, Object>> {
+    // 署名由系统填：动态、照片的作者昵称不让用户每次自己写
+    const values = copyRow(input)
+    if (!entity.readOnly && entity.field('author_name') !== undefined && text(values, 'author_name').trim().length === 0) {
+      values['author_name'] = await EntityStore.signature()
+    }
     if (EntityStore.isCloud()) {
       const options = new RequestOptions()
       options.method = 'POST'

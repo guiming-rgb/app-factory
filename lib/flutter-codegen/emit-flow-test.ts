@@ -211,6 +211,19 @@ function withinTest(screen: AppSpecScreen, context: PageContext): string {
   });`;
 }
 
+/** 发布动态、照片时系统自动署名：没设昵称是「我」，设了用昵称 */
+function nicknameTest(context: PageContext): string {
+  const entity = context.entities.find((item) => !item.readOnly && item.fields.some((field) => field.name === "author_name"));
+  if (!entity) return "";
+  return `  testWidgets("发布时自动署名昵称", (tester) async {
+    final first = await tester.runAsync(() => AppRepository.insert(${entityConst(entity)}, {${quote(entity.titleField)}: "未设昵称"}));
+    expect(first!["author_name"], "我");
+    await tester.runAsync(() => Nicknames.save("小明"));
+    final second = await tester.runAsync(() => AppRepository.insert(${entityConst(entity)}, {${quote(entity.titleField)}: "设了昵称"}));
+    expect(second!["author_name"], "小明");
+  });`;
+}
+
 function checkoutTest(context: PageContext): string {
   const cart = context.cart;
   if (!cart) return amountPaymentTest(context);
@@ -590,6 +603,8 @@ function collectTests(context: PageContext): string[] {
   if (checkout) tests.push(checkout);
   const coupon = couponTest(context);
   if (coupon) tests.push(coupon);
+  const nickname = nicknameTest(context);
+  if (nickname) tests.push(nickname);
   tests.push(...statisticsTests(context));
   tests.push(...timeFilterTests(context));
   const finance = financeFlowTest(context);
@@ -603,7 +618,8 @@ export function emitAppFlowTestDart(spec: AppSpec, context: PageContext): string
   const helpers = helperBlocks(tests);
   const body = `${helpers}\n${tests}`;
   // 辅助函数按需生成后，这两个 import 也可能用不到
-  const repositoryImport = body.includes("AppRepository") ? `import "package:${pkg}/core/data/app_repository.dart";\n` : "";
+  const repositoryImport = (body.includes("AppRepository") ? `import "package:${pkg}/core/data/app_repository.dart";\n` : "")
+    + (/\bNicknames\b/.test(body) ? `import "package:${pkg}/core/data/nicknames.dart";\n` : "");
   const schemaImport = /\b(EntityDef|AggregateTerm)\b/.test(body) ? `import "package:${pkg}/core/entity/entity_schema.dart";\n` : "";
   return `import "dart:async";
 

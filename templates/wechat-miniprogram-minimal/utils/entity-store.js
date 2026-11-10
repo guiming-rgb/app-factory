@@ -1,5 +1,6 @@
 const { isSupabaseConfigured } = require("./config");
 const { request, currentUserId } = require("./supabase");
+const nicknames = require("./nicknames");
 
 /**
  * 小程序的唯一数据入口。配了 Supabase 走云端；
@@ -98,7 +99,12 @@ async function get(entity, id) {
   return readTable(entity.table).find((row) => String(row.id) === String(id)) || null;
 }
 
-async function insert(entity, values) {
+async function insert(entity, input) {
+  // 署名由系统填：动态、照片的作者昵称不让用户每次自己写
+  const values = Object.assign({}, input);
+  if (!entity.readOnly && entity.fields.some((field) => field.name === "author_name") && !String(values.author_name || "").trim()) {
+    values.author_name = await nicknames.signature();
+  }
   if (isCloud()) {
     const rows = await request(entity.table, { method: "POST", data: values });
     return Array.isArray(rows) ? rows[0] : rows;

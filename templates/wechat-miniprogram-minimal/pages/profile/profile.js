@@ -1,5 +1,6 @@
 const store = require("../../utils/entity-store");
 const actions = require("../../utils/entity-actions");
+const nicknames = require("../../utils/nicknames");
 const schema = require("../../generated/app_schema");
 
 store.register(schema.entities, schema.seed());
@@ -10,11 +11,36 @@ Page({
     modeLabel: store.isCloud() ? "数据云端同步" : "数据只保存在这台设备",
     showLogin: store.isCloud(),
     accountId: "",
+    nickname: "",
     menu: schema.menu
   },
   /** 云端账号 ID：别人给你转账、找到你都要用它；本机模式没有 */
-  onShow() {
+  async onShow() {
     this.setData({ accountId: store.isCloud() ? store.currentUserId() : "" });
+    try {
+      this.setData({ nickname: await nicknames.mine() });
+    } catch (error) {
+      this.setData({ nickname: "" });
+    }
+  },
+  /** 昵称：聊天、动态署名都用它 */
+  onTapNickname() {
+    wx.showModal({
+      title: "设置昵称",
+      editable: true,
+      placeholderText: "别人看到的名字",
+      content: this.data.nickname,
+      success: async (res) => {
+        if (!res.confirm) return;
+        try {
+          await nicknames.save(res.content);
+          this.setData({ nickname: String(res.content || "").trim() });
+          wx.showToast({ title: "昵称已保存", icon: "success" });
+        } catch (error) {
+          wx.showToast({ title: error.message, icon: "none" });
+        }
+      }
+    });
   },
   onTapCopyId() {
     wx.setClipboardData({ data: this.data.accountId });

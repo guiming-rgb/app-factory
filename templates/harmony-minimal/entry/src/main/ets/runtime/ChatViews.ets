@@ -3,6 +3,7 @@ import { ListQuery, EntityStore } from './EntityStore'
 import { openRoute } from './EntityActions'
 import { text } from './EntityFormat'
 import { LocalModeBanner, MUTED, requireEntity } from './EntityViews'
+import { Nicknames } from './Nicknames'
 
 const CHAT_POLL_MS: number = 4000
 
@@ -105,6 +106,7 @@ export struct ChatRoomsView {
 export struct ChatRoomView {
   roomId: string = ''
   @State messages: Array<Record<string, Object>> = []
+  @State names: Record<string, string> = {}
   @State draft: string = ''
   @State inviteCode: string = ''
   @State sending: boolean = false
@@ -139,6 +141,7 @@ export struct ChatRoomView {
       query.ascending = true
       query.limit = 200
       this.messages = await EntityStore.list(requireEntity('chat_messages'), query)
+      this.names = await Nicknames.lookup(this.messages.map((row: Record<string, Object>) => text(row, 'user_id')))
       this.errorText = ''
       this.scroller.scrollEdge(Edge.Bottom)
     } catch (error) {
@@ -191,7 +194,8 @@ export struct ChatRoomView {
             ListItem() {
               Column() {
                 if (!this.isMine(row)) {
-                  Text(`用户 ${text(row, 'user_id').substring(0, 4)}`).fontSize(11).fontColor(MUTED).margin({ bottom: 2 })
+                  Text(this.names[text(row, 'user_id')] ?? Nicknames.display(text(row, 'user_id')))
+                    .fontSize(11).fontColor(MUTED).margin({ bottom: 2 })
                 }
                 Text(text(row, 'content')).fontSize(15).padding(10).borderRadius(10)
                   .backgroundColor(this.isMine(row) ? '#ccfbf1' : Color.White)

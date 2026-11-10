@@ -162,6 +162,8 @@ const LONG_TEXT_FIELD = /^(description|content|summary|note|notes|bio|body|remar
 const CHOICE_FIELD = /^(status|stage|state)$/;
 const GALLERY_FIELD = /^(images|photos|gallery)$/;
 const SYSTEM_FIELD = /^(owner_id|user_id|created_at|updated_at)$/;
+/** 发布时系统自动填的署名，不让用户每次自己写 */
+const AUTO_FIELD = /^author_name$/;
 const SUBTITLE_FIELD = /^(description|summary|content|bio|company|company_name|category|address|city|type|position|note)$/;
 // 用户自己记下的东西（训练、体测、病历、作业成绩、报修、访客、对战记录）开局为空，不放假数据
 const USER_DATA_ENTITY = /cart|order|booking|appointment|application|favorite|bookmark|like|message|comment|review|follow|save|record|attendance|chat|reminder|resume|workout|measure|homework|exam|grade|repair|visitor/;
@@ -245,7 +247,7 @@ function presentField(
     kind,
     required: field.required === true,
     options: kind === "choice" ? field.options ?? DEFAULT_OPTIONS[field.name] ?? [] : [],
-    inForm: !system && !unfillable
+    inForm: !system && !unfillable && !AUTO_FIELD.test(field.name)
   };
 }
 
