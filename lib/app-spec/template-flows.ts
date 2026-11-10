@@ -48,6 +48,8 @@ type TemplateFlow = {
   transfer?: Record<string, AppSpecTransfer>;
   /** 私信规则，见 direct-chat.ts */
   direct?: Record<string, AppSpecDirect>;
+  /** 列表筛选：屏幕 → 选项字段 */
+  filters?: Record<string, string[]>;
 };
 
 const id: Field = { name: "id", type: "uuid", primary: true };
@@ -267,7 +269,11 @@ const FLOWS: Record<string, TemplateFlow> = {
   },
   hotel_booking: {
     catalog: ["hotel"],
-    fields: { booking: [choice("status", ["unpaid", "confirmed", "completed", "cancelled"])] },
+    fields: {
+      booking: [choice("status", ["unpaid", "confirmed", "completed", "cancelled"])],
+      hotel: [{ ...choice("grade", ["economy", "comfort", "premium", "luxury"]), label: "档次" }],
+    },
+    filters: { hotel_list: ["grade"] },
     then: { booking: "my_bookings" },
     actions: {
       hotel_detail: [openForm("立即预订", "event_available", "booking", "hotel_id")],
@@ -550,7 +556,11 @@ const FLOWS: Record<string, TemplateFlow> = {
   },
   dating: {
     public: ["user_profile"],
-    fields: { match: [text("name"), choice("status", ["liked", "matched", "passed"]), uuid("room_id")] },
+    fields: {
+      match: [text("name"), choice("status", ["liked", "matched", "passed"]), uuid("room_id")],
+      user_profile: [choice("gender", ["female", "male"])],
+    },
+    filters: { discover: ["gender"] },
     // 两个人互相喜欢才算匹配，匹配后自动建两人聊天室（数据库触发器）
     mutual: {
       match: { target: "matched_user_id", status: "status", liked: "liked", matched: "matched", at: "matched_at", name: "name", room: "room_id" },
@@ -676,6 +686,7 @@ function patchScreens(screens: AppSpecScreen[], flow: TemplateFlow): AppSpecScre
       ...(flow.actions?.[screen.id] ? { actions: flow.actions[screen.id] } : {}),
       ...(flow.metrics?.[screen.id] === undefined ? {} : { metrics: flow.metrics[screen.id] }),
       ...(flow.chart?.[screen.id] === undefined ? {} : { chart: flow.chart[screen.id] }),
+      ...(flow.filters?.[screen.id] === undefined ? {} : { filters: flow.filters[screen.id] }),
     }));
 }
 

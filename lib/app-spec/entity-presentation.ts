@@ -444,6 +444,15 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
     const next = { ...screen };
     if (within !== undefined && !valid) delete next.within;
     if (screen.mine !== undefined && screen.mine !== true) delete next.mine;
+    // 筛选只认本实体上带选项的字段，其余丢掉
+    if (screen.filters !== undefined) {
+      const fields = byName.get(screen.entity?.toLowerCase() ?? "")?.fields ?? [];
+      const kept = Array.isArray(screen.filters)
+        ? screen.filters.filter((name) => fields.some((field) => field.name === name && (field.options?.length ?? 0) > 0))
+        : [];
+      if (kept.length > 0) next.filters = kept;
+      else delete next.filters;
+    }
     return next;
   });
 

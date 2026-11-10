@@ -324,6 +324,7 @@ function scopeArgs(screen: AppSpecScreen, context: Context): string {
   if (within && source) {
     parts.push(`\n        within: const ListWithin(field: ${dartString(within.field)}, table: ${dartString(source.table)}, value: ${dartString(within.value)}),`);
   }
+  if (screen.filters?.length) parts.push(`\n        filters: const [${screen.filters.map(dartString).join(", ")}],`);
   return parts.join("");
 }
 

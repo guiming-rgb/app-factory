@@ -240,6 +240,7 @@ function listFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPag
       orderBy: screen.sort?.field,
       ascending: screen.sort?.ascending,
       mine: screen.mine === true ? true : undefined,
+      filters: screen.filters?.length ? screen.filters : undefined,
       within: screen.within && findEntity(context, screen.within.entity)
         ? { field: screen.within.field, table: findEntity(context, screen.within.entity)!.table, value: screen.within.value }
         : undefined,

@@ -41,6 +41,7 @@ class EntityListView extends StatefulWidget {
     this.footerBuilder,
     this.mine = false,
     this.within,
+    this.filters = const [],
   });
 
   final EntityDef entity;
@@ -59,6 +60,9 @@ class EntityListView extends StatefulWidget {
 
   /// 只看关注的人这类范围；范围里没有对象时列表为空
   final ListWithin? within;
+
+  /// 可筛选的选项字段，比如性别、酒店档次：点一个选项只看这类，再点一次取消
+  final List<String> filters;
 
   /// 列表底部的汇总栏，比如购物车结算。拿到当前全部记录和刷新回调。
   final Widget Function(
@@ -87,6 +91,7 @@ class _EntityListViewState extends State<EntityListView>
   final Map<String, Map<String, dynamic>> _display = {};
   EntityStatistics _statistics = EntityStatistics();
   _ListScope? _scope;
+  final Map<String, String> _filterValues = {};
   bool _loading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
@@ -118,7 +123,7 @@ class _EntityListViewState extends State<EntityListView>
 
   /// 范围过滤的条件；返回 null 表示范围里没有对象（没登录、还没关注任何人）
   Future<_ListScope?> _loadScope(EntityStatistics statistics) async {
-    final where = Map<String, String>.of(widget.where);
+    final where = Map<String, String>.of(widget.where)..addAll(_filterValues);
     if (widget.mine && AppRepository.isCloud) {
       final me = await AppRepository.currentUserId();
       if (me == null) return null;
@@ -501,6 +506,39 @@ class _EntityListViewState extends State<EntityListView>
     );
   }
 
+  Widget _filterBar() {
+    final chips = <Widget>[];
+    for (final name in widget.filters) {
+      final field = _entity.field(name);
+      if (field == null) continue;
+      for (final option in field.options) {
+        chips.add(Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: FilterChip(
+            key: ValueKey("filter-$name-$option"),
+            label: Text(statusLabel(option)),
+            selected: _filterValues[name] == option,
+            onSelected: (selected) {
+              setState(() {
+                if (selected) {
+                  _filterValues[name] = option;
+                } else {
+                  _filterValues.remove(name);
+                }
+              });
+              _load();
+            },
+          ),
+        ));
+      }
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+      child: Row(children: chips),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final searchable = _entity.searchFields.isNotEmpty;
@@ -512,6 +550,7 @@ class _EntityListViewState extends State<EntityListView>
           const LocalModeBanner(),
           if (searchable)
             AppSearchBar(controller: _search, onChanged: _onSearchChanged),
+          if (widget.filters.isNotEmpty) _filterBar(),
           Expanded(child: _content()),
           if (footer != null && !_loading) footer(context, _rows, _load),
         ],

@@ -13,7 +13,8 @@ const STATUS_LABELS: Map<string, string> = new Map<string, string>([
   ['urgent', '紧急'], ['liked', '已喜欢'], ['matched', '已匹配'], ['passed', '已跳过'],
   ['none', '不重复'], ['weekly', '每周'], ['monthly', '每月'],
   ['cash', '现金'], ['bank', '银行卡'], ['credit', '信用卡'], ['alipay', '支付宝'], ['wechat', '微信'],
-  ['topup', '充值'], ['transfer_in', '转入']
+  ['topup', '充值'], ['transfer_in', '转入'], ['female', '女'], ['male', '男'],
+  ['economy', '经济型'], ['comfort', '舒适型'], ['premium', '高档型'], ['luxury', '豪华型']
 ])
 
 export function statusLabel(raw: string): string {

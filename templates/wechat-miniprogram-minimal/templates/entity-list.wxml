@@ -3,6 +3,11 @@
 <view class="entity-search" wx:if="{{searchable}}">
   <input class="entity-input" placeholder="搜索" value="{{search}}" bindconfirm="onSearchInput" confirm-type="search" />
 </view>
+<scroll-view scroll-x class="entity-filters" wx:if="{{filters.length > 0}}">
+  <block wx:for="{{filters}}" wx:for-item="group" wx:key="name">
+    <view class="entity-chip {{filterValues[group.name] === option.value ? 'entity-chip-on' : ''}}" wx:for="{{group.options}}" wx:for-item="option" wx:key="value" bindtap="onTapFilter" data-name="{{group.name}}" data-value="{{option.value}}">{{option.label}}</view>
+  </block>
+</scroll-view>
 <view class="entity-state" wx:if="{{loading}}">加载中…</view>
 <view class="entity-state" wx:elif="{{error}}">{{error}}</view>
 <view class="entity-state" wx:elif="{{rows.length === 0}}">还没有内容</view>

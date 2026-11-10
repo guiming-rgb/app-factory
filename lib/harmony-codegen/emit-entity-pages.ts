@@ -391,6 +391,7 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
       if (routed) args.push("whereField: routeParam('whereField')", "whereValue: routeParam('whereValue')");
       if (screen.sort) args.push(`orderBy: ${quote(screen.sort.field)}`, `ascending: ${screen.sort.ascending === true}`);
       if (screen.mine) args.push(`mineField: ${quote(entity.ownerField)}`);
+      if (screen.filters?.length) args.push(`filterFields: [${screen.filters.map(quote).join(", ")}]`);
       const within = screen.within;
       const source = within ? findEntity(context, within.entity) : undefined;
       if (within && source) {

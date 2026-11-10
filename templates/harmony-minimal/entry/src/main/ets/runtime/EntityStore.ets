@@ -13,6 +13,8 @@ export class ListQuery {
   /** 字段值在给定集合里，比如「关注的人发的动态」 */
   whereInField: string = ''
   whereInValues: string[] = []
+  /** 筛选：字段等于选中的选项 */
+  filters: Record<string, string> = {}
   search: string = ''
   orderBy: string = 'created_at'
   ascending: boolean = false
@@ -129,6 +131,9 @@ export class EntityStore {
       ]
       if (query.whereField.length > 0) parts.push(`${query.whereField}=${EntityStore.eq(query.whereValue)}`)
       if (query.ownerField.length > 0) parts.push(`${query.ownerField}=${EntityStore.eq(query.ownerValue)}`)
+      Object.keys(query.filters).forEach((key: string) => {
+        parts.push(`${key}=${EntityStore.eq(query.filters[key])}`)
+      })
       if (query.whereInField.length > 0) {
         const values = query.whereInValues.map((value: string) => `%22${encodeURIComponent(value)}%22`)
         parts.push(`${query.whereInField}=in.(${values.join(',')})`)
@@ -144,6 +149,7 @@ export class EntityStore {
     const matched = rows.filter((row: Record<string, Object>) => {
       if (query.whereField.length > 0 && text(row, query.whereField) !== query.whereValue) return false
       if (query.ownerField.length > 0 && text(row, query.ownerField) !== query.ownerValue) return false
+      if (!Object.keys(query.filters).every((key: string) => text(row, key) === query.filters[key])) return false
       if (query.whereInField.length > 0 && !query.whereInValues.includes(text(row, query.whereInField))) return false
       if (term.length === 0) return true
       return entity.searchFields.some((name: string) => text(row, name).toLowerCase().includes(term))

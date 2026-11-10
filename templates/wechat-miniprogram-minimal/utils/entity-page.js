@@ -72,11 +72,19 @@ function queryFields(options) {
 function listPage(config) {
   return {
     ...privacy,
-    data: { showPrivacy: false, rows: [], loading: true, error: "", search: "", searchable: false, canCreate: true, isGrid: config.grid === true, localMode: !store.isCloud(), total: "", showFooter: false },
+    data: { showPrivacy: false, rows: [], loading: true, error: "", search: "", searchable: false, canCreate: true, isGrid: config.grid === true, localMode: !store.isCloud(), total: "", showFooter: false, filters: [], filterValues: {} },
     onLoad(options) {
       this.entity = entityOf(config, options);
       this.where = queryFields(options);
       this.rawRows = [];
+      // 筛选：每个可选字段一排选项，点一个只看这类，再点一次取消
+      this.filterValues = {};
+      this.setData({
+        filters: (config.filters || [])
+          .map((name) => field(this.entity, name))
+          .filter((item) => item && Array.isArray(item.options) && item.options.length > 0)
+          .map((item) => ({ name: item.name, options: item.options.map((value) => ({ value, label: statusLabel(value) })) }))
+      });
       this.setData({
         searchable: this.entity.searchFields.length > 0,
         canCreate: config.canCreate !== false && !this.entity.readOnly,
@@ -96,7 +104,7 @@ function listPage(config) {
     },
     /** 范围过滤：只看自己的、只看关注的人的。返回 null 表示范围里没有对象 */
     async loadScope() {
-      const where = Object.assign({}, this.where);
+      const where = Object.assign({}, this.where, this.filterValues || {});
       if (config.mine && store.isCloud()) {
         const me = store.currentUserId();
         if (!me) return null;
@@ -166,6 +174,13 @@ function listPage(config) {
     },
     onSearchInput(event) {
       this.setData({ search: event.detail.value });
+      return this.load();
+    },
+    onTapFilter(event) {
+      const { name, value } = event.currentTarget.dataset;
+      if (this.filterValues[name] === value) delete this.filterValues[name];
+      else this.filterValues[name] = value;
+      this.setData({ filterValues: Object.assign({}, this.filterValues) });
       return this.load();
     },
     onTapRow(event) {

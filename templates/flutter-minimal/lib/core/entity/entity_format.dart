@@ -58,6 +58,12 @@ const _statusLabels = {
   "wechat": "微信",
   "topup": "充值",
   "transfer_in": "转入",
+  "female": "女",
+  "male": "男",
+  "economy": "经济型",
+  "comfort": "舒适型",
+  "premium": "高档型",
+  "luxury": "豪华型",
 };
 
 String statusLabel(String raw) => _statusLabels[raw] ?? raw;

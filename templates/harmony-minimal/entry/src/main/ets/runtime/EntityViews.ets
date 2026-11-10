@@ -11,6 +11,13 @@ import { EntityStatistics, StatisticsGroup, unavailableStatistics, validateStati
 import { CouponConfig, centsText, eligibleCoupons, moneyCents } from './EntityCoupons'
 import { Nicknames } from './Nicknames'
 
+/** 筛选选项：字段、取值、显示文字 */
+class FilterChip {
+  field: string = ''
+  value: string = ''
+  label: string = ''
+}
+
 function shownField(entity: EntityDef, row: Record<string, Object>, name: string): string {
   if (entity.derivedField(name) !== undefined) return text(row, name)
   const field = entity.field(name)
@@ -107,6 +114,9 @@ export struct EntityListView {
   withinField: string = ''
   withinTable: string = ''
   withinValue: string = ''
+  /** 可筛选的选项字段：点一个选项只看这类，再点一次取消 */
+  filterFields: string[] = []
+  @State filterValues: Record<string, string> = {}
   @Prop @Watch('load') refreshKey: number = 0
   @State rows: Array<Record<string, Object>> = []
   @State displayRows: Array<Record<string, Object>> = []
@@ -117,6 +127,33 @@ export struct EntityListView {
   private loadVersion: number = 0
 
   aboutToAppear(): void {
+    this.load()
+  }
+
+  filterChips(): FilterChip[] {
+    const chips: FilterChip[] = []
+    const entity = requireEntity(this.table)
+    this.filterFields.forEach((name: string) => {
+      const field = entity.field(name)
+      if (field === undefined) return
+      field.options.forEach((option: string) => {
+        const chip = new FilterChip()
+        chip.field = name
+        chip.value = option
+        chip.label = statusLabel(option)
+        chips.push(chip)
+      })
+    })
+    return chips
+  }
+
+  toggleFilter(field: string, value: string): void {
+    const next: Record<string, string> = {}
+    Object.keys(this.filterValues).forEach((key: string) => {
+      if (key !== field) next[key] = this.filterValues[key]
+    })
+    if (this.filterValues[field] !== value) next[field] = value
+    this.filterValues = next
     this.load()
   }
 
@@ -133,6 +170,9 @@ export struct EntityListView {
       query.orderBy = this.orderBy
       query.ascending = this.ascending
       query.limit = 50
+      Object.keys(this.filterValues).forEach((key: string) => {
+        query.filters[key] = this.filterValues[key]
+      })
       const entity = requireEntity(this.table)
       // 范围过滤：没登录或还没关注任何人时列表为空
       let inScope = true
@@ -249,6 +289,21 @@ export struct EntityListView {
             this.search = value
             this.load()
           })
+        if (this.filterFields.length > 0) {
+          Scroll() {
+            Row() {
+              ForEach(this.filterChips(), (chip: FilterChip) => {
+                Text(chip.label).fontSize(13).padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                  .margin({ right: 8 }).borderRadius(14)
+                  .backgroundColor(this.filterValues[chip.field] === chip.value ? '#0d9488' : '#e5e7eb')
+                  .fontColor(this.filterValues[chip.field] === chip.value ? Color.White : '#111827')
+                  .onClick(() => {
+                    this.toggleFilter(chip.field, chip.value)
+                  })
+              }, (chip: FilterChip) => `${chip.field}:${chip.value}:${this.filterValues[chip.field] ?? ''}`)
+            }
+          }.scrollable(ScrollDirection.Horizontal).width('100%').padding({ left: 8, right: 8, bottom: 4 })
+        }
         if (this.statisticsError.length > 0) {
           Text(this.statisticsError).fontSize(14).fontColor(Color.Red).margin(8)
         }

@@ -130,6 +130,8 @@ export type AppSpecScreen = {
   /** 只显示当前用户自己的记录，用于公开实体的「我的」列表 */
   mine?: boolean;
   within?: AppSpecWithin;
+  /** 列表顶部的筛选：这些选项字段各一排选项，比如性别、酒店档次 */
+  filters?: string[];
 };
 
 export type AppSpecScreenSort = {

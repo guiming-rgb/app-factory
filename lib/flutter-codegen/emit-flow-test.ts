@@ -187,6 +187,33 @@ ${rows.join("\n")}
   });
 }
 
+/** 筛选：点一个选项只看这类，再点一次恢复 */
+function filterTest(screen: AppSpecScreen, context: PageContext): string {
+  const entity = findEntity(context, screen.entity);
+  const name = screen.filters?.[0];
+  const field = entity?.fields.find((item) => item.name === name);
+  if (!entity || !name || !field || field.options.length < 2) return "";
+  const key = quote(name);
+  const title = quote(entity.titleField);
+  return `  testWidgets(${quote(`筛选 ${screen.id}`)}, (tester) async {
+    final router = await boot(tester);
+    final rows = await tester.runAsync(() => AppRepository.list(${entityConst(entity)}, limit: 100));
+    final first = rows!.first;
+    final other = rows.firstWhere((row) => row[${key}] != null && "\${row[${key}]}" != "\${first[${key}]}");
+    final chip = find.byKey(ValueKey("filter-${name}-\${other[${key}]}"));
+    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    expect(find.text("\${first[${title}]}"), findsWidgets);
+    await tester.tap(chip);
+    await settle(tester);
+    expect(find.text("\${other[${title}]}"), findsWidgets);
+    expect(find.text("\${first[${title}]}"), findsNothing);
+    await tester.tap(chip);
+    await settle(tester);
+    expect(find.text("\${first[${title}]}"), findsWidgets);
+  });`;
+}
+
 /** 「关注」这类范围列表：没关注时为空，关注了一个人只出现他的内容 */
 function withinTest(screen: AppSpecScreen, context: PageContext): string {
   const within = screen.within;
@@ -598,6 +625,7 @@ function collectTests(context: PageContext): string[] {
   }
   tests.push(...spec.screens.filter((s) => s.sort).map((s) => sortTest(s, context)).filter(Boolean));
   tests.push(...spec.screens.filter((s) => s.within).map((s) => withinTest(s, context)).filter(Boolean));
+  tests.push(...spec.screens.filter((s) => s.filters?.length).map((s) => filterTest(s, context)).filter(Boolean));
   tests.push(...spec.screens.filter((s) => s.type === "chat").slice(0, 1).map(chatTest));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);

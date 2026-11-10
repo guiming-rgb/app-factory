@@ -381,6 +381,22 @@ export async function runWechatFlows(appDir) {
         if (!ids.includes(picked.id) || (other && ids.includes(other.id))) errors.push(`${screen.id} 没有只显示关注对象的内容`);
       }
 
+      // 筛选：点一个选项只看这类，再点一次恢复
+      if (screen.filters && screen.filters.length > 0 && (screen.type === "list" || screen.type === "card_grid")) {
+        const name = screen.filters[0];
+        const page = await reload(pagePath, {});
+        const values = [...new Set(page.rawRows.map((row) => row[name]).filter((value) => value !== null && value !== undefined))];
+        if (values.length < 2) errors.push(`${screen.id} 筛选前只有一类，验证不了筛选`);
+        else {
+          await page.onTapFilter(event({ name, value: values[1] }));
+          if (page.rawRows.length === 0 || page.rawRows.some((row) => String(row[name]) !== String(values[1]))) {
+            errors.push(`${screen.id} 筛选后混入了别的类`);
+          }
+          await page.onTapFilter(event({ name, value: values[1] }));
+          if (!page.rawRows.some((row) => String(row[name]) === String(values[0]))) errors.push(`${screen.id} 取消筛选后没有恢复`);
+        }
+      }
+
       // 周期提醒顺延：1 月 31 日加一周是 2 月 7 日，加一个月落到 2 月最后一天
       for (const [index, action] of (screen.actions ?? []).entries()) {
         if (action.kind !== "update") continue;
