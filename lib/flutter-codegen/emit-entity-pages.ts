@@ -284,7 +284,7 @@ export function emitEntityListPage(screen: AppSpecScreen, context: Context): str
   const isOrder = cart?.order.name === entity.name;
   const grid = screen.type === "card_grid";
   const searchOnly = /search|搜索/.test(`${screen.id}${screen.title}`);
-  const canCreate = !isCart && !isOrder && !searchOnly;
+  const canCreate = !isCart && !isOrder && !searchOnly && !entity.mutual;
   const imports = [
     'import "../../core/entity/entity_list_view.dart";',
     ...actionsImport(screen),

@@ -1,4 +1,5 @@
 import { parseEntities, entityTableName, primaryKeyField } from "./entity-scaffold";
+import { mutualTriggerSql } from "./mutual";
 import type { AppSpec } from "./types";
 
 /**
@@ -178,6 +179,8 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
   const tableBlocks: string[] = [];
   const foreignKeyBlocks: string[] = [];
   const rlsBlocks: string[] = [];
+  const triggerBlocks: string[] = [];
+  const hasChat = (spec.screens ?? []).some((s) => s.type === "chat");
 
   for (const entity of entities) {
     const tableName = entityTableName(entity);
@@ -251,10 +254,14 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
         `create policy "用户可删除自己的${entity.name}" on ${tableName} for delete using (auth.uid() = ${userField});`
       );
     }
+
+    // 互相喜欢才匹配：改对方记录、建聊天室要越过 RLS，只能放进触发器
+    if (entity.mutual && !catalog) {
+      triggerBlocks.push(...mutualTriggerSql(tableName, userField, entity.mutual, hasChat));
+    }
   }
 
   // 聊天功能表（如果 Spec 包含 chat screen type）
-  const hasChat = (spec.screens ?? []).some((s) => s.type === "chat");
   if (hasChat) {
     tableBlocks.push(...CHAT_TABLES);
     tableNames.push("chat_rooms", "chat_room_members", "chat_messages");
@@ -355,7 +362,8 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
 
   // 外键放最后：实体声明顺序不保证被引用的表已经建好
   const createTables = [...tableBlocks, ...foreignKeyBlocks].join("\n\n");
-  const rlsPolicies = rlsBlocks.map(repeatable).join("\n");
+  // 触发器要用到聊天表和函数，放在全部策略之后
+  const rlsPolicies = [...rlsBlocks.map(repeatable), ...triggerBlocks].join("\n");
   const fullSql = [
     "-- ======================================",
     `-- App 生产工厂 — 后端 DDL`,

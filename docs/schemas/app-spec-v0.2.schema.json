@@ -317,7 +317,21 @@
           }
         },
         "relations": { "type": "array" },
-        "derived": { "type": "array", "items": { "$ref": "#/$defs/derivedField" } }
+        "derived": { "type": "array", "items": { "$ref": "#/$defs/derivedField" } },
+        "mutual": {
+          "type": "object",
+          "required": ["target", "status", "liked", "matched"],
+          "properties": {
+            "target": { "$ref": "#/$defs/statIdentifier" },
+            "status": { "$ref": "#/$defs/statIdentifier" },
+            "liked": { "$ref": "#/$defs/statIdentifier" },
+            "matched": { "$ref": "#/$defs/statIdentifier" },
+            "at": { "$ref": "#/$defs/statIdentifier" },
+            "name": { "$ref": "#/$defs/statIdentifier" },
+            "room": { "$ref": "#/$defs/statIdentifier" }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": true
     },

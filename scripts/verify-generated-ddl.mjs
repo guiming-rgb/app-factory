@@ -195,6 +195,69 @@ async function checkChat(fixture, ddl, errors) {
   }
 }
 
+/**
+ * 交友：单方喜欢不算匹配，互相喜欢后两条都变成已匹配并建两人聊天室，第三人看不到。
+ * B 先喜欢了 C，A 再喜欢 B 时不能因为「B 有喜欢记录」就算 A 和 B 匹配。
+ */
+async function checkMutualMatch(fixture, ddl, errors) {
+  const expect = checker(fixture.id, errors);
+  const db = await openDatabase(ddl.fullSql);
+  const like = (user, target, name) =>
+    asUser(db, user, () => insertRow(db, "matches", {}, { matched_user_id: target, name, status: "liked" }));
+  const rowsOf = (user) => asUser(db, user, async () =>
+    (await db.query("select matched_user_id, status, room_id, matched_at from matches order by created_at")).rows);
+  const roomsOf = (user) => asUser(db, user, async () =>
+    (await db.query("select id, name from chat_rooms order by created_at")).rows);
+  try {
+    await like(USER_B, USER_C, "小红");
+    await like(USER_A, USER_B, "小美");
+    const pending = await rowsOf(USER_A);
+    expect(pending.length === 1 && pending[0].status === "liked" && pending[0].room_id === null,
+      "对方还没喜欢自己（只喜欢了别人）就算匹配了");
+    expect((await roomsOf(USER_A)).length === 0, "单方喜欢就建了聊天室");
+    expect(
+      await denied(() => asUser(db, USER_B, () =>
+        insertRow(db, "matches", {}, { user_id: USER_A, matched_user_id: USER_B, name: "伪造", status: "liked" }))),
+      "能冒充别人点喜欢",
+    );
+
+    await like(USER_B, USER_A, "小明");
+    const a = await rowsOf(USER_A);
+    const b = await rowsOf(USER_B);
+    const roomsA = await roomsOf(USER_A);
+    expect(a.length === 1 && a[0].status === "matched" && a[0].room_id && a[0].matched_at, "互相喜欢后 A 的记录没有变成已匹配");
+    const bToA = b.find((row) => row.matched_user_id === USER_A);
+    const bToC = b.find((row) => row.matched_user_id === USER_C);
+    expect(bToA?.status === "matched" && bToA.room_id === a[0].room_id, "互相喜欢后 B 的记录没有变成已匹配");
+    expect(bToC?.status === "liked" && bToC.room_id === null, "B 对 C 的单方喜欢被错误匹配");
+    expect(roomsA.length === 1 && roomsA[0].name === "小美 和 小明" && roomsA[0].id === a[0].room_id, "A 看不到两人聊天室");
+    expect((await roomsOf(USER_B)).length === 1, "B 看不到两人聊天室");
+    await asUser(db, USER_A, async () => {
+      expect((await countRows(db, "chat_room_members")) === 2, "聊天室成员不是两个人");
+    });
+    await asUser(db, USER_B, () => insertRow(db, "chat_messages", {}, { room_id: a[0].room_id, content: "你好" }));
+    await asUser(db, USER_A, async () => {
+      expect((await countRows(db, "chat_messages")) === 1, "匹配双方不能互发消息");
+    });
+    await asUser(db, USER_C, async () => {
+      expect((await countRows(db, "chat_rooms")) === 0, "第三人能看到别人的匹配聊天");
+      expect((await countRows(db, "chat_messages")) === 0, "第三人能看到别人的匹配消息");
+    });
+
+    // C 回喜欢 B：B 有两个匹配、两个聊天室，A 看不到 B 和 C 的
+    await like(USER_C, USER_B, "小美");
+    const c = await rowsOf(USER_C);
+    expect(c.length === 1 && c[0].status === "matched" && c[0].room_id, "C 回喜欢后没有匹配");
+    expect((await roomsOf(USER_B)).length === 2, "B 的第二个匹配没有聊天室");
+    expect((await roomsOf(USER_A)).length === 1, "A 能看到 B 和 C 的聊天室");
+
+    await like(USER_A, USER_B, "小美");
+    expect((await roomsOf(USER_A)).length === 1, "重复喜欢又建了一个聊天室");
+  } finally {
+    await db.close();
+  }
+}
+
 async function main() {
   const { generateCreateTableDDL } = await import("../lib/app-spec/generate-ddl.ts");
   const { normalizeSpecForCodegen } = await import("../lib/app-spec/entity-presentation.ts");
@@ -218,6 +281,7 @@ async function main() {
     await db.close();
     if (fixture.id === "template:ecommerce") await checkAccessRules(fixture, ddl, errors);
     if (fixture.id === "template:social") await checkChat(fixture, ddl, errors);
+    if (fixture.id === "template:dating") await checkMutualMatch(fixture, ddl, errors);
   }
 
   console.log(`迁移门禁：${fixtures.length} 个规格，${errors.length} 个问题`);

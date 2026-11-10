@@ -59,6 +59,10 @@ export type PresentedEntity = {
   videoField?: string;
   /** 目录型数据：用户只读 */
   readOnly: boolean;
+  /** 用户产生、所有人可读，比如动态、交友资料 */
+  public?: boolean;
+  /** 互相喜欢才匹配的记录：只能由「喜欢」动作产生，不能手动新建，见 mutual.ts */
+  mutual?: boolean;
   ownerField: string;
   children: PresentedChild[];
   icon: string;
@@ -104,7 +108,7 @@ const FIELD_LABELS: Record<string, string> = {
   matched_at: "匹配时间", watched_at: "观看时间", color: "颜色", home_score: "主队比分",
   away_score: "客队比分", home_team_id: "主队", away_team_id: "客队", player_name: "玩家",
   matched_user_id: "对方", post_count: "动态数", skills: "技能", amenities: "设施",
-  repeat: "重复", remaining: "剩余额度", to_account_id: "转入账户"
+  repeat: "重复", remaining: "剩余额度", to_account_id: "转入账户", room_id: "聊天"
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -313,9 +317,11 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
         ? fields.find((f) => /^(url|video_url)$/.test(f.name))?.name
         : undefined,
       readOnly: entity.catalog === true,
+      ...(entity.public === true ? { public: true } : {}),
+      ...(entity.mutual ? { mutual: true } : {}),
       ownerField,
       children,
-      icon: entityIcon(entity.name)
+      icon: entity.mutual ? "Icons.favorite_border" : entityIcon(entity.name)
     };
   });
 }
@@ -323,7 +329,8 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
 /** 用户自己产生的数据开局为空，目录型数据才放演示内容 */
 export function isUserDataEntity(entity: PresentedEntity): boolean {
   const name = entity.name.toLowerCase();
-  return !entity.readOnly && (USER_DATA_ENTITY.test(name) || FINANCIAL_USER_DATA_ENTITIES.has(name));
+  return !entity.readOnly
+    && (entity.mutual === true || USER_DATA_ENTITY.test(name) || FINANCIAL_USER_DATA_ENTITIES.has(name));
 }
 
 const NEEDS_ENTITY = new Set(["list", "detail", "form", "card_grid", "calendar", "chart", "kanban"]);
@@ -473,7 +480,8 @@ const SAMPLE_VIDEO = "https://flutter.github.io/assets-for-api-docs/assets/video
 
 function seedValue(field: PresentedField, entity: PresentedEntity, index: number): SeedValue | null {
   if (field.name === "id") return `seed-${entity.table}-${index}`;
-  if (/^(owner_id|user_id)$/.test(field.name)) return null;
+  // 公开内容的演示行算演示用户发的，本机模式下点喜欢、关注作者才有对象
+  if (/^(owner_id|user_id)$/.test(field.name)) return entity.public ? `seed-user-${index + 1}` : null;
   const order = index + 1;
   const image = `https://picsum.photos/seed/${entity.table}${index}/600/400`;
   if (field.name === "latitude") return SAMPLE_CITIES[index % SAMPLE_CITIES.length][0];

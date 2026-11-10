@@ -233,7 +233,7 @@ function listFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPag
       entity: entity.name.toLowerCase(),
       title: screen.title,
       grid: screen.type === "card_grid",
-      canCreate: !isCart && !isOrder && !searchOnly,
+      canCreate: !isCart && !isOrder && !searchOnly && !entity.mutual,
       orderBy: screen.sort?.field,
       ascending: screen.sort?.ascending,
       rowActions: (screen.actions ?? []).map((a) => actionConfig(a, context)),

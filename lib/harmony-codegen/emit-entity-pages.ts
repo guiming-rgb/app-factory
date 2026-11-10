@@ -378,7 +378,7 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
       const args = [
         `table: ${quote(entity.table)}`,
         `title: ${quote(screen.title)}`,
-        `canCreate: ${!isCart && !isOrder && !searchOnly}`,
+        `canCreate: ${!isCart && !isOrder && !searchOnly && !entity.mutual}`,
         `rowActions: actionsFor(${quote(screen.id)})`,
         refresh
       ];

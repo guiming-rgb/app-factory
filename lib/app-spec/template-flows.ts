@@ -1,4 +1,5 @@
 import type { AppSpec, AppSpecAction, AppSpecChart, AppSpecDerivedField, AppSpecMetric, AppSpecScreen, AppSpecScreenSort } from "./types";
+import type { AppSpecMutual } from "./mutual";
 
 /**
  * 19 套模板的业务流程。模板本身只声明页面和实体，这里把它们串成能走通的流程。
@@ -6,7 +7,7 @@ import type { AppSpec, AppSpecAction, AppSpecChart, AppSpecDerivedField, AppSpec
  */
 
 type Field = { name: string; type: string; primary?: boolean; required?: boolean; label?: string; options?: string[] };
-type Entity = { name: string; fields: Field[]; derived?: AppSpecDerivedField[]; relations?: Array<{ target: string; type: string }> };
+type Entity = { name: string; fields: Field[]; derived?: AppSpecDerivedField[]; mutual?: AppSpecMutual; relations?: Array<{ target: string; type: string }> };
 
 type TemplateFlow = {
   /** 用户产生、所有人可读的内容，比如动态 */
@@ -28,6 +29,10 @@ type TemplateFlow = {
   metrics?: Record<string, AppSpecMetric[]>;
   derived?: Record<string, AppSpecDerivedField[]>;
   chart?: Record<string, AppSpecChart>;
+  /** 互相喜欢才算匹配的实体，见 mutual.ts */
+  mutual?: Record<string, AppSpecMutual>;
+  /** 实体显示名。同名实体在不同模板里意思不同，比如 match 在交友里是「匹配」、在体育里是「比赛」 */
+  labels?: Record<string, string>;
 };
 
 const id: Field = { name: "id", type: "uuid", primary: true };
@@ -415,7 +420,12 @@ const FLOWS: Record<string, TemplateFlow> = {
   },
   dating: {
     public: ["user_profile"],
-    fields: { match: [text("name"), choice("status", ["liked", "matched", "passed"])] },
+    fields: { match: [text("name"), choice("status", ["liked", "matched", "passed"]), uuid("room_id")] },
+    // 两个人互相喜欢才算匹配，匹配后自动建两人聊天室（数据库触发器）
+    mutual: {
+      match: { target: "matched_user_id", status: "status", liked: "liked", matched: "matched", at: "matched_at", name: "name", room: "room_id" },
+    },
+    labels: { match: "匹配" },
     dropScreens: ["my_profile"],
     bind: { discover: "user_profile" },
     actions: {
@@ -424,10 +434,12 @@ const FLOWS: Record<string, TemplateFlow> = {
         kind: "create",
         icon: "favorite_border",
         entity: "match",
-        values: { matched_user_id: "$id", name: "$display_name", status: "liked", matched_at: "$now" },
+        // 记对方的用户 id，不是资料行 id，触发器才能找到对方的那条喜欢
+        values: { matched_user_id: "$user_id", name: "$display_name", status: "liked" },
         mergeOn: "matched_user_id",
-        message: "已喜欢",
+        message: "已喜欢，对方也喜欢你就会匹配",
       }],
+      matches: [{ label: "去聊天", kind: "navigate", icon: "chat_bubble_outline", to: "chat", when: { status: "matched" } }],
     },
   },
   game: {
@@ -479,12 +491,15 @@ function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
       fields: [...entity.fields.filter((f) => !names.has(f.name)), ...extra],
       ...visibility(entity.name, flow),
       ...(flow.derived?.[entity.name] === undefined ? {} : { derived: flow.derived[entity.name] }),
+      ...(flow.mutual?.[entity.name] === undefined ? {} : { mutual: flow.mutual[entity.name] }),
+      ...(flow.labels?.[entity.name] === undefined ? {} : { label: flow.labels[entity.name] }),
     };
   });
   const added = (flow.entities ?? []).map((entity) => ({
     ...entity,
     ...visibility(entity.name, flow),
     ...(flow.derived?.[entity.name] === undefined ? {} : { derived: flow.derived[entity.name] }),
+    ...(flow.mutual?.[entity.name] === undefined ? {} : { mutual: flow.mutual[entity.name] }),
   }));
   return [...patched, ...added];
 }
