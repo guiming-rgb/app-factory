@@ -112,7 +112,7 @@ const FIELD_LABELS: Record<string, string> = {
   matched_user_id: "对方", post_count: "动态数", skills: "技能", amenities: "设施",
   repeat: "重复", remaining: "剩余额度", to_account_id: "转入账户", room_id: "聊天",
   author_name: "昵称", original_post_id: "转发自", followee_id: "关注的人",
-  resume_id: "简历", target: "目标", progress: "进度"
+  resume_id: "简历", target: "目标", progress: "进度", peer_id: "对方"
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -130,7 +130,7 @@ const ENTITY_LABELS: Record<string, string> = {
   payment_method: "支付方式", post_like: "喜欢", bookmark: "收藏", favorite: "收藏",
   watch_record: "观看历史", facility_booking: "设施预约", attendance: "签到记录",
   followed_team: "关注", photo_save: "收藏", achievement: "成就", reminder: "提醒", follow: "关注",
-  photo_like: "点赞", photo_comment: "评论", resume: "简历"
+  photo_like: "点赞", photo_comment: "评论", resume: "简历", direct_chat: "私信"
 };
 
 const ICON_RULES: Array<[RegExp, string]> = [

@@ -318,6 +318,15 @@
         },
         "relations": { "type": "array" },
         "derived": { "type": "array", "items": { "$ref": "#/$defs/derivedField" } },
+        "direct": {
+          "type": "object",
+          "required": ["target", "room"],
+          "properties": {
+            "target": { "$ref": "#/$defs/statIdentifier" },
+            "room": { "$ref": "#/$defs/statIdentifier" }
+          },
+          "additionalProperties": false
+        },
         "mutual": {
           "type": "object",
           "required": ["target", "status", "liked", "matched"],

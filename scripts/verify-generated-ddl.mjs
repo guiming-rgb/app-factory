@@ -335,6 +335,50 @@ async function checkTransfer(fixture, ddl, errors) {
   }
 }
 
+/** 私信：用双方昵称建两人聊天室，回私信复用同一个，第三人看不到 */
+async function checkDirect(fixture, ddl, errors) {
+  const expect = checker(fixture.id, errors);
+  const db = await openDatabase(ddl.fullSql);
+  const open = (user, peer) => asUser(db, user, () => insertRow(db, "direct_chats", {}, { peer_id: peer, name: "对方" }));
+  const rooms = (user) => asUser(db, user, async () => (await db.query("select id, name from chat_rooms")).rows);
+  const rejected = async (work, pattern) => {
+    try {
+      await work();
+      return false;
+    } catch (error) {
+      return pattern.test(error.message);
+    }
+  };
+  try {
+    await asUser(db, USER_A, () => insertRow(db, "nicknames", {}, { nickname: "小明" }));
+    await asUser(db, USER_B, () => insertRow(db, "nicknames", {}, { nickname: "小美" }));
+    const first = await open(USER_A, USER_B);
+    expect(Boolean(first?.room_id), "私信没有建聊天室");
+    const a = await rooms(USER_A);
+    const b = await rooms(USER_B);
+    expect(a.length === 1 && a[0].name === "小明 和 小美", "私信聊天室没有用双方昵称命名");
+    expect(b.length === 1 && b[0].id === first.room_id, "对方看不到私信聊天室");
+    const reply = await open(USER_B, USER_A);
+    expect(reply?.room_id === first.room_id, "回私信又建了一个聊天室");
+    expect((await rooms(USER_A)).length === 1, "回私信后多出聊天室");
+    await asUser(db, USER_B, () => insertRow(db, "chat_messages", {}, { room_id: first.room_id, content: "你好" }));
+    await asUser(db, USER_A, async () => {
+      expect((await countRows(db, "chat_messages")) === 1, "私信双方不能互发消息");
+    });
+    expect((await rooms(USER_C)).length === 0, "第三人能看到私信");
+    expect(await rejected(() => open(USER_A, USER_A), /私信的人/), "能私信自己");
+    expect(await rejected(() => open(USER_A, "00000000-0000-4000-8000-0000000000ff"), /不存在/), "能私信不存在的账号");
+    // 没设昵称的人用账号前 4 位命名
+    const third = await open(USER_C, USER_A);
+    const named = await rooms(USER_C);
+    expect(third?.room_id && named.length === 1 && named[0].name === `用户 ${USER_C.slice(0, 4)} 和 小明`, "没设昵称时聊天室名字不对");
+  } catch (error) {
+    expect(false, `私信流程中途失败：${String(error.message).slice(0, 120)}`);
+  } finally {
+    await db.close();
+  }
+}
+
 async function main() {
   const { generateCreateTableDDL } = await import("../lib/app-spec/generate-ddl.ts");
   const { normalizeSpecForCodegen } = await import("../lib/app-spec/entity-presentation.ts");
@@ -360,6 +404,7 @@ async function main() {
     if (fixture.id === "template:social") await checkChat(fixture, ddl, errors);
     if (fixture.id === "template:dating") await checkMutualMatch(fixture, ddl, errors);
     if (fixture.id === "template:payment") await checkTransfer(fixture, ddl, errors);
+    if (fixture.id === "template:photo_share") await checkDirect(fixture, ddl, errors);
   }
 
   console.log(`迁移门禁：${fixtures.length} 个规格，${errors.length} 个问题`);

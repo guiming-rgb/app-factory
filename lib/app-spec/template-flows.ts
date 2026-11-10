@@ -1,6 +1,7 @@
 import type { AppSpec, AppSpecAction, AppSpecChart, AppSpecDerivedField, AppSpecMetric, AppSpecScreen, AppSpecScreenSort } from "./types";
 import type { AppSpecMutual } from "./mutual";
 import type { AppSpecTransfer } from "./transfer";
+import type { AppSpecDirect } from "./direct-chat";
 
 /**
  * 19 套模板的业务流程。模板本身只声明页面和实体，这里把它们串成能走通的流程。
@@ -45,6 +46,8 @@ type TemplateFlow = {
   labels?: Record<string, string>;
   /** 转账单规则，见 transfer.ts */
   transfer?: Record<string, AppSpecTransfer>;
+  /** 私信规则，见 direct-chat.ts */
+  direct?: Record<string, AppSpecDirect>;
 };
 
 const id: Field = { name: "id", type: "uuid", primary: true };
@@ -511,8 +514,12 @@ const FLOWS: Record<string, TemplateFlow> = {
       { name: "photo_like", fields: [id, uuid("photo_id"), text("caption")], relations: belongsTo("photo") },
       { name: "photo_comment", fields: [id, uuid("photo_id"), text("content")], relations: belongsTo("photo") },
       followEntity,
+      { name: "direct_chat", fields: [id, uuid("peer_id"), { ...text("name"), label: "对方昵称" }, uuid("room_id")] },
     ],
+    // 私信：给作者发私信时数据库建两人聊天室（双方昵称命名），之后都在「私信」里聊
+    direct: { direct_chat: { target: "peer_id", room: "room_id" } },
     screens: [
+      { id: "messages", title: "私信", type: "chat" },
       { id: "saved_photos", title: "我的收藏", type: "list", entity: "photo_save", mine: true },
       { id: "liked_photos", title: "我的点赞", type: "list", entity: "photo_like", mine: true },
       followingFeed("following_photos", "photo", "user_id"),
@@ -525,6 +532,10 @@ const FLOWS: Record<string, TemplateFlow> = {
         saveTo("photo_save", "photo_id", "收藏", { caption: "$caption" }),
         openForm("评论", "chat_bubble_outline", "new:photo_comment", "photo_id"),
         followAuthor("user_id", "author_name"),
+        {
+          label: "私信", kind: "create", icon: "mail_outline", entity: "direct_chat",
+          values: { peer_id: "$user_id", name: "$author_name" }, mergeOn: "peer_id", message: "已打开私信", to: "messages",
+        },
       ],
       following: [unfollow],
     },
@@ -648,6 +659,7 @@ function patchEntities(entities: Entity[], flow: TemplateFlow): Entity[] {
     ...(flow.derived?.[entity.name] === undefined ? {} : { derived: flow.derived[entity.name] }),
     ...(flow.mutual?.[entity.name] === undefined ? {} : { mutual: flow.mutual[entity.name] }),
     ...(flow.transfer?.[entity.name] === undefined ? {} : { transfer: flow.transfer[entity.name] }),
+    ...(flow.direct?.[entity.name] === undefined ? {} : { direct: flow.direct[entity.name] }),
     ...(flow.labels?.[entity.name] === undefined ? {} : { label: flow.labels[entity.name] }),
   }));
   return [...patched, ...added];

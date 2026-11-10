@@ -1,6 +1,7 @@
 import { parseEntities, entityTableName, primaryKeyField } from "./entity-scaffold";
 import { mutualTriggerSql } from "./mutual";
 import { transferTriggerSql } from "./transfer";
+import { directTriggerSql } from "./direct-chat";
 import type { AppSpec } from "./types";
 
 /**
@@ -283,6 +284,10 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
       : undefined;
     if (entity.transfer && transferLedger && !catalog) {
       triggerBlocks.push(...transferTriggerSql(tableName, entity, entityTableName(transferLedger), transferLedger, entity.transfer));
+    }
+    // 私信：找到或建两人聊天室，要有聊天功能
+    if (entity.direct && hasChat && !catalog) {
+      triggerBlocks.push(...directTriggerSql(tableName, userField, entity.direct));
     }
   }
 

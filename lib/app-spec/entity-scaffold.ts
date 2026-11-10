@@ -2,6 +2,7 @@ import type { AppSpec, AppSpecDerivedField, AppSpecScreen } from "./types";
 import { normalizeDerivedFields } from "./statistics";
 import { normalizeMutual, type AppSpecMutual } from "./mutual";
 import { normalizeTransfer, type AppSpecTransfer } from "./transfer";
+import { normalizeDirect, type AppSpecDirect } from "./direct-chat";
 
 export type AppSpecEntityField = {
   name: string;
@@ -27,6 +28,8 @@ export type AppSpecEntity = {
   ledger?: boolean;
   /** 转账单：插入时由触发器校验并给双方记流水，见 transfer.ts */
   transfer?: AppSpecTransfer;
+  /** 私信：插入时由触发器找到或建两人聊天室，见 direct-chat.ts */
+  direct?: AppSpecDirect;
   relations?: Array<{ target: string; type: string }>;
 };
 
@@ -87,7 +90,8 @@ function asEntity(raw: unknown): AppSpecEntity | null {
     ...(Array.isArray(rec.derived) ? { derived: rec.derived as AppSpecDerivedField[] } : {}),
     ...(rec.mutual !== undefined ? { mutual: rec.mutual as AppSpecMutual } : {}),
     ...(rec.ledger === true ? { ledger: true } : {}),
-    ...(rec.transfer !== undefined ? { transfer: rec.transfer as AppSpecTransfer } : {})
+    ...(rec.transfer !== undefined ? { transfer: rec.transfer as AppSpecTransfer } : {}),
+    ...(rec.direct !== undefined ? { direct: rec.direct as AppSpecDirect } : {})
   };
 }
 
@@ -103,13 +107,15 @@ export function parseEntities(spec: AppSpec): AppSpecEntity[] {
       derived: normalizeDerivedFields(raw.derived, raw, out)
     };
     // 字段对不上的匹配、转账规则整条丢掉，不生成半截触发器
-    const { mutual: rawMutual, transfer: rawTransfer, ...rest } = entity;
+    const { mutual: rawMutual, transfer: rawTransfer, direct: rawDirect, ...rest } = entity;
     const mutual = rawMutual === undefined ? undefined : normalizeMutual(rawMutual, entity);
     const transfer = rawTransfer === undefined ? undefined : normalizeTransfer(rawTransfer, entity, out);
+    const direct = rawDirect === undefined ? undefined : normalizeDirect(rawDirect, entity);
     return {
       ...rest,
       ...(mutual ? { mutual } : {}),
-      ...(transfer ? { transfer } : {})
+      ...(transfer ? { transfer } : {}),
+      ...(direct ? { direct } : {})
     };
   });
 }
