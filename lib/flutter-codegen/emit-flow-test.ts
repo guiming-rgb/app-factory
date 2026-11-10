@@ -215,6 +215,48 @@ function filterTest(screen: AppSpecScreen, context: PageContext): string {
   });`;
 }
 
+/**
+ * 滑动卡片：右滑执行右滑动作、点 ✕ 执行左滑动作，每次换下一张；
+ * 有排除范围时切走再回来，处理过的不再出现
+ */
+function swipeTest(screen: AppSpecScreen, context: PageContext): string {
+  const entity = findEntity(context, screen.entity);
+  if (!entity) return "";
+  const right = screen.actions?.find((item) => item.swipe === "right");
+  const left = screen.actions?.find((item) => item.swipe === "left");
+  const target = (action?: AppSpecAction) => (action?.kind === "create" ? findEntity(context, action.entity) : undefined);
+  const liked = target(right);
+  const passed = target(left);
+  const before = (name: string, table?: PresentedEntity) =>
+    table ? `    final ${name} = await countRows(tester, ${entityConst(table)});\n` : "";
+  const after = (name: string, table?: PresentedEntity) =>
+    table ? `    expect(await countRows(tester, ${entityConst(table)}), ${name} + 1);\n` : "";
+  const tabs = resolveTabScreens(context.spec).map((item) => item.id);
+  const away = tabs.includes(screen.id) ? tabs.find((id) => id !== screen.id) : undefined;
+  const leave = away ? `    unawaited(openRouteWith(router, ${quote(routePath(away))}));\n    await settle(tester);\n` : "";
+  const revisit = screen.without?.length && (liked || passed)
+    ? `${leave}    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    expect(top(), third);
+`
+    : "";
+  return `  testWidgets(${quote(`滑动 ${screen.id}`)}, (tester) async {
+    final router = await boot(tester);
+    unawaited(openRouteWith(router, ${quote(routePath(screen.id))}));
+    await settle(tester);
+    String top() => tester.widget<Text>(find.byKey(const ValueKey("swipe-title"))).data ?? "";
+    final first = top();
+${before("likedBefore", liked)}${before("passedBefore", passed)}    await tester.drag(find.byKey(const ValueKey("swipe-card")), const Offset(400, 0));
+    await settle(tester);
+    final second = top();
+    expect(second, isNot(first));
+${after("likedBefore", liked)}    await tester.tap(find.byTooltip(${quote(left?.label ?? "跳过")}));
+    await settle(tester);
+    final third = top();
+    expect(third, isNot(second));
+${after("passedBefore", passed)}${revisit}  });`;
+}
+
 /** 「关注」这类范围列表：没关注时为空，关注了一个人只出现他的内容 */
 function withinTest(screen: AppSpecScreen, context: PageContext): string {
   const within = screen.within;
@@ -667,7 +709,8 @@ function collectTests(context: PageContext): string[] {
   for (const screen of spec.screens) {
     const entity = findEntity(context, screen.entity);
     if (!entity) continue;
-    for (const action of screen.actions ?? []) {
+    // 滑动卡片的动作在「滑动」用例里测
+    for (const action of screen.type === "swipe" ? [] : screen.actions ?? []) {
       tests.push(actionTest(screen, action, entity, context));
     }
     tests.push(...dateShiftTests(screen, entity));
@@ -675,6 +718,7 @@ function collectTests(context: PageContext): string[] {
   tests.push(...spec.screens.filter((s) => s.sort).map((s) => sortTest(s, context)).filter(Boolean));
   tests.push(...spec.screens.filter((s) => s.within).map((s) => withinTest(s, context)).filter(Boolean));
   tests.push(...spec.screens.filter((s) => s.filters?.length).map((s) => filterTest(s, context)).filter(Boolean));
+  tests.push(...spec.screens.filter((s) => s.type === "swipe").map((s) => swipeTest(s, context)).filter(Boolean));
   tests.push(...spec.screens.filter((s) => s.type === "chat").slice(0, 1).map(chatTest));
   const checkout = checkoutTest(context);
   if (checkout) tests.push(checkout);

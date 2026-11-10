@@ -59,7 +59,7 @@ export function buildIndustrySpec({ ind, displayName, screens }, prefix = "parit
 
 /** LLM 产出的 spec 可能用到任何屏幕类型，这份夹具让每个 emitter 都过真编译 */
 const ALL_SCREEN_TYPES = [
-  "list", "detail", "form", "dashboard", "card_grid", "calendar", "chart", "kanban",
+  "list", "detail", "form", "dashboard", "card_grid", "calendar", "chart", "kanban", "swipe",
   "onboarding", "map", "chat", "call", "payment", "iot", "game", "ar", "medical",
   "automotive", "banking", "insurance", "kyc",
 ];
@@ -80,7 +80,7 @@ export function buildAllScreenTypesSpec() {
       id: `s_${type}`,
       title: `"${type}" 页`,
       type,
-      entity: ["list", "detail", "form", "card_grid", "calendar", "chart", "kanban", "dashboard"].includes(type)
+      entity: ["list", "detail", "form", "card_grid", "calendar", "chart", "kanban", "swipe", "dashboard"].includes(type)
         ? "widgets"
         : undefined,
     })),

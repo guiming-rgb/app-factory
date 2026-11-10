@@ -4,6 +4,7 @@ import {
   isUserDataEntity,
   presentEntities,
   seedRowsFor,
+  swipeFacts,
   type PresentedEntity,
   type PresentedField,
   type SeedValue
@@ -538,6 +539,42 @@ class ${className} extends StatelessWidget {
         title: ${dartString(screen.title)},
         statusField: ${dartString(status)},
         columns: const [${columns.map(dartString).join(", ")}],${sortArgs(screen)}
+        route: ${dartString(routePath(screen.id))},
+      );
+}
+`;
+}
+
+/** 滑动卡片：右滑、左滑各执行一个动作，记下过的对象不再出现 */
+export function emitSwipePage(screen: AppSpecScreen, context: Context): string {
+  const entity = requireEntity(screen, context);
+  const className = flutterPageClassName(screen);
+  const swipe = (side: "right" | "left") => {
+    const action = screen.actions?.find((item) => item.swipe === side);
+    return action ? `\n        ${side}: const ${actionLiteral(action, context)},` : "";
+  };
+  const without = (screen.without ?? []).flatMap((item) => {
+    const source = findEntity(context, item.entity);
+    return source
+      ? [`ListWithin(field: ${dartString(item.field)}, table: ${dartString(source.table)}, value: ${dartString(item.value)})`]
+      : [];
+  });
+  const facts = swipeFacts(entity);
+  // 只引用用到的，否则 dart analyze 报 unused_import
+  const hasAction = screen.actions?.some((item) => item.swipe === "right" || item.swipe === "left") ?? false;
+  return `${pageImports([
+    ...(hasAction ? ['import "../../core/entity/entity_actions.dart";'] : []),
+    ...(without.length > 0 ? ['import "../../core/entity/entity_list_view.dart" show ListWithin;'] : []),
+    'import "../../core/entity/entity_swipe_view.dart";',
+  ])}
+
+class ${className} extends StatelessWidget {
+  const ${className}({super.key});
+
+  @override
+  Widget build(BuildContext context) => EntitySwipeView(
+        entity: ${entityConst(entity)},
+        title: ${dartString(screen.title)},${swipe("right")}${swipe("left")}${without.length > 0 ? `\n        without: const [${without.join(", ")}],` : ""}${screen.filters?.length ? `\n        filters: const [${screen.filters.map(dartString).join(", ")}],` : ""}${facts.length > 0 ? `\n        facts: const [${facts.map(dartString).join(", ")}],` : ""}
         route: ${dartString(routePath(screen.id))},
       );
 }

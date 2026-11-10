@@ -346,7 +346,8 @@ export async function runWechatFlows(appDir) {
         checkNav(`${screen.id} 保存后`);
       }
 
-      for (const [index, action] of (screen.actions ?? []).entries()) {
+      // 滑动卡片的动作在下面「滑动卡片」里查
+      for (const [index, action] of (screen.type === "swipe" ? [] : screen.actions ?? []).entries()) {
         const row = action.when
           ? await store.insert(entity, { [entity.titleField]: "流程测试", ...action.when })
           : { id: await firstId(entity) };
@@ -379,6 +380,61 @@ export async function runWechatFlows(appDir) {
         const scoped = await reload(pagePath, {});
         const ids = scoped.data.rows.map((row) => row.id);
         if (!ids.includes(picked.id) || (other && ids.includes(other.id))) errors.push(`${screen.id} 没有只显示关注对象的内容`);
+      }
+
+      // 滑动卡片：右滑、点 ✕ 各执行一次动作并换下一张；处理过的不再出现；筛选只剩这一类
+      if (screen.type === "swipe") {
+        const source = readFileSync(join(appDir, `${pagePath}.js`), "utf8");
+        const config = JSON.parse(source.slice(source.indexOf("swipePage(") + "swipePage(".length, source.lastIndexOf("}") + 1));
+        const target = (action) => (action && action.kind === "create" && action.target ? store.byTable(action.target) : null);
+        const liked = target(config.right);
+        const passed = target(config.left);
+        const count = async (table) => (table ? store.count(table) : 0);
+        const page = await reload(pagePath, {});
+        const first = page.data.card;
+        if (!first || !page.data.next) {
+          errors.push(`${screen.id} 滑动卡片不够两张，验证不了`);
+        } else {
+          runtime.toasts.length = 0;
+          const likedBefore = await count(liked);
+          page.onTouchStart({ touches: [{ clientX: 10 }] });
+          page.onTouchMove({ touches: [{ clientX: 210 }] });
+          await page.onTouchEnd();
+          const second = page.data.card;
+          if (!second || second.id === first.id) errors.push(`${screen.id} 右滑后没有换下一张`);
+          if (liked && (await count(liked)) !== likedBefore + 1) errors.push(`${screen.id} 右滑没有执行「${config.right.label}」`);
+          if (config.right && config.right.message && page.data.hint !== config.right.message) {
+            errors.push(`${screen.id} 右滑后按钮下面没有显示「${config.right.message}」`);
+          }
+          const passedBefore = await count(passed);
+          await page.onTapLeft();
+          const third = page.data.card;
+          if (second && (!third || third.id === second.id)) errors.push(`${screen.id} 点 ✕ 后没有换下一张`);
+          if (passed && (await count(passed)) !== passedBefore + 1) errors.push(`${screen.id} 点 ✕ 没有执行「${config.left.label}」`);
+          const failure = runtime.toasts.find((text) => String(text).startsWith("操作失败"));
+          if (failure) errors.push(`${screen.id} 滑动卡片：${failure}`);
+          if (config.without && (liked || passed)) {
+            const again = await reload(pagePath, {});
+            const ids = again.cards.map((row) => String(row.id));
+            if (ids.includes(String(first.id)) || (second && ids.includes(String(second.id)))) {
+              errors.push(`${screen.id} 喜欢过、跳过的又出现了`);
+            }
+          }
+        }
+        if (screen.filters && screen.filters.length > 0) {
+          const name = screen.filters[0];
+          const fresh = await reload(pagePath, {});
+          const values = [...new Set(fresh.cards.map((row) => row[name]).filter((value) => value !== null && value !== undefined))];
+          if (values.length < 2) errors.push(`${screen.id} 筛选前只有一类，验证不了筛选`);
+          else {
+            await fresh.onTapFilter(event({ name, value: values[1] }));
+            if (fresh.cards.length === 0 || fresh.cards.some((row) => String(row[name]) !== String(values[1]))) {
+              errors.push(`${screen.id} 筛选后混入了别的类`);
+            }
+            await fresh.onTapFilter(event({ name, value: values[1] }));
+            if (!fresh.cards.some((row) => String(row[name]) === String(values[0]))) errors.push(`${screen.id} 取消筛选后没有恢复`);
+          }
+        }
       }
 
       // 看板（比如周视图课表）：列按选项顺序，列内按排序字段，卡片显示起止时间

@@ -63,3 +63,23 @@
 .weather-hour { display: inline-block; width: 140rpx; margin-right: 12rpx; padding: 16rpx 0; border-radius: 12rpx; text-align: center; font-size: 24rpx; background: #fff; }
 .weather-hour-temp { font-size: 30rpx; font-weight: 600; }
 .weather-source { margin-top: 16rpx; text-align: center; }
+/* 滑动卡片 */
+.swipe-deck { position: relative; height: 900rpx; margin: 24rpx 32rpx 0; }
+.swipe-card { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; border-radius: 32rpx; background: #fff; overflow: hidden; box-shadow: 0 8rpx 32rpx rgba(15, 23, 42, 0.12); }
+.swipe-next { transform: scale(0.95); box-shadow: none; }
+.swipe-animate { transition: transform 0.2s ease-out; }
+.swipe-image { flex: 1; width: 100%; min-height: 0; background: #e5e7eb; }
+.swipe-placeholder { display: block; }
+.swipe-body { padding: 24rpx 32rpx 32rpx; }
+.swipe-title { font-size: 40rpx; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.swipe-facts { display: flex; flex-wrap: wrap; margin-top: 12rpx; }
+.swipe-fact { margin: 0 12rpx 12rpx 0; }
+.swipe-text { margin-top: 8rpx; font-size: 28rpx; color: #374151; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.swipe-stamp { position: absolute; top: 48rpx; padding: 4rpx 20rpx; border: 6rpx solid; border-radius: 12rpx; font-size: 44rpx; font-weight: 700; }
+.swipe-stamp-right { left: 48rpx; color: #16a34a; border-color: #16a34a; }
+.swipe-stamp-left { right: 48rpx; color: #ef4444; border-color: #ef4444; }
+.swipe-buttons { display: flex; justify-content: space-evenly; padding: 32rpx 0 8rpx; }
+.swipe-button { width: 120rpx; height: 120rpx; line-height: 120rpx; border-radius: 60rpx; text-align: center; font-size: 56rpx; box-shadow: 0 4rpx 16rpx rgba(15, 23, 42, 0.12); }
+.swipe-left { color: #ef4444; background: #fff; }
+.swipe-right { color: #fff; background: #0f766e; }
+.swipe-hint { padding: 8rpx 32rpx 32rpx; text-align: center; font-size: 24rpx; color: #6b7280; }

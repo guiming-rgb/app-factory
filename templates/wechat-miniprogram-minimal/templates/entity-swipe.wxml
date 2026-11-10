@@ -1,0 +1,36 @@
+<privacy-popup show="{{showPrivacy}}" bind:accept="onPrivacyAccept" />
+<view class="local-banner" wx:if="{{localMode}}">本机模式：数据只保存在这台设备</view>
+<scroll-view scroll-x class="entity-filters" wx:if="{{filters.length > 0}}">
+  <block wx:for="{{filters}}" wx:for-item="group" wx:key="name">
+    <view class="entity-chip {{filterValues[group.name] === option.value ? 'entity-chip-on' : ''}}" wx:for="{{group.options}}" wx:for-item="option" wx:key="value" bindtap="onTapFilter" data-name="{{group.name}}" data-value="{{option.value}}">{{option.label}}</view>
+  </block>
+</scroll-view>
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-state" wx:elif="{{error}}">{{error}}</view>
+<view class="entity-state" wx:elif="{{!card}}">暂时没有新的{{label}}了，{{filters.length > 0 ? '换个筛选条件试试' : '过一会儿再来看看'}}</view>
+<view class="swipe-deck" wx:else>
+  <view class="swipe-card swipe-next" wx:if="{{next}}">
+    <image class="swipe-image" wx:if="{{next.image}}" src="{{next.image}}" mode="aspectFill" />
+    <view class="swipe-image swipe-placeholder" wx:else></view>
+    <view class="swipe-body"><view class="swipe-title">{{next.title}}</view></view>
+  </view>
+  <view class="swipe-card {{dragging ? '' : 'swipe-animate'}}" style="transform: translateX({{dx}}px) rotate({{dx / 20}}deg);"
+    bindtouchstart="onTouchStart" bindtouchmove="onTouchMove" bindtouchend="onTouchEnd" bindtap="onTapCard">
+    <image class="swipe-image" wx:if="{{card.image}}" src="{{card.image}}" mode="aspectFill" />
+    <view class="swipe-image swipe-placeholder" wx:else></view>
+    <view class="swipe-stamp swipe-stamp-right" wx:if="{{dx > 24}}">{{rightLabel}}</view>
+    <view class="swipe-stamp swipe-stamp-left" wx:if="{{dx < -24}}">{{leftLabel}}</view>
+    <view class="swipe-body">
+      <view class="swipe-title">{{card.title}}</view>
+      <view class="swipe-facts" wx:if="{{card.facts.length > 0}}">
+        <view class="entity-status swipe-fact" wx:for="{{card.facts}}" wx:key="index">{{item}}</view>
+      </view>
+      <view class="swipe-text" wx:if="{{card.text}}">{{card.text}}</view>
+    </view>
+  </view>
+</view>
+<view class="swipe-buttons" wx:if="{{card && !loading}}">
+  <view class="swipe-button swipe-left" bindtap="onTapLeft" aria-role="button" aria-label="{{leftLabel}}">✕</view>
+  <view class="swipe-button swipe-right" bindtap="onTapRight" aria-role="button" aria-label="{{rightLabel}}">♥</view>
+</view>
+<view class="swipe-hint" wx:if="{{card && !loading}}">{{hint}}</view>

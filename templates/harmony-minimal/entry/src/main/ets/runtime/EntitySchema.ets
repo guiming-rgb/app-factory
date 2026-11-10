@@ -124,6 +124,8 @@ export class EntityAction {
   confirm: string = ''
   /** 当前记录这些字段都等于给定值时才显示 */
   when: Record<string, string> = {}
+  /** 滑动卡片：right 是右滑或点 ♥，left 是左滑或点 ✕ */
+  swipe: string = ''
 }
 
 export class DashboardMetric {

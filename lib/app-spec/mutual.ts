@@ -95,6 +95,7 @@ begin
 end;
 $$;`,
     `drop trigger if exists ${fn} on ${table};`,
-    `create trigger ${fn} after insert on ${table} for each row execute function ${fn}();`
+    // 改成喜欢也要配对：再点一次喜欢会把已匹配的记录合并回「喜欢」，要能恢复成已匹配
+    `create trigger ${fn} after insert or update of ${rule.status} on ${table} for each row execute function ${fn}();`
   ];
 }

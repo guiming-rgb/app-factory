@@ -1,4 +1,4 @@
-import type { AppSpec, AppSpecAction, AppSpecChart, AppSpecDerivedField, AppSpecMetric, AppSpecScreen, AppSpecScreenSort } from "./types";
+import type { AppSpec, AppSpecAction, AppSpecChart, AppSpecDerivedField, AppSpecMetric, AppSpecScreen, AppSpecScreenSort, AppSpecWithin } from "./types";
 import type { AppSpecMutual } from "./mutual";
 import type { AppSpecTransfer } from "./transfer";
 import type { AppSpecDirect } from "./direct-chat";
@@ -52,6 +52,8 @@ type TemplateFlow = {
   filters?: Record<string, string[]>;
   /** 屏幕换展示方式，让页面做到描述里承诺的样子，比如「课表」改成按星期分列 */
   types?: Record<string, string>;
+  /** 屏幕 id → 不显示的对象（见 AppSpecScreen.without） */
+  without?: Record<string, AppSpecWithin[]>;
 };
 
 const id: Field = { name: "id", type: "uuid", primary: true };
@@ -572,14 +574,38 @@ const FLOWS: Record<string, TemplateFlow> = {
       user_profile: [choice("gender", ["female", "male"])],
     },
     filters: { discover: ["gender"] },
+    // 发现页是滑动卡片：右滑喜欢、左滑跳过；喜欢过、跳过的人和自己都不再出现
+    entities: [
+      { name: "dislike", fields: [id, uuid("user_id"), uuid("disliked_user_id"), text("name")] },
+    ],
+    types: { discover: "swipe" },
+    without: {
+      discover: [
+        { field: "user_id", entity: "match", value: "matched_user_id" },
+        { field: "user_id", entity: "dislike", value: "disliked_user_id" },
+      ],
+    },
     // 两个人互相喜欢才算匹配，匹配后自动建两人聊天室（数据库触发器）
     mutual: {
       match: { target: "matched_user_id", status: "status", liked: "liked", matched: "matched", at: "matched_at", name: "name", room: "room_id" },
     },
-    labels: { match: "匹配" },
+    labels: { match: "匹配", dislike: "跳过" },
     dropScreens: ["my_profile"],
     bind: { discover: "user_profile" },
     actions: {
+      discover: [
+        {
+          label: "喜欢", kind: "create", icon: "favorite_border", entity: "match", swipe: "right",
+          values: { matched_user_id: "$user_id", name: "$display_name", status: "liked" },
+          mergeOn: "matched_user_id",
+          message: "已喜欢，对方也喜欢你就会匹配",
+        },
+        {
+          label: "跳过", kind: "create", icon: "close", entity: "dislike", swipe: "left",
+          values: { disliked_user_id: "$user_id", name: "$display_name" },
+          mergeOn: "disliked_user_id",
+        },
+      ],
       profile_detail: [{
         label: "喜欢",
         kind: "create",
@@ -699,6 +725,7 @@ function patchScreens(screens: AppSpecScreen[], flow: TemplateFlow): AppSpecScre
       ...(flow.metrics?.[screen.id] === undefined ? {} : { metrics: flow.metrics[screen.id] }),
       ...(flow.chart?.[screen.id] === undefined ? {} : { chart: flow.chart[screen.id] }),
       ...(flow.filters?.[screen.id] === undefined ? {} : { filters: flow.filters[screen.id] }),
+      ...(flow.without?.[screen.id] === undefined ? {} : { without: flow.without[screen.id] }),
     }));
 }
 

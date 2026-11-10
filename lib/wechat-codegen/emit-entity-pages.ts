@@ -4,6 +4,7 @@ import {
   chatEntities,
   isUserDataEntity,
   presentEntities,
+  swipeFacts,
   seedRowsFor,
   type PresentedEntity,
   type SeedValue
@@ -254,6 +255,33 @@ function listFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPag
   };
 }
 
+/** 滑动卡片：右滑、左滑各执行一个动作，记下过的对象不再出现 */
+function swipeFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPageFiles {
+  const entity = requireEntity(screen, context);
+  const side = (name: "right" | "left") => {
+    const action = screen.actions?.find((item) => item.swipe === name);
+    return action ? actionConfig(action, context) : undefined;
+  };
+  const without = (screen.without ?? []).flatMap((item) => {
+    const source = findEntity(context, item.entity);
+    return source ? [{ field: item.field, table: source.table, value: item.value }] : [];
+  });
+  return {
+    path: wechatPagePath(screen.id),
+    title: screen.title,
+    wxml: include("swipe"),
+    js: page("swipePage", {
+      entity: entity.name.toLowerCase(),
+      title: screen.title,
+      right: side("right"),
+      left: side("left"),
+      without: without.length > 0 ? without : undefined,
+      filters: screen.filters?.length ? screen.filters : undefined,
+      facts: swipeFacts(entity)
+    })
+  };
+}
+
 function detailFiles(screen: AppSpecScreen, context: WechatPageContext): WechatPageFiles {
   const entity = requireEntity(screen, context);
   return {
@@ -401,6 +429,8 @@ export function wechatPageFiles(screen: AppSpecScreen, context: WechatPageContex
     case "list":
     case "card_grid":
       return listFiles(screen, context);
+    case "swipe":
+      return swipeFiles(screen, context);
     case "chat":
       return chatFiles(screen);
     case "detail":

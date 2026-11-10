@@ -66,7 +66,7 @@ export function requireEntity(table: string): EntityDef {
   return entity
 }
 
-function detailRoute(entity: EntityDef, id: string): string {
+export function detailRoute(entity: EntityDef, id: string): string {
   return entity.detailPage.length > 0
     ? `${entity.detailPage}?id=${id}`
     : `pages/EntityDetail?table=${entity.table}&id=${id}`

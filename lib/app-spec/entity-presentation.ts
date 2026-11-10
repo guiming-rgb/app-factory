@@ -353,7 +353,7 @@ export function isUserDataEntity(entity: PresentedEntity): boolean {
     && (entity.mutual === true || USER_DATA_ENTITY.test(name) || FINANCIAL_USER_DATA_ENTITIES.has(name));
 }
 
-const NEEDS_ENTITY = new Set(["list", "detail", "form", "card_grid", "calendar", "chart", "kanban"]);
+const NEEDS_ENTITY = new Set(["list", "detail", "form", "card_grid", "calendar", "chart", "kanban", "swipe"]);
 
 function synthesizedEntity(name: string): AppSpecEntity {
   return {
@@ -452,6 +452,24 @@ export function normalizeSpecForCodegen(spec: AppSpec): AppSpec {
       && hasField(screen, within.field) && fieldOf(within.entity, within.value);
     const next = { ...screen };
     if (within !== undefined && !valid) delete next.within;
+    // 排除范围同理：引用的实体或字段不存在的那条去掉
+    if (screen.without !== undefined) {
+      const kept = Array.isArray(screen.without)
+        ? screen.without.filter((item) => item !== null && typeof item === "object"
+          && typeof item.field === "string" && typeof item.entity === "string" && typeof item.value === "string"
+          && hasField(screen, item.field) && fieldOf(item.entity, item.value))
+        : [];
+      if (kept.length > 0) next.without = kept;
+      else delete next.without;
+    }
+    // 滑动方向只认左右
+    if (screen.actions?.some((action) => action.swipe !== undefined && action.swipe !== "right" && action.swipe !== "left")) {
+      next.actions = screen.actions.map((action) => {
+        if (action.swipe === undefined || action.swipe === "right" || action.swipe === "left") return action;
+        const { swipe: _dropped, ...rest } = action;
+        return rest;
+      });
+    }
     if (screen.mine !== undefined && screen.mine !== true) delete next.mine;
     // 筛选只认本实体上带选项的字段，其余丢掉
     if (screen.filters !== undefined) {
@@ -521,6 +539,23 @@ const SAMPLE_END = ["09:40", "11:40", "15:40", "17:40", "20:40", "09:40"];
 /** 北京、上海、广州、深圳、成都、杭州 */
 const SAMPLE_CITIES = [[39.9, 116.4], [31.2, 121.5], [23.1, 113.3], [22.5, 114.1], [30.6, 104.1], [30.3, 120.2]];
 const SAMPLE_CITY_NAMES = ["北京", "上海", "广州", "深圳", "成都", "杭州"];
+/** 年龄用成年人的：交友资料尤其不能出现未成年 */
+const SAMPLE_AGES = [24, 28, 31, 26, 33, 29];
+/** 个人资料（有昵称或自我介绍）的演示内容，性别和选项顺序女、男交替对得上 */
+const SAMPLE_NICKNAMES = ["小雨", "阿杰", "林夕", "木子", "晴天", "Leo"];
+const SAMPLE_BIOS = [
+  "喜欢徒步和咖啡，周末常去看展",
+  "程序员，养了一只橘猫，想找人一起打羽毛球",
+  "做设计的，最近在学做饭",
+  "热爱旅行，去过二十多个城市",
+  "健身三年，也爱看书和老电影",
+  "音乐节常客，想认识有趣的人",
+];
+const SAMPLE_DISTRICTS = ["北京·朝阳", "上海·静安", "广州·天河", "深圳·南山", "成都·锦江", "杭州·西湖"];
+
+function isPersonProfile(entity: PresentedEntity): boolean {
+  return entity.fields.some((field) => field.name === "bio" || field.name === "display_name" || field.name === "nickname");
+}
 const SAMPLE_VIDEO = "https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4";
 
 function seedValue(field: PresentedField, entity: PresentedEntity, index: number): SeedValue | null {
@@ -545,6 +580,12 @@ function seedValue(field: PresentedField, entity: PresentedEntity, index: number
   if (field.kind === "text" && /(^|_)start_time$/.test(field.name)) return SAMPLE_START[index % SAMPLE_START.length];
   if (field.kind === "text" && /(^|_)end_time$/.test(field.name)) return SAMPLE_END[index % SAMPLE_END.length];
   if (field.kind === "money" && field.name === "min_order") return SAMPLE_MIN_ORDER[index % SAMPLE_MIN_ORDER.length];
+  if (field.kind === "integer" && field.name === "age") return SAMPLE_AGES[index % SAMPLE_AGES.length];
+  if (isPersonProfile(entity)) {
+    if (/^(display_name|nickname)$/.test(field.name)) return SAMPLE_NICKNAMES[index % SAMPLE_NICKNAMES.length];
+    if (field.name === "bio") return SAMPLE_BIOS[index % SAMPLE_BIOS.length];
+    if (field.name === "location") return SAMPLE_DISTRICTS[index % SAMPLE_DISTRICTS.length];
+  }
   if (field.name === entity.titleField && isCouponEntityName(entity.name)) {
     const position = index % SAMPLE_DISCOUNT.length;
     return `满${SAMPLE_MIN_ORDER[position]}减${SAMPLE_DISCOUNT[position]}`;
@@ -568,6 +609,19 @@ function seedValue(field: PresentedField, entity: PresentedEntity, index: number
       if (field.name === entity.titleField) return `${entity.label} ${order}`;
       return field.name.endsWith("_id") ? null : `${field.label} ${order}`;
   }
+}
+
+/**
+ * 滑动卡片上的一排小标签：标题、介绍、图片之外的短字段，比如年龄、所在地、已认证、性别。
+ * 最多 4 个，按字段顺序
+ */
+export function swipeFacts(entity: PresentedEntity): string[] {
+  const skip = new Set([entity.titleField, entity.subtitleField, entity.imageField, entity.ownerField, "id"]);
+  return entity.fields
+    .filter((field) => field.inForm && !skip.has(field.name) && !field.name.endsWith("_id"))
+    .filter((field) => ["choice", "integer", "decimal", "text", "boolean"].includes(field.kind))
+    .map((field) => field.name)
+    .slice(0, 4);
 }
 
 /** 没连后端时的演示内容，三栈共用。用户自己产生的数据不放演示内容 */

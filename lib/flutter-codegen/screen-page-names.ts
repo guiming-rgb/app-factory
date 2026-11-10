@@ -32,6 +32,7 @@ const TYPED_PAGES: Record<string, { classSuffix: string; fileSuffix: string }> =
   calendar: { classSuffix: "CalendarPage", fileSuffix: "_calendar_page" },
   chart: { classSuffix: "ChartPage", fileSuffix: "_chart_page" },
   kanban: { classSuffix: "KanbanPage", fileSuffix: "_kanban_page" },
+  swipe: { classSuffix: "SwipePage", fileSuffix: "_swipe_page" },
   onboarding: { classSuffix: "OnboardingPage", fileSuffix: "_onboarding_page" },
   detail: { classSuffix: "DetailPage", fileSuffix: "_detail_page" },
   form: { classSuffix: "FormPage", fileSuffix: "_form_page" },

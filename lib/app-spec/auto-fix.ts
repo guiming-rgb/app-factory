@@ -97,7 +97,7 @@ export function diagnoseAndFix(spec: unknown): SpecDiagnosis {
       // 验证 screen type 合法性
       const validTypes = [
         "list", "detail", "form", "placeholder", "tabRoot",
-        "dashboard", "card_grid", "calendar", "chart", "kanban",
+        "dashboard", "card_grid", "calendar", "chart", "kanban", "swipe",
         "onboarding", "game", "payment", "chat", "map",
       ];
       if (!validTypes.includes(screen.type as string)) {

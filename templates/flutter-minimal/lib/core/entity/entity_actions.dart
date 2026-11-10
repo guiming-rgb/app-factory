@@ -161,12 +161,14 @@ Future<void> _createRow(EntityAction action, Map<String, dynamic> row) async {
 }
 
 /// 执行动作。返回 true 表示数据有变化，调用方要刷新。
+/// quiet 时成功不弹提示（滑动卡片自己在页面上显示），失败照样提示。
 Future<bool> runEntityAction(
   BuildContext context,
   EntityAction action,
   EntityDef entity,
-  Map<String, dynamic> row,
-) async {
+  Map<String, dynamic> row, {
+  bool quiet = false,
+}) async {
   final messenger = ScaffoldMessenger.of(context);
   final router = GoRouter.of(context);
   final confirm = action.confirm;
@@ -193,7 +195,7 @@ Future<bool> runEntityAction(
     return false;
   }
   final message = action.message;
-  if (message != null) {
+  if (message != null && !quiet) {
     messenger.showSnackBar(SnackBar(content: Text(message)));
   }
   final route = action.route;

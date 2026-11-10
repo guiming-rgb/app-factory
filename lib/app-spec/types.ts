@@ -73,6 +73,8 @@ export type AppSpecAction = {
   confirm?: string;
   /** 只在当前记录字段等于这些值时显示 */
   when?: Record<string, string>;
+  /** 滑动卡片页（swipe）：right 是右滑或点 ♥，left 是左滑或点 ✕，比如交友的喜欢和跳过 */
+  swipe?: "right" | "left";
 };
 
 /** 有限统计项；match/month 仅在实体行的派生显示中使用。 */
@@ -130,6 +132,8 @@ export type AppSpecScreen = {
   /** 只显示当前用户自己的记录，用于公开实体的「我的」列表 */
   mine?: boolean;
   within?: AppSpecWithin;
+  /** 不显示另一张表里当前用户已经记下的对象，比如交友发现页不再出现已喜欢、已跳过的人 */
+  without?: AppSpecWithin[];
   /** 列表顶部的筛选：这些选项字段各一排选项，比如性别、酒店档次 */
   filters?: string[];
 };

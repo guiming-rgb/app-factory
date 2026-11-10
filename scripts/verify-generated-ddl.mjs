@@ -263,6 +263,29 @@ async function checkMutualMatch(fixture, ddl, errors) {
 
     await like(USER_A, USER_B, "小美");
     expect((await roomsOf(USER_A)).length === 1, "重复喜欢又建了一个聊天室");
+
+    // 再点一次喜欢走的是合并更新：A 的记录被改回「喜欢」，触发器要恢复成已匹配，不另建聊天室
+    await asUser(db, USER_A, () => db.query("update matches set status = 'liked' where matched_user_id = $1", [USER_B]));
+    const relike = (await rowsOf(USER_A)).filter((row) => row.matched_user_id === USER_B);
+    expect(relike.length > 0 && relike.every((row) => row.status === "matched" && row.room_id === a[0].room_id),
+      "再点喜欢后匹配丢了（合并更新没有恢复成已匹配）");
+    expect((await roomsOf(USER_A)).length === 1, "再点喜欢又建了一个聊天室");
+
+    // 跳过了谁是隐私：只有自己看得到
+    const dislikes = (await db.query("select to_regclass('public.dislikes') as name")).rows[0].name !== null;
+    if (dislikes) {
+      await asUser(db, USER_A, () => insertRow(db, "dislikes", {}, { disliked_user_id: USER_C, name: "小红" }));
+      await asUser(db, USER_A, async () => {
+        expect((await countRows(db, "dislikes")) === 1, "看不到自己跳过的人");
+      });
+      for (const other of [USER_B, USER_C]) {
+        await asUser(db, other, async () => {
+          expect((await countRows(db, "dislikes")) === 0, "别人能看到我跳过了谁");
+        });
+      }
+      const matchedAfterSkip = (await rowsOf(USER_C)).every((row) => row.matched_user_id !== USER_A || row.status !== "matched");
+      expect(matchedAfterSkip, "跳过的人被算成了匹配");
+    }
   } finally {
     await db.close();
   }

@@ -106,7 +106,9 @@ async function createRow(action: EntityAction, row: Record<string, Object>): Pro
 }
 
 /** 执行动作，返回 true 表示数据有变化 */
-export async function runAction(action: EntityAction, entity: EntityDef, row: Record<string, Object>): Promise<boolean> {
+/** quiet 时成功不弹提示（滑动卡片自己在页面上显示），失败照样提示 */
+export async function runAction(action: EntityAction, entity: EntityDef, row: Record<string, Object>,
+  quiet: boolean = false): Promise<boolean> {
   if (action.confirm.length > 0 && !(await confirmed(action.confirm))) return false
   try {
     if (action.kind === 'create') {
@@ -124,7 +126,7 @@ export async function runAction(action: EntityAction, entity: EntityDef, row: Re
     promptAction.showToast({ message: `操作失败：${String(error)}` })
     return false
   }
-  if (action.message.length > 0) promptAction.showToast({ message: action.message })
+  if (action.message.length > 0 && !quiet) promptAction.showToast({ message: action.message })
   if (action.route.length > 0) openRoute(action.route, row)
   return action.kind !== 'navigate'
 }

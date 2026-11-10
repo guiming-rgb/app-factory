@@ -671,6 +671,160 @@ function groupedPage(config) {
   };
 }
 
+const SWIPE_DECK = 20;
+const SWIPE_PAGE = 50;
+/** 滑过这个距离（px）就算做了决定 */
+const SWIPE_THRESHOLD = 80;
+
+/** 卡片上显示的内容：标题、图片、介绍和一排小标签（年龄、所在地、已认证…） */
+function swipeCard(entity, row, facts) {
+  const fact = (name) => {
+    const item = field(entity, name);
+    const value = row[name];
+    if (!item || value === undefined || value === null || value === "") return "";
+    if (item.kind === "boolean") return value === true || value === "true" ? item.label : "";
+    if (name === "age") return `${value}岁`;
+    return formatValue(item, value);
+  };
+  return {
+    id: row.id,
+    title: row[entity.titleField] || "未命名",
+    image: firstImage(entity, row),
+    text: entity.subtitleField && row[entity.subtitleField] ? String(row[entity.subtitleField]) : "",
+    facts: facts.map(fact).filter(Boolean)
+  };
+}
+
+// 滑动卡片：一次看一张，右滑或点 ♥ 执行右滑动作，左滑或点 ✕ 执行左滑动作；
+// 当前用户在 without 里记下过的对象和自己不再出现，比如交友发现页不再出现喜欢过、跳过的人
+function swipePage(config) {
+  return {
+    ...privacy,
+    data: { showPrivacy: false, card: null, next: null, loading: true, error: "", localMode: !store.isCloud(), label: "", filters: [], filterValues: {}, dx: 0, dragging: false, hint: "", rightLabel: "", leftLabel: "" },
+    onLoad(options) {
+      this.entity = entityOf(config, options);
+      this.cards = [];
+      this.busy = false;
+      this.filterValues = {};
+      const rightLabel = config.right ? config.right.label : "喜欢";
+      const leftLabel = config.left ? config.left.label : "跳过";
+      this.setData({
+        label: this.entity.label,
+        rightLabel,
+        leftLabel,
+        hint: `右滑${rightLabel}，左滑${leftLabel}`,
+        filters: (config.filters || [])
+          .map((name) => field(this.entity, name))
+          .filter((item) => item && Array.isArray(item.options) && item.options.length > 0)
+          .map((item) => ({ name: item.name, options: item.options.map((value) => ({ value, label: statusLabel(value) })) }))
+      });
+      setTitle(config.title || this.entity.label);
+      this.checkPrivacy();
+    },
+    onShow() {
+      return this.load();
+    },
+    /** 当前用户在 without 每张表里记下的取值：本表字段 → 不再出现的值 */
+    async excluded(scope, me) {
+      const excluded = {};
+      for (const item of config.without || []) {
+        const source = store.byTable(item.table);
+        if (!source) continue;
+        const values = excluded[item.field] || (excluded[item.field] = new Set());
+        for (const row of await scope.rows(source)) {
+          if (me && String(row[source.ownerField]) !== String(me)) continue;
+          const value = row[item.value];
+          if (value !== undefined && value !== null && value !== "") values.add(String(value));
+        }
+      }
+      return excluded;
+    },
+    async load() {
+      this.setData({ loading: true, error: "" });
+      try {
+        const me = store.isCloud() ? store.currentUserId() : null;
+        const excluded = await this.excluded(statistics.createScope(), me);
+        const cards = [];
+        // 一页页往下取，攒够一叠或者取完为止
+        for (let offset = 0; cards.length < SWIPE_DECK; offset += SWIPE_PAGE) {
+          const page = await store.list(this.entity, { where: Object.assign({}, this.filterValues), limit: SWIPE_PAGE, offset });
+          for (const row of page) {
+            if (me && String(row[this.entity.ownerField]) === String(me)) continue;
+            if (!Object.keys(excluded).some((name) => excluded[name].has(String(row[name])))) cards.push(row);
+          }
+          if (page.length < SWIPE_PAGE) break;
+        }
+        this.cards = cards;
+        this.showTop();
+        this.setData({ loading: false });
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    /** 最上面两张放进页面数据 */
+    showTop() {
+      const facts = config.facts || [];
+      const view = (row) => (row ? swipeCard(this.entity, row, facts) : null);
+      this.setData({ card: view(this.cards[0]), next: view(this.cards[1]), dx: 0, dragging: false });
+    },
+    onTouchStart(event) {
+      if (this.busy) return;
+      this.startX = event.touches[0].clientX;
+      this.setData({ dragging: true });
+    },
+    onTouchMove(event) {
+      if (this.busy || this.startX === undefined) return;
+      this.setData({ dx: event.touches[0].clientX - this.startX });
+    },
+    onTouchEnd() {
+      if (this.busy || this.startX === undefined) return undefined;
+      this.startX = undefined;
+      const dx = this.data.dx;
+      if (dx > SWIPE_THRESHOLD) return this.decide(true);
+      if (dx < -SWIPE_THRESHOLD) return this.decide(false);
+      this.setData({ dx: 0, dragging: false });
+      return undefined;
+    },
+    onTapRight() {
+      return this.decide(true);
+    },
+    onTapLeft() {
+      return this.decide(false);
+    },
+    onTapCard() {
+      // 拖动结束时也会触发点击，滑过一点就不算点
+      if (this.busy || Math.abs(this.data.dx) > 8 || !this.cards[0]) return;
+      wx.navigateTo({ url: detailUrl(this.entity, this.cards[0].id) });
+    },
+    /** right 为 true 是右滑动作；动作失败时卡片回到原位 */
+    async decide(right) {
+      if (this.busy || this.cards.length === 0) return;
+      this.busy = true;
+      const row = this.cards[0];
+      this.setData({ dragging: false, dx: right ? 750 : -750 });
+      const action = right ? config.right : config.left;
+      const done = action ? await actions.run(action, this.entity, row, schema.tabPages, true) : true;
+      this.busy = false;
+      if (done) {
+        this.cards = this.cards.slice(1);
+        if (action && action.message) this.setData({ hint: action.message });
+      }
+      if (this.cards.length === 0) {
+        await this.load();
+        return;
+      }
+      this.showTop();
+    },
+    onTapFilter(event) {
+      const { name, value } = event.currentTarget.dataset;
+      if (this.filterValues[name] === value) delete this.filterValues[name];
+      else this.filterValues[name] = value;
+      this.setData({ filterValues: Object.assign({}, this.filterValues) });
+      return this.load();
+    }
+  };
+}
+
 const CHAT_POLL_MS = 4000;
 
 function chatRoomsPage(config) {
@@ -778,6 +932,6 @@ function chatRoomPage() {
 }
 
 module.exports = {
-  listPage, detailPage, formPage, dashboardPage, checkoutPage, amountPaymentPage, groupedPage,
+  listPage, detailPage, formPage, dashboardPage, checkoutPage, amountPaymentPage, groupedPage, swipePage,
   chatRoomsPage, chatRoomPage, weatherPage, firstImage
 };

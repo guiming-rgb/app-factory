@@ -31,6 +31,7 @@ import {
   emitEntityFormPage,
   emitEntityListPage,
   emitKanbanPage,
+  emitSwipePage,
   emitWeatherTodayPage,
   usesVideoPlayer
 } from "./emit-entity-pages";
@@ -354,6 +355,7 @@ class Env {
     chart: (s) => emitChartPage(s, pageContext),
     calendar: (s) => emitCalendarPage(s, pageContext),
     kanban: (s) => emitKanbanPage(s, pageContext),
+    swipe: (s) => emitSwipePage(s, pageContext),
     chat: (s) => emitChatPage(s),
     payment: (s) => emitCheckoutPage(s, pageContext),
     game: emitGame,

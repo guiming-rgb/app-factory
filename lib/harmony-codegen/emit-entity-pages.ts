@@ -4,6 +4,7 @@ import {
   chatEntities,
   isUserDataEntity,
   presentEntities,
+  swipeFacts,
   seedRowsFor,
   type PresentedEntity,
   type SeedValue
@@ -264,6 +265,7 @@ function actionLines(action: AppSpecAction, context: HarmonyPageContext, index: 
   if (action.to) lines.push(`  ${name}.route = ${quote(actionRoute(action.to, context))}`);
   if (action.message) lines.push(`  ${name}.message = ${quote(action.message)}`);
   if (action.confirm) lines.push(`  ${name}.confirm = ${quote(action.confirm)}`);
+  if (action.swipe) lines.push(`  ${name}.swipe = ${quote(action.swipe)}`);
   for (const [key, value] of Object.entries(action.when ?? {})) {
     lines.push(`  ${name}.when[${quote(key)}] = ${quote(value)}`);
   }
@@ -433,6 +435,31 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
       const order = screen.sort ? `, orderBy: ${quote(screen.sort.field)}, ascending: ${screen.sort.ascending === true}` : "";
       return `GroupedView({ table: ${quote(entity.table)}, groupField: ${quote(groupField)}, valueField: ${quote(valueField)}, byDay: ${byDay}${chart}${kanban}${order}, ${refresh} })`;
     }
+    case "swipe": {
+      if (!entity) throw new Error(`屏幕 ${screen.id} 没有绑定实体`);
+      const list = (values: string[]) => `[${values.map(quote).join(", ")}]`;
+      const sources = (screen.without ?? []).flatMap((item) => {
+        const source = findEntity(context, item.entity);
+        return source ? [{ field: item.field, table: source.table, value: item.value, owner: source.ownerField }] : [];
+      });
+      const args = [
+        `table: ${quote(entity.table)}`,
+        `ownerField: ${quote(entity.ownerField)}`,
+        `actions: actionsFor(${quote(screen.id)})`,
+        `facts: ${list(swipeFacts(entity))}`,
+        refresh
+      ];
+      if (sources.length > 0) {
+        args.push(
+          `withoutFields: ${list(sources.map((item) => item.field))}`,
+          `withoutTables: ${list(sources.map((item) => item.table))}`,
+          `withoutValues: ${list(sources.map((item) => item.value))}`,
+          `withoutOwners: ${list(sources.map((item) => item.owner))}`
+        );
+      }
+      if (screen.filters?.length) args.push(`filterFields: ${list(screen.filters)}`);
+      return `SwipeView({ ${args.join(", ")} })`;
+    }
     case "payment": {
       const cart = context.cart;
       if (cart) {
@@ -505,7 +532,8 @@ ${contents}
 
 /** ChatViews.ets 只在有聊天的 App 里，别的页面不能引用它 */
 function viewImports(body: string): string {
-  const weather = body.includes("WeatherView(") ? "import { WeatherView } from '../runtime/WeatherViews'\n" : "";
+  const weather = (body.includes("WeatherView(") ? "import { WeatherView } from '../runtime/WeatherViews'\n" : "")
+    + (body.includes("SwipeView(") ? "import { SwipeView } from '../runtime/SwipeViews'\n" : "");
   if (!body.includes("ChatRoom")) return `${weather}${VIEW_IMPORTS}`;
   return `${weather}import { ChatRoomsView, ChatRoomView } from '../runtime/ChatViews'\n${VIEW_IMPORTS}`;
 }

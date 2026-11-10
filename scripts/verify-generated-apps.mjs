@@ -80,8 +80,9 @@ function findUnreachableScreens(appDir) {
   const actionTargets = new Set(
     screens.flatMap((s) => s.actions ?? []).map((a) => (a.to ?? "").split("?")[0]),
   );
+  // 滑动卡片点一下也进详情
   const listed = (entity) =>
-    screens.some((s) => ["list", "card_grid"].includes(s.type) && s.entity === entity);
+    screens.some((s) => ["list", "card_grid", "swipe"].includes(s.type) && s.entity === entity);
   const errors = [];
   for (const screen of screens) {
     if (tabs.has(screen.id) || actionTargets.has(screen.id)) continue;

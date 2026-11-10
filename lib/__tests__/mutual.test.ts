@@ -59,7 +59,7 @@ describe("dating template", () => {
     const entity = parseEntities(spec).find((item) => item.name === "match")!;
     expect(entity.mutual).toEqual(rule);
     const sql = generateCreateTableDDL(spec).fullSql;
-    expect(sql).toContain("create trigger matches_mutual_match after insert on matches");
+    expect(sql).toContain("create trigger matches_mutual_match after insert or update of status on matches");
     expect(sql.indexOf("create trigger matches_mutual_match")).toBeGreaterThan(sql.indexOf("create or replace function add_chat_room_owner"));
   });
 

@@ -11,6 +11,7 @@ const SCREEN_TYPES = new Set([
   "calendar",
   "chart",
   "kanban",
+  "swipe",
   "onboarding",
   "map",
   "chat",

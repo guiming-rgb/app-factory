@@ -98,7 +98,8 @@ async function createRow(action, row) {
 }
 
 /** 执行动作，返回 true 表示数据有变化 */
-async function run(action, entity, row, tabPages) {
+// quiet 时成功不弹提示（滑动卡片自己在页面上显示），失败照样提示
+async function run(action, entity, row, tabPages, quiet) {
   if (action.confirm && !(await confirm(action.confirm))) return false;
   try {
     if (action.kind === "create") {
@@ -114,7 +115,7 @@ async function run(action, entity, row, tabPages) {
     wx.showToast({ title: `操作失败：${error.message}`, icon: "none" });
     return false;
   }
-  if (action.message) wx.showToast({ title: action.message, icon: "success" });
+  if (action.message && !quiet) wx.showToast({ title: action.message, icon: "success" });
   if (action.route) open(resolveRoute(action.route, row), tabPages);
   return action.kind !== "navigate";
 }
