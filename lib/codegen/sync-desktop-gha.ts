@@ -34,6 +34,9 @@ async function hasStoredArtifact(path: string | null | undefined): Promise<boole
 }
 
 /** 刷新列表时：若 GHA 已跑完而 Inngest 未回传，则从 GitHub 拉产物并写入下载路径 */
+/** 桌面构建最多等这么久 */
+export const DESKTOP_GHA_TIMEOUT_MS = 60 * 60 * 1000;
+
 export async function syncDesktopGhaIfNeeded(run: CodegenRunRow): Promise<boolean> {
   if (!isDesktopGhaEnabled()) return false;
   if (run.target !== "flutter" || run.status !== "completed") return false;
@@ -110,6 +113,16 @@ export async function syncDesktopGhaIfNeeded(run: CodegenRunRow): Promise<boolea
 
   const state = await pollDesktopGhaOnce(workflowRunId);
   if (state === "pending") {
+    // 一直没有结果（GitHub 卡住、同步出错）：超过 60 分钟落成失败，前端就不会无限轮询下去
+    const startedAt = Date.parse(String((gha as { startedAt?: string }).startedAt ?? run.created_at ?? ""));
+    if (Number.isFinite(startedAt) && Date.now() - startedAt > DESKTOP_GHA_TIMEOUT_MS) {
+      await mergeCodegenRunNestedMetadata(run.id, "desktopGha", {
+        status: "failed",
+        workflowRunId,
+        message: "GitHub Actions 桌面构建超过 60 分钟没有结果，已停止等待"
+      });
+      return true;
+    }
     if (status !== "running") {
       await mergeCodegenRunNestedMetadata(run.id, "desktopGha", {
         status: "running",

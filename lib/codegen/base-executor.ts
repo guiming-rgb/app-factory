@@ -185,6 +185,12 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
     return _gate;
   }
 
+  /**
+   * run 已标记完成之后的事（通知、触发桌面构建）。在这里等它们做完：
+   * 以前在打包后用 void 发出，早于标记完成，Serverless 响应后可能被冻结，用户还会先收到「已完成」
+   */
+  async afterComplete(_state: PipelineState<TGate>): Promise<void> {}
+
   /** 打包后处理：Flutter 覆盖实现桌面构建 + Web 构建 + 通知 */
   async afterPackaging(
     _state: PipelineState<TGate>,
@@ -284,6 +290,10 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
 
       // Stage 9: 标记完成
       await this.completeRun(runId, state, extraMeta);
+      // 完成之后的通知等：失败只记日志，不影响已完成的 run
+      await this.afterComplete(state).catch((err: unknown) =>
+        console.warn("[BaseExecutor] afterComplete:", err instanceof Error ? err.message : String(err)),
+      );
 
       // 返回结果
       return this.buildResult({

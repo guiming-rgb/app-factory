@@ -42,6 +42,25 @@ function createOctokit() {
   return { octokit: new Octokit({ auth: cfg.token }), cfg };
 }
 
+/** workflow_dispatch 输入里 spec 的长度上限（GitHub 输入总长约 65535，留出其他字段的余量） */
+export const MAX_DISPATCH_SPEC_CHARS = 60_000;
+
+/**
+ * 在最近的运行里找本次触发的那一个：优先看运行标题（run-name 带 codegen run id），
+ * 只有标题里没有任何 run id（旧版 workflow）时才按触发时间找，避免并发时认成别人的
+ */
+export function findDispatchedRun<T extends { id?: number; display_title?: string; name?: string | null; created_at?: string }>(
+  runs: T[],
+  runId: string,
+  triggeredAt: number,
+): T | undefined {
+  const byTitle = runs.find((r) => (r.display_title ?? "").includes(runId));
+  if (byTitle) return byTitle;
+  const titled = runs.some((r) => /桌面构建 \S+/.test(r.display_title ?? ""));
+  if (titled) return undefined;
+  return runs.find((r) => new Date(r.created_at ?? 0).getTime() >= triggeredAt - 5000);
+}
+
 /** 触发 workflow_dispatch，并解析本次 workflow run id */
 export async function triggerDesktopGhaWorkflow(input: {
   spec: AppSpec;
@@ -52,6 +71,10 @@ export async function triggerDesktopGhaWorkflow(input: {
   const spec_b64 = Buffer.from(JSON.stringify(input.spec), "utf8").toString(
     "base64"
   );
+  // GitHub 对 workflow_dispatch 的输入总长有上限（约 65535 字符），超了会报 422；先给出明白的原因
+  if (spec_b64.length > MAX_DISPATCH_SPEC_CHARS) {
+    throw new Error(`App Spec 太大（${spec_b64.length} 字符），超过 GitHub Actions 输入上限，无法云端构建桌面包`);
+  }
   const triggeredAt = Date.now();
 
   await octokit.rest.actions.createWorkflowDispatch({
@@ -66,19 +89,18 @@ export async function triggerDesktopGhaWorkflow(input: {
     }
   });
 
-  await sleep(4000);
-
-  const { data } = await octokit.rest.actions.listWorkflowRuns({
-    owner: cfg.owner,
-    repo: cfg.repo,
-    workflow_id: cfg.workflowFile,
-    per_page: 8
-  });
-
-  const run = (data.workflow_runs ?? []).find((r) => {
-    const created = new Date(r.created_at ?? 0).getTime();
-    return created >= triggeredAt - 5000;
-  });
+  // 按运行标题里的 run id 认「本次」的运行；远端 workflow 还没有 run-name 时退回按时间找。最多找 4 次
+  let run: { id?: number; html_url?: string } | undefined;
+  for (let attempt = 0; attempt < 4 && !run?.id; attempt += 1) {
+    await sleep(attempt === 0 ? 4000 : 3000);
+    const { data } = await octokit.rest.actions.listWorkflowRuns({
+      owner: cfg.owner,
+      repo: cfg.repo,
+      workflow_id: cfg.workflowFile,
+      per_page: 20
+    });
+    run = findDispatchedRun(data.workflow_runs ?? [], input.runId, triggeredAt);
+  }
 
   if (!run?.id) {
     throw new Error("已触发 GHA，但未找到对应 workflow run（请稍后刷新）");

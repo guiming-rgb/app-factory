@@ -90,16 +90,21 @@ export async function deployFlutterWebToVercel(
 ): Promise<{ url: string } | { error: string }> {
   const token = process.env.VERCEL_TOKEN?.trim();
   if (!token) return { error: "缺少 VERCEL_TOKEN 环境变量" };
+  // 只部署到专门放预览的项目：以前用 VERCEL_PROJECT_ID 并以 production 发布，若它是工厂自己的项目，
+  // 生成的 App 会替换掉工厂网站；不设时每个 App 都新建一个 Vercel 项目且从不清理
+  const projectId = process.env.FLUTTER_WEB_VERCEL_PROJECT_ID?.trim();
+  if (!projectId) return { error: "未配置 FLUTTER_WEB_VERCEL_PROJECT_ID，跳过 Web 预览部署" };
 
   try {
-    // Vercel API: 创建部署
+    // Vercel API: 创建部署（预览环境）
     const deployRes = await fetch("https://api.vercel.com/v13/deployments", {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(120_000),
       body: JSON.stringify({
         name: `app-factory-${appName}`,
-        project: process.env.VERCEL_PROJECT_ID,
-        target: "production",
+        project: projectId,
+        target: "preview",
         files: await collectFilesForVercel(webBuildDir),
       }),
     });
@@ -116,8 +121,11 @@ export async function deployFlutterWebToVercel(
   }
 }
 
-/** 收集 Web 构建产物文件为 Vercel 格式 */
-async function collectFilesForVercel(dir: string): Promise<Array<{ file: string; data: string; encoding: string }>> {
+/**
+ * 收集 Web 构建产物文件为 Vercel 格式：全部目录（canvaskit 等也要），一律按 base64 读，
+ * 以前按 utf8 读，字体、图片、wasm 都被破坏，还漏掉了 canvaskit 目录
+ */
+export async function collectFilesForVercel(dir: string): Promise<Array<{ file: string; data: string; encoding: string }>> {
   const files: Array<{ file: string; data: string; encoding: string }> = [];
 
   async function walk(currentDir: string, prefix = "") {
@@ -126,13 +134,10 @@ async function collectFilesForVercel(dir: string): Promise<Array<{ file: string;
       const fullPath = path.join(currentDir, entry.name);
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        // 跳过不需要的目录
-        if (entry.name === "assets" || entry.name === "icons" || entry.name === "flutter") {
-          await walk(fullPath, relativePath);
-        }
+        await walk(fullPath, relativePath);
       } else if (entry.isFile()) {
-        const content = await fs.readFile(fullPath, "utf8");
-        files.push({ file: relativePath, data: content, encoding: "utf-8" });
+        const content = await fs.readFile(fullPath);
+        files.push({ file: relativePath, data: content.toString("base64"), encoding: "base64" });
       }
     }
   }

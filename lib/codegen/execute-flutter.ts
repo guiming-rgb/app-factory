@@ -316,13 +316,21 @@ export class FlutterExecutor extends BaseCodegenExecutor<FlutterGateResult> {
       console.warn("[FlutterExecutor] Web build skipped:", err);
     }
 
-    // ---- 通知 ---- //
-    void this.notifyComplete(pipelineState.project.title ?? "未命名", "completed");
-
-    // ---- GHA 桌面触发 ---- //
-    void this.scheduleGha(projectId, runId, codegen.appName, spec, userId);
-
     return extraMeta;
+  }
+
+  /** run 标记完成后才通知、触发桌面构建，并等它们做完 */
+  async afterComplete(pipelineState: {
+    spec: AppSpec;
+    codegen: CodegenOutput;
+    runId: string;
+    projectId: string;
+    userId?: string;
+    project: { id: string; title: string };
+  }): Promise<void> {
+    const { spec, codegen, runId, projectId, userId } = pipelineState;
+    await this.notifyComplete(pipelineState.project.title ?? "未命名", "completed");
+    await this.scheduleGha(projectId, runId, codegen.appName, spec, userId);
   }
 
   // ---- 辅助 ---- //

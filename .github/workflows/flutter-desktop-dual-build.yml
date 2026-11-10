@@ -1,5 +1,7 @@
 # 由 App 生产工厂网页触发：构建 Mac .app.zip + Windows .exe 包
 name: Flutter 桌面双平台构建
+# 运行标题带上 codegen run id，工厂据此找到「本次」触发的运行（并发触发时不会认错）
+run-name: "桌面构建 ${{ inputs.run_id }}"
 
 on:
   workflow_dispatch:

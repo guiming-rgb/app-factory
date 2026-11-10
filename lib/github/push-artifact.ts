@@ -70,7 +70,8 @@ export async function pushDirectoryToGitHub(input: {
   commitMessage: string;
   description?: string;
 }): Promise<GitHubPushResult> {
-  const octokit = new Octokit({ auth: input.accessToken });
+  // 每个请求 30 秒超时，GitHub 卡住时不会一直挂着
+  const octokit = new Octokit({ auth: input.accessToken, request: { timeout: 30_000 } });
   const repoName = sanitizeRepoName(input.repoName);
   const branch = await ensureRepository(
     octokit,
@@ -91,20 +92,20 @@ export async function pushDirectoryToGitHub(input: {
     sha: string;
   }> = [];
 
-  for (const file of files) {
-    const content = await fs.readFile(file.fullPath, "base64");
-    const { data: blob } = await octokit.rest.git.createBlob({
-      owner: input.owner,
-      repo: repoName,
-      content,
-      encoding: "base64"
-    });
-    treeItems.push({
-      path: file.relativePath,
-      mode: "100644",
-      type: "blob",
-      sha: blob.sha
-    });
+  // 每批 8 个并行上传（以前逐个串行，文件多时很容易超时）
+  for (let index = 0; index < files.length; index += 8) {
+    const batch = files.slice(index, index + 8);
+    const blobs = await Promise.all(batch.map(async (file) => {
+      const content = await fs.readFile(file.fullPath, "base64");
+      const { data: blob } = await octokit.rest.git.createBlob({
+        owner: input.owner,
+        repo: repoName,
+        content,
+        encoding: "base64"
+      });
+      return { path: file.relativePath, mode: "100644" as const, type: "blob" as const, sha: blob.sha };
+    }));
+    treeItems.push(...blobs);
   }
 
   /** 提交前再读一次 HEAD，降低「三栈连推 / 连点推送」导致的 422 */
@@ -150,19 +151,15 @@ export async function pushDirectoryToGitHub(input: {
       const status = (err as { status?: number })?.status;
       const msg =
         err instanceof Error ? err.message : "updateRef failed";
+      // 422 是分支在这期间有了别的提交：不能强推覆盖别人的提交，让用户再推一次（会基于最新提交）
       if (status === 422) {
-        await octokit.rest.git.updateRef({
-          owner: input.owner,
-          repo: repoName,
-          ref: `heads/${branch}`,
-          sha: commit.sha,
-          force: true
-        });
-      } else {
         throw new Error(
-          `GitHub 分支更新失败（${branch}）：${msg}。可稍后点「再次推送」，或删除仓库后重推。`
+          `GitHub 分支 ${branch} 在推送期间有了新的提交，为避免覆盖没有推送。请再点一次「推送」。`
         );
       }
+      throw new Error(
+        `GitHub 分支更新失败（${branch}）：${msg}。可稍后点「再次推送」，或删除仓库后重推。`
+      );
     }
   } else {
     await octokit.rest.git.createRef({
