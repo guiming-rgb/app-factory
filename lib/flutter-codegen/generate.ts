@@ -16,6 +16,8 @@ import {
   pageWidgetRef,
   patchAppTitle,
   patchPubspecName,
+  patchWebIndexHtml,
+  patchWebManifestJson,
   resolveTabScreens
 } from "./dart-emit";
 import {
@@ -26,6 +28,7 @@ import {
   emitChartPage,
   emitChatPage,
   emitCheckoutPage,
+  emitCustomFeaturesDart,
   emitDashboardPage,
   emitEntityDetailPage,
   emitEntityFormPage,
@@ -322,10 +325,40 @@ class Env {
     "utf8"
   );
   await fs.writeFile(
+    path.join(appDir, "lib", "generated", "custom_features.dart"),
+    emitCustomFeaturesDart(),
+    "utf8"
+  );
+  await fs.writeFile(
     path.join(appDir, "lib", "generated", "app_menu.dart"),
     emitAppMenuDart(pageContext),
     "utf8"
   );
+
+  // 替换标准 Flutter Web 入口标题与描述（保证原样生成物可直接 flutter build web）
+  const webDescription = `${spec.displayName} — App 生产工厂生成`;
+  const webIndexPath = path.join(appDir, "web", "index.html");
+  try {
+    const rawHtml = await fs.readFile(webIndexPath, "utf8");
+    await fs.writeFile(
+      webIndexPath,
+      patchWebIndexHtml(rawHtml, spec.displayName, webDescription),
+      "utf8"
+    );
+  } catch {
+    /* 模板未含 web/index.html 时跳过 */
+  }
+  const webManifestPath = path.join(appDir, "web", "manifest.json");
+  try {
+    const rawManifest = await fs.readFile(webManifestPath, "utf8");
+    await fs.writeFile(
+      webManifestPath,
+      patchWebManifestJson(rawManifest, spec.displayName, webDescription),
+      "utf8"
+    );
+  } catch {
+    /* 模板未含 web/manifest.json 时跳过 */
+  }
 
   const { emitAppFlowTestDart } = await import("./emit-flow-test");
   await fs.writeFile(

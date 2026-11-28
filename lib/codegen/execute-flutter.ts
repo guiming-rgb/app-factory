@@ -117,6 +117,53 @@ export class FlutterExecutor extends BaseCodegenExecutor<FlutterGateResult> {
   }
 
   // ============================================================
+  // Flutter 特有：第 3 步差异化功能注入（默认关闭，需显式开关且具备编译器）
+  // ============================================================
+
+  async applyCustomFeatures(state: {
+    spec: AppSpec;
+    codegen: CodegenOutput;
+    runId: string;
+    projectId: string;
+  }): Promise<Record<string, unknown>> {
+    const {
+      isFeatureForgeEnabled,
+      runFlutterFeatureForge,
+      defaultFlutterForgeAnalyzer,
+    } = await import("@/lib/feature-forge");
+
+    if (!isFeatureForgeEnabled()) {
+      return {};
+    }
+
+    const report = await runFlutterFeatureForge({
+      appDir: state.codegen.outputDir,
+      spec: state.spec,
+      enabled: true,
+      analyzer: defaultFlutterForgeAnalyzer,
+    });
+
+    return {
+      featureForge: {
+        status: report.status,
+        ...(report.skipReason ? { skipReason: report.skipReason } : {}),
+        forgedCount: report.forgedCount,
+        droppedCount: report.droppedCount,
+        addedTables: report.addedTables,
+        items: report.items.map((item) => ({
+          sourceFlowId: item.sourceFlowId,
+          title: item.title,
+          status: item.status,
+          ...(item.featureId ? { featureId: item.featureId } : {}),
+          ...(item.routePath ? { routePath: item.routePath } : {}),
+          ...(item.repairRounds ? { repairRounds: item.repairRounds } : {}),
+          reason: item.reason,
+        })),
+      },
+    };
+  }
+
+  // ============================================================
   // Flutter 特有：auto-fix + AI-fix 循环
   // ============================================================
 

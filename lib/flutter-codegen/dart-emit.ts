@@ -187,6 +187,7 @@ import "../core/entity/entity_detail_view.dart";
 import "../core/entity/entity_form_view.dart";
 import "../core/entity/entity_list_view.dart";
 import "../core/entity/entity_schema.dart";
+import "../generated/custom_features.dart";
 ${[...imports].join("\n")}
 
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
@@ -223,6 +224,7 @@ ${destinations}
 ${branches.join("\n")}
         ],
       ),
+      ...buildCustomFeatureRoutes(),
 ${extraRoutes.join("\n")}
     ],
   );
@@ -232,6 +234,35 @@ ${extraRoutes.join("\n")}
 
 export function escapeDartString(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$");
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function patchWebIndexHtml(
+  content: string,
+  displayName: string,
+  description: string
+): string {
+  return content
+    .replaceAll("{{projectName}}", escapeHtml(displayName))
+    .replaceAll("{{description}}", escapeHtml(description));
+}
+
+export function patchWebManifestJson(
+  content: string,
+  displayName: string,
+  description: string
+): string {
+  const esc = (s: string) => JSON.stringify(s).slice(1, -1);
+  return content
+    .replaceAll("{{projectName}}", esc(displayName))
+    .replaceAll("{{description}}", esc(description));
 }
 
 export function patchAppTitle(content: string, displayName: string): string {

@@ -177,6 +177,21 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
 
   // ---- 钩子方法（子类可覆盖） ---- //
 
+  /**
+   * 差异化功能注入钩子（第 3 步 Feature Forge）：
+   * 默认空实现；子类覆盖后只对已生成的骨架目录做受控隔离区覆盖，不改 *-codegen 确定性。
+   */
+  async applyCustomFeatures(
+    _state: {
+      spec: AppSpec;
+      codegen: CodegenOutput;
+      runId: string;
+      projectId: string;
+    },
+  ): Promise<Record<string, unknown>> {
+    return {};
+  }
+
   /** 门禁前预处理：Flutter 覆盖实现 auto-fix + AI-fix 循环 */
   async beforeGate(
     _output: CodegenOutput,
@@ -247,8 +262,34 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
     try {
       await this.throwIfCancellationRequested(runId);
 
-      // Stage 5: SQL DDL（可选）
-      state.sqlArtifactPath = await this.generateSQL(runId, spec);
+      // Stage 4.5: 可选差异化功能覆盖（默认空实现；失败绝不阻塞骨架交付）
+      let forgeMeta: Record<string, unknown> = {};
+      try {
+        forgeMeta = await this.applyCustomFeatures({
+          spec,
+          codegen,
+          runId,
+          projectId,
+        });
+      } catch (forgeErr: unknown) {
+        console.warn(
+          `[BaseExecutor:${this.target}] applyCustomFeatures skipped:`,
+          forgeErr instanceof Error ? forgeErr.message : String(forgeErr),
+        );
+        forgeMeta = {
+          featureForge: {
+            status: "skipped",
+            reason:
+              forgeErr instanceof Error
+                ? forgeErr.message.slice(0, 300)
+                : String(forgeErr).slice(0, 300),
+          },
+        };
+      }
+      await this.throwIfCancellationRequested(runId);
+
+      // Stage 5: SQL DDL（优先复用已落盘含自定义表的迁移文件，保证 Storage 与 ZIP 一致）
+      state.sqlArtifactPath = await this.generateSQL(runId, spec, codegen.outputDir);
 
       // Stage 6: 门禁校验
       let gate = await this.runGate(codegen);
@@ -285,7 +326,10 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
       }
 
       // 钩子：平台特定后处理
-      const extraMeta = await this.afterPackaging(state);
+      const extraMeta = {
+        ...forgeMeta,
+        ...(await this.afterPackaging(state)),
+      };
       await this.throwIfCancellationRequested(runId);
 
       // Stage 9: 标记完成
@@ -397,13 +441,27 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
   private async generateSQL(
     runId: string,
     spec: AppSpec,
+    outputDir?: string,
   ): Promise<string | null> {
     try {
-      const { generateCreateTableDDL } = await import(
-        "@/lib/app-spec/generate-ddl"
-      );
-      const ddl = generateCreateTableDDL(spec);
-      const sqlBuffer = Buffer.from(ddl.fullSql, "utf8");
+      let fullSql: string | null = null;
+      if (outputDir) {
+        try {
+          fullSql = await fs.readFile(
+            path.join(outputDir, "supabase", "migrations", "001_create_tables.sql"),
+            "utf8",
+          );
+        } catch {
+          fullSql = null;
+        }
+      }
+      if (!fullSql) {
+        const { generateCreateTableDDL } = await import(
+          "@/lib/app-spec/generate-ddl"
+        );
+        fullSql = generateCreateTableDDL(spec).fullSql;
+      }
+      const sqlBuffer = Buffer.from(fullSql, "utf8");
       const { relativePath } = await writeArtifactFile(
         runId,
         "supabase_migration.sql",

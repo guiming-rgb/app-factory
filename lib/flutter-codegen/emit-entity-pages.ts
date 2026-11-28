@@ -412,14 +412,29 @@ function entryLiterals(context: Context, indent: string): string {
     .join("\n");
 }
 
-export function emitAppMenuDart(context: Context): string {
-  return `import "package:flutter/material.dart";
+export function emitCustomFeaturesDart(): string {
+  return `import "package:go_router/go_router.dart";
 
 import "../core/entity/entity_dashboard_view.dart";
 
+/// 差异化功能注册槽位（由 lib/feature-forge 按需覆写，未启用或全部降级时为空列表）
+List<RouteBase> buildCustomFeatureRoutes() => const <RouteBase>[];
+
+/// 首页总览与"我的"页共享的差异化功能入口
+const customFeatureEntries = <DashboardEntry>[];
+`;
+}
+
+export function emitAppMenuDart(context: Context): string {
+  const literals = entryLiterals(context, "  ");
+  return `import "package:flutter/material.dart";
+
+import "../core/entity/entity_dashboard_view.dart";
+import "custom_features.dart";
+
 /// 不在底部 Tab 上的功能入口，显示在"我的"页
 const appMenuEntries = <DashboardEntry>[
-${entryLiterals(context, "  ")}
+${literals ? `${literals}\n` : ""}  ...customFeatureEntries,
 ];
 
 /// 让菜单为空的 Spec 也能通过 import 检查
@@ -457,10 +472,11 @@ function dashboardMetrics(context: Context, screen: AppSpecScreen): string {
 export function emitDashboardPage(screen: AppSpecScreen, context: Context): string {
   const className = flutterPageClassName(screen);
   const recent = findEntity(context, screen.entity) ?? context.entities[0];
+  const literals = entryLiterals(context, "          ");
   return `import "package:flutter/material.dart";
 
 import "../../core/entity/entity_dashboard_view.dart";
-${screen.metrics?.length ? 'import "../../core/entity/entity_schema.dart";\n' : ""}
+${screen.metrics?.length ? 'import "../../core/entity/entity_schema.dart";\n' : ""}import "../custom_features.dart";
 
 class ${className} extends StatelessWidget {
   const ${className}({super.key});
@@ -473,7 +489,7 @@ class ${className} extends StatelessWidget {
 ${dashboardMetrics(context, screen)}
         ],
         entries: const [
-${entryLiterals(context, "          ")}
+${literals ? `${literals}\n` : ""}          ...customFeatureEntries,
         ],${recent ? `\n        recentTable: ${dartString(recent.table)},` : ""}
       );
 }
