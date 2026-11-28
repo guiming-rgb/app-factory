@@ -22,7 +22,7 @@ import {
   getPublishedSkillsByCodes
 } from "./skills/server";
 import {
-  deleteUsageLogsForProject,
+  archiveUsageLogsForProject,
   insertSkillInjectionLog,
   insertUsageLog
 } from "./usage-logs";
@@ -113,9 +113,11 @@ export async function prepareProjectWorkflow(
     throw new Error("项目状态已变更，请刷新后重试");
   }
 
-  // 抢到之后才清理旧的 agent_runs / usage_logs（仅失败或强制重新生成时）；清理失败把状态还原
+  // 抢到之后归档上一轮 usage_logs（保留真实 AI 花费记录，仅解除旧 agent_run_id 绑定）并清理旧 agent_runs；
+  // 任意一步失败都把项目状态还原
   if (project.status === "failed" || project.status === "completed") {
     try {
+      await archiveUsageLogsForProject(projectId);
       const { error: deleteError } = await getSupabaseAdmin()
         .from("agent_runs")
         .delete()
@@ -123,7 +125,6 @@ export async function prepareProjectWorkflow(
       if (deleteError) {
         throw new Error(`清理旧 Agent 记录失败：${deleteError.message}`);
       }
-      await deleteUsageLogsForProject(projectId);
     } catch (cleanupError) {
       await getSupabaseAdmin()
         .from("projects")

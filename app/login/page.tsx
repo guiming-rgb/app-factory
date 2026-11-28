@@ -10,11 +10,12 @@ import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 export default function LoginPage({
   searchParams,
 }: {
-  searchParams: { next?: string; sso?: string };
+  searchParams: { next?: string; sso?: string; error?: string };
 }) {
   const nextPath =
     searchParams.next?.startsWith('/') ? searchParams.next : '/projects';
   const ssoPending = searchParams.sso === 'pending';
+  const ssoFailed = searchParams.error === 'sso_failed';
 
   if (!isAuthEnabled()) {
     return (
@@ -34,7 +35,13 @@ export default function LoginPage({
     );
   }
 
-  return <LoginFormShell nextPath={nextPath} ssoPending={ssoPending} />;
+  return (
+    <LoginFormShell
+      nextPath={nextPath}
+      ssoPending={ssoPending}
+      ssoFailed={ssoFailed}
+    />
+  );
 }
 
 function AuthShell({ children }: { children: React.ReactNode }) {
@@ -48,37 +55,31 @@ function AuthShell({ children }: { children: React.ReactNode }) {
 function LoginFormShell({
   nextPath,
   ssoPending,
+  ssoFailed,
 }: {
   nextPath: string;
   ssoPending: boolean;
+  ssoFailed: boolean;
 }) {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [ssoLoading, setSsoLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(
+    ssoPending || ssoFailed
+      ? '企业 SSO 单点登录暂未开放，请使用邮箱或 Google / GitHub 登录'
+      : ''
+  );
 
   useEffect(() => {
     if (!ssoPending) return;
-    void (async () => {
-      try {
-        const res = await fetch('/api/enterprise/sso/exchange', {
-          method: 'POST',
-          credentials: 'include',
-        });
-        const data = (await res.json()) as { token?: string; error?: string };
-        if (!res.ok || !data.token) {
-          throw new Error(data.error || 'SSO 交换失败');
-        }
-        sessionStorage.setItem('enterprise_sso_token', data.token);
-        router.replace(nextPath);
-        router.refresh();
-      } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'SSO 登录失败');
-      }
-    })();
-  }, [ssoPending, nextPath, router]);
+    // 清理可能残留的 sso_exchange cookie，但不写入无法登录工厂的假令牌
+    void fetch('/api/enterprise/sso/exchange', {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => undefined);
+  }, [ssoPending]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

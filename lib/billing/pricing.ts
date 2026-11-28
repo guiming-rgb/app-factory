@@ -40,7 +40,7 @@ export const HARDCODED_PLANS: PricingPlan[] = [
   {
     id: "enterprise", name: "Enterprise", tier: "enterprise",
     priceMonthly: 49900, priceYearly: 499000,
-    features: ["不限项目数", "每月 500 次代码生成", "10GB 存储空间", "不限成员数", "SSO 单点登录", "白标定制", "SLA 保障", "专属技术支持"],
+    features: ["不限项目数", "每月 500 次代码生成", "10GB 存储空间", "不限成员数", "SSO 单点登录（按需开通）", "白标定制", "SLA 保障", "专属技术支持"],
     limits: { projects: -1, codegenPerMonth: 500, storageMB: 10240, members: -1 },
   },
 ];

@@ -91,7 +91,8 @@ export default async function ProjectPage({ params }: { params: { id: string } }
           <summary className="cursor-pointer font-medium text-ink-secondary">开发信息</summary>
           <div className="mt-3 space-y-3">
             <p>项目 ID：{project.id} · 当前构建：{APP_FEATURES.displayLabel}</p>
-            {usage && usage.llmCallCount > 0 && <p>LLM {usage.llmCallCount} 次 · {formatDurationMs(usage.totalDurationMs)} · {usage.totalTokens.toLocaleString()} Token</p>}
+            {usage && usage.llmCallCount > 0 && <p>本轮 LLM {usage.llmCallCount} 次 · {formatDurationMs(usage.totalDurationMs)} · {usage.totalTokens.toLocaleString()} Token</p>}
+            {usage && usage.archivedLlmCallCount > 0 && <p>累计真实消耗：{usage.allTimeLlmCallCount} 次 · {usage.allTimeTotalTokens.toLocaleString()} Token（含已归档重跑 {usage.archivedLlmCallCount} 次）</p>}
             {usage && usage.skillInjections.length > 0 && <p>技能注入记录：{usage.skillInjections.length} 条</p>}
             <ProjectMemoriesPanel projectId={project.id} />
           </div>

@@ -7,17 +7,16 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
-import { setSsoStateCookie } from "@/lib/enterprise/sso-cookie";
 import {
-  configureSSO,
   getSSOConfigSafe,
   disableSSO,
-  initiateSSOLogin,
-  type ConfigureSSOInput,
 } from "@/lib/enterprise/sso-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const ENTERPRISE_SSO_UNAVAILABLE =
+  "企业 SSO 单点登录暂未开放，请使用邮箱或 Google / GitHub 登录";
 
 /**
  * Require the caller to be an enterprise admin (workspace owner/admin).
@@ -75,7 +74,7 @@ export async function POST(req: NextRequest) {
       enable?: unknown;
     };
 
-    // Handle disable action
+    // Handle disable action（允许管理员停用已有历史配置）
     if (body.action === "disable" && body.workspaceId) {
       const wsId = String(body.workspaceId);
       const auth = await requireEnterpriseAdmin(wsId);
@@ -85,63 +84,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, enabled: false });
     }
 
-    // Configure
-    if (
-      !body.workspaceId ||
-      !body.provider ||
-      !body.metadataUrl ||
-      !body.domain
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "缺少必填字段: workspaceId, provider, metadataUrl, domain",
-        },
-        { status: 400 }
-      );
-    }
-
-    const workspaceId = String(body.workspaceId).trim();
-    const provider = String(body.provider).trim();
-    const metadataUrl = String(body.metadataUrl).trim();
-    const domain = String(body.domain).trim().toLowerCase();
-
-    if (!["saml", "oidc"].includes(provider)) {
-      return NextResponse.json(
-        { error: "provider 必须为 saml 或 oidc" },
-        { status: 400 }
-      );
-    }
-
-    if (!/^https?:\/\//i.test(metadataUrl)) {
-      return NextResponse.json(
-        { error: "metadataUrl 必须是完整 URL（以 http:// 或 https:// 开头）" },
-        { status: 400 }
-      );
-    }
-
-    if (!domain.includes(".")) {
-      return NextResponse.json(
-        { error: "domain 必须是有效的域名（如 example.com）" },
-        { status: 400 }
-      );
-    }
-
-    const auth = await requireEnterpriseAdmin(workspaceId);
-    if (!auth.ok) return auth.response;
-
-    const input: ConfigureSSOInput = {
-      provider: provider as "saml" | "oidc",
-      metadataUrl,
-      domain,
-    };
-
-    if (body.clientId) input.clientId = String(body.clientId);
-    if (body.clientSecret) input.clientSecret = String(body.clientSecret);
-
-    await configureSSO(workspaceId, input);
-
-    return NextResponse.json({ ok: true, enabled: true });
+    // 企业 SSO 尚未接入工厂登录态（Supabase Auth）且缺域名所有权校验，暂不开放配置与启用
+    return NextResponse.json(
+      { error: ENTERPRISE_SSO_UNAVAILABLE },
+      { status: 501 }
+    );
   } catch (e) {
     const message = e instanceof Error ? e.message : "配置 SSO 失败";
     console.error("[enterprise:sso] POST error:", message);
@@ -154,7 +101,7 @@ export async function POST(req: NextRequest) {
  *
  * Query params:
  *   workspaceId: string  (required)
- *   action?: "login" to generate a login redirect URL
+ *   action?: "login"（暂未开放，返回 501）
  */
 export async function GET(req: NextRequest) {
   try {
@@ -169,12 +116,12 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    // Initiate login: generates the IdP redirect URL
+    // 发起登录入口暂不开放，避免用户走完 IdP 后拿到无法登录工厂的令牌
     if (action === "login") {
-      const login = await initiateSSOLogin(workspaceId);
-      const response = NextResponse.json({ redirectUrl: login.url });
-      setSsoStateCookie(response, { state: login.state, nonce: login.nonce, workspaceId });
-      return response;
+      return NextResponse.json(
+        { error: ENTERPRISE_SSO_UNAVAILABLE },
+        { status: 501 }
+      );
     }
 
     const auth = await requireEnterpriseAdmin(workspaceId);

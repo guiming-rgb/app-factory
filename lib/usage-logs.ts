@@ -36,28 +36,44 @@ export type ProjectUsageSummary = {
     totalTokens: number;
   }>;
   skillInjections: SkillInjectionLogView[];
+  /** 已归档的历史重跑记录数与 Token（不随重新生成删除） */
+  archivedLlmCallCount: number;
+  archivedTotalTokens: number;
+  /** 项目全部代次累计真实调用数、耗时与 Token */
+  allTimeLlmCallCount: number;
+  allTimeTotalDurationMs: number;
+  allTimeTotalTokens: number;
 };
 
 function isUsageLogsTableMissing(message: string) {
   return /usage_logs|schema cache|relation.*does not exist/i.test(message);
 }
 
-export async function deleteUsageLogsForProject(projectId: string) {
+/**
+ * 重新生成前归档当前代次用量记录：仅解除与旧 agent_runs 的外键关联（agent_run_id 置空），
+ * 完整保留历史真实 AI 消耗与 metadata，供全局成本看板与财务核对使用。
+ */
+export async function archiveUsageLogsForProject(projectId: string) {
   const { error } = await getSupabaseAdmin()
     .from("usage_logs")
-    .delete()
-    .eq("project_id", projectId);
+    .update({ agent_run_id: null })
+    .eq("project_id", projectId)
+    .not("agent_run_id", "is", null);
 
   if (error) {
     if (isUsageLogsTableMissing(error.message)) {
-      console.warn("[deleteUsageLogsForProject] 表未就绪，跳过");
+      console.warn("[archiveUsageLogsForProject] 表未就绪，跳过");
       return;
     }
-    throw new Error(`清理用量记录失败：${error.message}`);
+    throw new Error(`归档用量记录失败：${error.message}`);
   }
 }
 
 export async function insertUsageLog(row: UsageLogInsert) {
+  const metadata = {
+    ...(row.metadata ?? {}),
+    ...(row.agentRunId ? { original_agent_run_id: row.agentRunId } : {})
+  };
   const { error } = await getSupabaseAdmin().from("usage_logs").insert({
     project_id: row.projectId,
     agent_run_id: row.agentRunId ?? null,
@@ -68,7 +84,7 @@ export async function insertUsageLog(row: UsageLogInsert) {
     completion_tokens: row.completionTokens ?? null,
     total_tokens: row.totalTokens ?? null,
     model_name: row.modelName ?? null,
-    metadata: row.metadata ?? {}
+    metadata
   });
 
   if (error) {
@@ -158,6 +174,7 @@ async function listSkillInjectionLogs(
     .select("id, agent_run_id, agent_code, metadata, created_at")
     .eq("project_id", projectId)
     .eq("event_type", "skill_injection")
+    .not("agent_run_id", "is", null)
     .order("created_at", { ascending: true });
 
   if (error) {
@@ -189,7 +206,7 @@ export async function getProjectUsageSummary(
   const { data, error } = await db
     .from("usage_logs")
     .select(
-      "agent_code, event_type, duration_ms, total_tokens, prompt_tokens, completion_tokens"
+      "agent_run_id, agent_code, event_type, duration_ms, total_tokens, prompt_tokens, completion_tokens"
     )
     .eq("project_id", projectId)
     .eq("event_type", "llm_call")
@@ -209,8 +226,13 @@ export async function getProjectUsageSummary(
     { agentCode: string; durationMs: number; totalTokens: number }
   >();
 
+  let llmCallCount = 0;
   let totalDurationMs = 0;
   let totalTokens = 0;
+  let archivedLlmCallCount = 0;
+  let archivedTotalTokens = 0;
+  let allTimeTotalDurationMs = 0;
+  let allTimeTotalTokens = 0;
 
   for (const row of rows) {
     const durationMs = row.duration_ms ?? 0;
@@ -218,6 +240,17 @@ export async function getProjectUsageSummary(
       row.total_tokens ??
       (row.prompt_tokens ?? 0) + (row.completion_tokens ?? 0);
 
+    allTimeTotalDurationMs += durationMs;
+    allTimeTotalTokens += tokens;
+
+    // agent_run_id 为空代表先前代次重跑已归档的历史消耗；非空为当前这一轮
+    if (!row.agent_run_id) {
+      archivedLlmCallCount += 1;
+      archivedTotalTokens += tokens;
+      continue;
+    }
+
+    llmCallCount += 1;
     totalDurationMs += durationMs;
     totalTokens += tokens;
 
@@ -233,10 +266,15 @@ export async function getProjectUsageSummary(
   }
 
   return {
-    llmCallCount: rows.length,
+    llmCallCount,
     totalDurationMs,
     totalTokens,
     byAgent: [...byAgentMap.values()],
-    skillInjections: await listSkillInjectionLogs(projectId, client)
+    skillInjections: await listSkillInjectionLogs(projectId, client),
+    archivedLlmCallCount,
+    archivedTotalTokens,
+    allTimeLlmCallCount: rows.length,
+    allTimeTotalDurationMs,
+    allTimeTotalTokens
   };
 }

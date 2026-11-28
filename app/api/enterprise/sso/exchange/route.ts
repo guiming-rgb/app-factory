@@ -1,24 +1,23 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  clearSsoExchangeCookie,
-  readSsoExchangeCookie,
-} from "@/lib/enterprise/sso-cookie";
+import { NextResponse } from "next/server";
+import { clearSsoExchangeCookie } from "@/lib/enterprise/sso-cookie";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const ENTERPRISE_SSO_UNAVAILABLE =
+  "企业 SSO 单点登录暂未开放，请使用邮箱或 Google / GitHub 登录";
+
 /**
  * POST /api/enterprise/sso/exchange
  *
- * 前端在 ?sso=pending 时调用，一次性换取 token 并清除 cookie。
+ * 企业 SSO 尚未接入工厂登录态（Supabase Auth），暂不开放。
+ * 无论是否存在历史 cookie，一律清除并明确返回 501，避免前端拿到无法登录工厂的无效令牌。
  */
-export async function POST(req: NextRequest) {
-  const token = readSsoExchangeCookie(req.cookies);
-  if (!token) {
-    return NextResponse.json({ error: "无待交换的 SSO 会话" }, { status: 401 });
-  }
-
-  const response = NextResponse.json({ ok: true, token });
+export async function POST() {
+  const response = NextResponse.json(
+    { error: ENTERPRISE_SSO_UNAVAILABLE },
+    { status: 501 }
+  );
   clearSsoExchangeCookie(response);
   return response;
 }

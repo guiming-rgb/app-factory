@@ -41,7 +41,7 @@ vi.mock("@/lib/supabase", () => ({
 }));
 vi.mock("@/lib/usage-logs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/usage-logs")>()),
-  deleteUsageLogsForProject: async () => { db.log.push("delete usage_logs"); }
+  archiveUsageLogsForProject: async () => { db.log.push("archive usage_logs"); }
 }));
 
 vi.mock("@/lib/auth/require-auth", () => ({
@@ -134,20 +134,22 @@ describe("one-click backend deploy", () => {
 });
 
 describe("regenerating a project report", () => {
-  it("claims the run before deleting the old records", async () => {
+  it("claims the run before archiving usage logs and deleting old agent_runs (never deleting usage_logs)", async () => {
     await prepareProjectWorkflow("p1", { forceRegenerate: true });
     const claim = db.log.findIndex((entry) => entry.startsWith("update projects") && entry.includes("status"));
+    const archive = db.log.indexOf("archive usage_logs");
     const cleanup = db.log.indexOf("delete agent_runs");
     expect(claim).toBeGreaterThanOrEqual(0);
-    expect(cleanup).toBeGreaterThan(claim);
-    expect(db.log).toContain("delete usage_logs");
+    expect(archive).toBeGreaterThan(claim);
+    expect(cleanup).toBeGreaterThan(archive);
+    expect(db.log).not.toContain("delete usage_logs");
   });
 
   it("keeps the old records when another request already took the run", async () => {
     db.claimCount = 0;
     await expect(prepareProjectWorkflow("p1", { forceRegenerate: true })).rejects.toThrow();
+    expect(db.log).not.toContain("archive usage_logs");
     expect(db.log).not.toContain("delete agent_runs");
-    expect(db.log).not.toContain("delete usage_logs");
   });
 });
 
