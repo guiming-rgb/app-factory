@@ -15,13 +15,21 @@ function resolveTokenEncryptionKey(): Buffer | null {
 
 /**
  * 若配置了 GITHUB_TOKEN_ENCRYPTION_KEY（或 APP_ENCRYPTION_KEY），使用 AES-256-GCM 透明加密落库；
- * 未配置密钥的开发/测试环境平滑兼容，不破坏既有单测。
+ * 生产环境（NODE_ENV === "production"）缺省密钥时 Fail-Closed 直接抛错拒绝明文写入；
+ * 非生产开发/测试环境平滑兼容，不破坏既有单测。
  */
 export function encryptGitHubAccessToken(plaintext: string): string {
   if (!plaintext) return plaintext;
   if (plaintext.startsWith(GITHUB_TOKEN_ENC_PREFIX)) return plaintext;
   const key = resolveTokenEncryptionKey();
-  if (!key) return plaintext;
+  if (!key) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error(
+        "生产环境必须配置 GITHUB_TOKEN_ENCRYPTION_KEY 或 APP_ENCRYPTION_KEY，拒绝明文写入 GitHub Token"
+      );
+    }
+    return plaintext;
+  }
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([

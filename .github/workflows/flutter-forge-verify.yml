@@ -50,17 +50,22 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/flutter-app /tmp/forge-report
           CANDIDATE_URL="$(python3 - <<'MASK_PY'
-          import json, os
+          import json, os, urllib.parse
           with open(os.environ["GITHUB_EVENT_PATH"], "r", encoding="utf-8") as f:
               ev = json.load(f)
-          url = str((ev.get("inputs") or {}).get("candidate_url") or "").strip()
-          if not url.startswith("https://"):
-              raise SystemExit("candidate_url 必须是 https 签名短链")
-          print(url)
+          raw_url = (ev.get("inputs") or {}).get("candidate_url")
+          if not isinstance(raw_url, str) or len(raw_url) == 0:
+              raise SystemExit("candidate_url 不能为空")
+          if any(ord(c) <= 0x20 or ord(c) == 0x7f for c in raw_url):
+              raise SystemExit("candidate_url 禁止包含空白、换行或控制字符")
+          parsed = urllib.parse.urlsplit(raw_url)
+          if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+              raise SystemExit("candidate_url 必须是合法 https 签名短链且禁止内嵌凭据")
+          print(raw_url)
           MASK_PY
           )"
           echo "::add-mask::$CANDIDATE_URL"
-          curl -fsSL --max-time 60 --max-filesize 20971520 "$CANDIDATE_URL" -o /tmp/candidate.zip
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 20971520 "$CANDIDATE_URL" -o /tmp/candidate.zip
 
       - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
@@ -147,7 +152,7 @@ jobs:
                       raise SystemExit(f"命中禁止构建/脚本文件: {norm}")
 
                   if len(parts) == 1:
-                      if base_lower not in allowed_root_files:
+                      if parts[0] not in allowed_root_files:
                           raise SystemExit(f"根目录文件不在白名单: {norm}")
                   else:
                       top = lower_parts[0]
@@ -168,6 +173,8 @@ jobs:
                       elif ext not in allowed_dir_exts[top]:
                           raise SystemExit(f"命中禁止构建/非白名单扩展名 ({top}): {norm}")
 
+                  if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                      raise SystemExit(f"ZIP 不支持的压缩算法: {norm} ({info.compress_type})")
                   if info.compress_type != zipfile.ZIP_STORED and info.file_size == 0 and info.compress_size > 2:
                       raise SystemExit(f"ZIP 伪造 0 字节头压缩炸弹，体积超限: {norm}")
 

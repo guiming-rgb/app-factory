@@ -107,30 +107,34 @@ jobs:
         env:
           SPEC_B64: ${{ inputs.spec_b64 }}
         run: |
+          set -euo pipefail
           if [ -n "$SPEC_B64" ]; then
             echo "$SPEC_B64" | base64 -d > /tmp/spec.json
           else
-            # 如果没有 spec，创建最小 spec 用于生成占位项目
-            cat > /tmp/spec.json << EOF
-            {
-              "specVersion": "0.1.0",
-              "appName": "${APP_NAME}",
-              "displayName": "${APP_NAME}",
-              "targets": {
-                "flutter": { "enabled": true, "platforms": ["ios", "android"], "formFactors": ["phone"] },
-                "wechatMiniProgram": { "enabled": false },
-                "harmony": { "enabled": false },
-                "backend": { "provider": "supabase" }
-              },
-              "screens": [
-                { "id": "home", "title": "首页", "type": "tabRoot" },
-                { "id": "profile", "title": "我的", "type": "placeholder" }
-              ],
-              "entities": [],
-              "navigation": { "tabs": ["home", "profile"] },
-              "metadata": { "category": "general" }
-            }
-            EOF
+            # 如果没有 spec，使用 node 安全序列化最小 spec（避免 Heredoc 缩进或引号破坏 JSON）
+            node -e '
+              const fs = require("fs");
+              const appName = process.env.APP_NAME || "app_factory_demo";
+              const spec = {
+                specVersion: "0.1.0",
+                appName,
+                displayName: appName,
+                targets: {
+                  flutter: { enabled: true, platforms: ["ios", "android"], formFactors: ["phone"] },
+                  wechatMiniProgram: { enabled: false },
+                  harmony: { enabled: false },
+                  backend: { provider: "supabase" },
+                },
+                screens: [
+                  { id: "home", title: "首页", type: "tabRoot" },
+                  { id: "profile", title: "我的", type: "placeholder" },
+                ],
+                entities: [],
+                navigation: { tabs: ["home", "profile"] },
+                metadata: { category: "general" },
+              };
+              fs.writeFileSync("/tmp/spec.json", JSON.stringify(spec, null, 2));
+            '
           fi
 
           # 生成 Flutter 项目
@@ -214,7 +218,7 @@ jobs:
           path: /tmp/store-assets
 
       - name: 安装 fastlane
-        run: gem install fastlane -NV
+        run: gem install fastlane -v 2.237.0 -NV
 
       # 仅提交时导入证书
       - name: 导入 iOS 证书与 Provisioning Profile
@@ -226,6 +230,8 @@ jobs:
           KEYCHAIN_PASSWORD: store-submit-${{ github.run_id }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/dist.p12 /tmp/profile.mobileprovision' EXIT
           echo "$IOS_CERT_BASE64" | base64 -d > /tmp/dist.p12
           security create-keychain -p "$KEYCHAIN_PASSWORD" /tmp/publish.keychain
           security default-keychain -s /tmp/publish.keychain
@@ -341,6 +347,12 @@ jobs:
               body: message
             }).catch(() => console.log('评论写入失败（可能非 PR 上下文）'));
 
+      - name: 清理 iOS 临时签名凭据
+        if: always()
+        run: |
+          security delete-keychain /tmp/publish.keychain 2>/dev/null || true
+          rm -f /tmp/dist.p12 /tmp/profile.mobileprovision /tmp/publish.keychain
+
   # ═══════════════════════════════════════════════════
   # Android 构建 + 提交
   # ═══════════════════════════════════════════════════
@@ -411,14 +423,12 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > /tmp/generated-app/android/app/upload-keystore.jks
-            cat > /tmp/generated-app/android/key.properties << EOF
-            storePassword=$KEYSTORE_PASSWORD
-            keyPassword=$KEY_PASSWORD
-            keyAlias=$KEY_ALIAS
-            storeFile=upload-keystore.jks
-            EOF
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
+              "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" \
+              > /tmp/generated-app/android/key.properties
             echo "✅ Android 签名密钥已导入"
           else
             echo "⚠ 未配置 Android 签名密钥，将使用 debug 签名"
@@ -449,13 +459,16 @@ jobs:
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/gplay-creds.json' EXIT
           AAB_PATH="/tmp/generated-app/build/app/outputs/bundle/release/app-release.aab"
           if [ ! -f "$AAB_PATH" ]; then
             echo "❌ AAB 文件不存在: $AAB_PATH"
             exit 1
           fi
 
-          gem install fastlane -NV
+          gem install fastlane -v 2.237.0 -NV
 
           TRACK="internal"
           RELEASE_STATUS="draft"
@@ -478,6 +491,11 @@ jobs:
             --version_name "$VERSION" || {
             echo "⚠ fastlane supply 结果非零"
           }
+
+      - name: 清理 Android 临时签名凭据
+        if: always()
+        run: |
+          rm -f /tmp/gplay-creds.json /tmp/generated-app/android/app/upload-keystore.jks /tmp/generated-app/android/key.properties
 
       - name: 评论提交状态
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1

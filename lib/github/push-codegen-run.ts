@@ -1,6 +1,7 @@
 import { readArtifactFile } from "@/lib/codegen/artifacts";
 import { getCodegenRun, updateCodegenRun } from "@/lib/codegen/runs";
 import { mergeCodegenRunMetadata } from "@/lib/codegen/merge-run-metadata";
+import { sanitizeRunMetadataForClient } from "@/lib/codegen/run-response";
 import { deriveCodegenRepoName } from "@/lib/github/repo-name";
 import {
   pushArtifactZipToGitHub,
@@ -78,6 +79,6 @@ export async function pushCodegenRunToGitHub(input: {
     runId: run.id,
     target: run.target,
     push,
-    metadata: mergedMetadata
+    metadata: sanitizeRunMetadataForClient(mergedMetadata) ?? {}
   };
 }

@@ -71,6 +71,7 @@ import {
   type ForgeStageStorageAdapter,
   type ForgedFeatureBundle,
 } from "@/lib/feature-forge";
+import { shouldExposePrivateGhaUrls } from "@/lib/github/desktop-gha-config";
 import {
   createDefaultForgeGhaClient,
   extractFailingFeatureIdsFromMachineAnalyze,
@@ -1610,7 +1611,7 @@ export async function runFlutterAsyncPipeline(input: {
         if (existingRound?.workflowRunId) {
           return {
             workflowRunId: existingRound.workflowRunId,
-            htmlUrl: existingRound.htmlUrl ?? "",
+            htmlUrl: shouldExposePrivateGhaUrls() ? (existingRound.htmlUrl ?? "") : "",
             reused: true,
           };
         }
@@ -1641,6 +1642,7 @@ export async function runFlutterAsyncPipeline(input: {
           buildWeb,
         });
 
+        const exposePrivateUrls = shouldExposePrivateGhaUrls();
         await mergeCodegenRunNestedMetadata(runId, "forgeRemoteGha", {
           currentRound: round,
           rounds: {
@@ -1650,7 +1652,7 @@ export async function runFlutterAsyncPipeline(input: {
             [String(round)]: {
               round,
               workflowRunId: trig.workflowRunId,
-              htmlUrl: trig.htmlUrl,
+              ...(exposePrivateUrls && trig.htmlUrl ? { htmlUrl: trig.htmlUrl } : {}),
               status: "queued",
               dispatchedAt: new Date().toISOString(),
             } satisfies RemoteRoundRecord,
@@ -1664,7 +1666,7 @@ export async function runFlutterAsyncPipeline(input: {
         });
         return {
           workflowRunId: trig.workflowRunId,
-          htmlUrl: trig.htmlUrl,
+          htmlUrl: exposePrivateUrls ? trig.htmlUrl : "",
           reused: false,
         };
       });
@@ -1681,14 +1683,30 @@ export async function runFlutterAsyncPipeline(input: {
               | { rounds?: Record<string, RemoteRoundRecord> }
               | undefined)?.rounds ?? {});
           const done = state.status === "completed";
+          const exposePrivateUrls = shouldExposePrivateGhaUrls();
+          const prevRound = prevRounds[String(round)];
+          const prevRoundBase: RemoteRoundRecord = prevRound
+            ? {
+                round: prevRound.round,
+                ...(prevRound.workflowRunId !== undefined
+                  ? { workflowRunId: prevRound.workflowRunId }
+                  : {}),
+                status: prevRound.status,
+                ...(prevRound.dispatchedAt ? { dispatchedAt: prevRound.dispatchedAt } : {}),
+                ...(prevRound.completedAt ? { completedAt: prevRound.completedAt } : {}),
+              }
+            : { round, status: "running" };
+          const resolvedHtmlUrl = state.htmlUrl || dispatched.htmlUrl;
           await mergeCodegenRunNestedMetadata(runId, "forgeRemoteGha", {
             currentRound: round,
             rounds: {
               ...prevRounds,
               [String(round)]: {
-                ...(prevRounds[String(round)] ?? { round }),
+                ...prevRoundBase,
                 workflowRunId: dispatched.workflowRunId,
-                htmlUrl: state.htmlUrl || dispatched.htmlUrl,
+                ...(exposePrivateUrls && resolvedHtmlUrl
+                  ? { htmlUrl: resolvedHtmlUrl }
+                  : {}),
                 status: done
                   ? state.conclusion === "success"
                     ? "completed"

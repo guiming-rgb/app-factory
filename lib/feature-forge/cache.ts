@@ -6,7 +6,7 @@ import type { FeatureForgePlan, ForgedFeatureBundle } from "./types";
 /** 缓存载体 JSON 结构版本 */
 export const FORGE_SCHEMA_VERSION = "2026-11-28.1";
 /** 安全守卫规则版本（每次收紧 security-guard.ts 必须递增） */
-export const FORGE_SECURITY_VERSION = "2026-11-29.s3";
+export const FORGE_SECURITY_VERSION = "2026-11-29.s3r2";
 /** Planner / Generator 提示词契约版本 */
 export const FORGE_PROMPT_VERSION = "2026-11-28.1";
 /** Flutter 模板插槽（custom_features.dart + AppRepository）版本 */

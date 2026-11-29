@@ -5,6 +5,7 @@ import { isAuthEnabled } from "@/lib/auth-config";
 import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
+import { sanitizeRunMetadataForClient } from "@/lib/codegen/run-response";
 import { isGitHubPushConfigured } from "@/lib/github/push-token";
 import { pushCodegenRunToGitHub } from "@/lib/github/push-codegen-run";
 
@@ -63,7 +64,7 @@ export async function POST(
     return NextResponse.json({
       ok: true,
       push: result.push,
-      metadata: result.metadata
+      metadata: sanitizeRunMetadataForClient(result.metadata) ?? {}
     });
   } catch (err: unknown) {
     const code = (err as Error & { code?: string })?.code;

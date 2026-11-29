@@ -132,10 +132,11 @@ jobs:
         if: inputs.submit_to_store == true
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          FLUTTER_WEB_VERCEL_PROJECT_ID: ${{ secrets.FLUTTER_WEB_VERCEL_PROJECT_ID }}
         run: |
           set -euo pipefail
           test -n "$VERCEL_TOKEN"
+          test -n "$FLUTTER_WEB_VERCEL_PROJECT_ID"
           npx tsx -e "import { deployFlutterWebToVercel } from './lib/codegen/upload-web-preview'; const result = await deployFlutterWebToVercel('/tmp/flutter-app/build/web', process.env.APP_NAME!); if ('error' in result) throw new Error(result.error); console.log(result.url);"
 
   # ── Flutter iOS ──────────────────────────────
@@ -185,6 +186,8 @@ jobs:
           KEYCHAIN_PASSWORD: publish-temp-${{ github.run_id }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/dist.p12 /tmp/profile.mobileprovision' EXIT
           # 解码证书
           echo "$IOS_CERT_BASE64" | base64 -d > /tmp/dist.p12
           # 创建临时 keychain
@@ -274,6 +277,12 @@ jobs:
               body: message
             }).catch(() => {});
 
+      - name: 清理 iOS 临时签名凭据
+        if: always()
+        run: |
+          security delete-keychain /tmp/publish.keychain 2>/dev/null || true
+          rm -f /tmp/dist.p12 /tmp/profile.mobileprovision /tmp/publish.keychain
+
   # ── Flutter Android ──────────────────────────
   flutter-android:
     name: Flutter Android 构建 + 发布
@@ -319,14 +328,12 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
           echo "$KEYSTORE_BASE64" | base64 -d > /tmp/flutter-app/android/app/upload-keystore.jks
           # 生成 key.properties
-          cat > /tmp/flutter-app/android/key.properties <<EOF
-          storePassword=$KEYSTORE_PASSWORD
-          keyPassword=$KEY_PASSWORD
-          keyAlias=$KEY_ALIAS
-          storeFile=upload-keystore.jks
-          EOF
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" \
+            > /tmp/flutter-app/android/key.properties
           echo "✅ Android keystore 已导入"
 
       - name: 构建 Flutter Android（Release APK + AAB）
@@ -359,6 +366,9 @@ jobs:
         env:
           SUPPLY_JSON_KEY_DATA: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/gplay-creds.json' EXIT
           gem install fastlane -v 2.237.0 -NV
           cd /tmp/flutter-app/android
           echo "$SUPPLY_JSON_KEY_DATA" > /tmp/gplay-creds.json
@@ -372,6 +382,11 @@ jobs:
             --track "production" \
             --version_code "$BUILD_NUMBER" \
             --version_name "$VERSION"
+
+      - name: 清理 Android 临时签名凭据
+        if: always()
+        run: |
+          rm -f /tmp/gplay-creds.json /tmp/flutter-app/android/app/upload-keystore.jks /tmp/flutter-app/android/key.properties
 
       - name: 评论发布状态
         uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
@@ -442,6 +457,8 @@ jobs:
           WECHAT_PRIVATE_KEY: ${{ secrets.WECHAT_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/wechat-private.key' EXIT
           npm install --no-save miniprogram-ci@2.1.31
           node -e "require('fs').writeFileSync('/tmp/wechat-private.key', process.env.WECHAT_PRIVATE_KEY.replace(/\\\\n/g, '\\n'), { mode: 0o600 })"
           npx tsx -e "

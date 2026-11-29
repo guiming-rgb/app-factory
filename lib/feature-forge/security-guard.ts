@@ -228,6 +228,14 @@ const FORBIDDEN_SNIPPET_PATTERNS: Array<{ re: RegExp; label: string }> = [
     re: /\bImage\s*\.\s*network\b|\bNetworkImage\b/,
     label: "禁止直接加载外部网络图片 (Image.network / NetworkImage)",
   },
+  {
+    re: /\bUri\s*\.\s*(?:http|https)\s*\(/,
+    label: "禁止使用 Uri.http / Uri.https 构造外联地址",
+  },
+  {
+    re: /\bpragma\s*\(/,
+    label: "禁止使用 pragma 编译器指令构造",
+  },
   { re: /\bsk-proj-[a-zA-Z0-9_-]{20,}\b/, label: "检测到疑似硬编码 API 密钥 (sk-proj-*)" },
   { re: /\bsk-[a-zA-Z0-9]{20,}\b/, label: "检测到疑似硬编码 API 密钥 (sk-*)" },
   { re: /\bsk_(?:live|test)_[a-zA-Z0-9]{16,}\b/, label: "检测到疑似硬编码 Stripe 密钥 (sk_live_/sk_test_)" },
@@ -290,7 +298,64 @@ function decodeDartStringEscapes(rawValue: string, isRaw: boolean): string {
   );
 }
 
-/** 还原相邻字符串字面量与 '+' 拼接及转义序列，防止拆分字符串绕过密钥/URL/占位文案扫描 */
+/** 尝试将常量字符串插值块 `{ "a" + "b" }` 或嵌套常量插值展平为字面量文本，防止 `"sk-${"proj-"}..."` 拆分绕过 */
+function tryFlattenConstInterpBlock(
+  tokens: DartToken[],
+  openBraceIdx: number
+): { text: string; nextIdx: number } | null {
+  const openTok = tokens[openBraceIdx];
+  if (
+    !openTok ||
+    openTok.kind !== "punct" ||
+    openTok.text !== "{" ||
+    openTok.interp !== "open"
+  ) {
+    return null;
+  }
+  let k = openBraceIdx + 1;
+  let inner = "";
+  let sawString = false;
+  let parenDepth = 0;
+  while (k < tokens.length) {
+    const t = tokens[k]!;
+    if (t.kind === "punct" && t.text === "}" && t.interp === "close") {
+      return sawString && parenDepth === 0 ? { text: inner, nextIdx: k + 1 } : null;
+    }
+    if (t.kind === "string") {
+      inner += decodeDartStringEscapes(t.value, t.raw);
+      sawString = true;
+      k++;
+      continue;
+    }
+    if (t.kind === "punct" && t.text === "{" && t.interp === "open") {
+      const nested = tryFlattenConstInterpBlock(tokens, k);
+      if (!nested) return null;
+      inner += nested.text;
+      sawString = true;
+      k = nested.nextIdx;
+      continue;
+    }
+    if (t.kind === "punct" && t.text === "+") {
+      k++;
+      continue;
+    }
+    if (t.kind === "punct" && t.text === "(") {
+      parenDepth++;
+      k++;
+      continue;
+    }
+    if (t.kind === "punct" && t.text === ")") {
+      if (parenDepth === 0) return null;
+      parenDepth--;
+      k++;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+/** 还原相邻字符串字面量、'+' 拼接、常量 `${...}` 插值与转义序列，防止拆分字符串绕过密钥/URL/占位文案扫描 */
 function findForbiddenStringLiterals(
   relativePath: string,
   tokens: DartToken[]
@@ -316,6 +381,16 @@ function findForbiddenStringLiterals(
         concatCount++;
         j++;
         continue;
+      }
+      if (next.kind === "punct" && next.text === "{" && next.interp === "open") {
+        const flattened = tryFlattenConstInterpBlock(tokens, j);
+        if (flattened) {
+          acc += flattened.text;
+          concatCount++;
+          j = flattened.nextIdx;
+          continue;
+        }
+        break;
       }
       if (
         next.kind === "punct" &&
@@ -378,7 +453,7 @@ type DartToken =
       hasInterpolation: boolean;
       line: number;
     }
-  | { kind: "punct"; text: string; line: number };
+  | { kind: "punct"; text: string; line: number; interp?: "open" | "close" };
 
 type DartLexResult = {
   tokens: DartToken[];
@@ -400,9 +475,9 @@ type InterpStringFrame = {
   braceDepth: number;
   startLine: number;
   startIdx: number;
-  value: string;
+  segmentStartLine: number;
+  segmentValue: string;
   hasInterpolation: boolean;
-  emittedStart: boolean;
 };
 
 const MAX_INTERP_NESTING = 32;
@@ -472,7 +547,7 @@ export function lexDartSource(content: string): DartLexResult {
 
       if (!isRaw && ch === "\\") {
         outChars.push(ch);
-        frame.value += ch;
+        frame.segmentValue += ch;
         i++;
         if (i < n) {
           const nextCh = src[i]!;
@@ -485,7 +560,7 @@ export function lexDartSource(content: string): DartLexResult {
           }
           if (nextCh === "\n") line++;
           outChars.push(nextCh);
-          frame.value += nextCh;
+          frame.segmentValue += nextCh;
           i++;
         }
         continue;
@@ -504,20 +579,17 @@ export function lexDartSource(content: string): DartLexResult {
             break;
           }
           outChars.push("$", "{");
-          frame.value += "${";
           i += 2;
-          if (!frame.emittedStart) {
-            tokens.push({
-              kind: "string",
-              value: frame.value,
-              raw: false,
-              triple: isTriple,
-              hasInterpolation: true,
-              line: frame.startLine,
-            });
-            frame.emittedStart = true;
-          }
-          tokens.push({ kind: "punct", text: "{", line });
+          tokens.push({
+            kind: "string",
+            value: frame.segmentValue,
+            raw: false,
+            triple: isTriple,
+            hasInterpolation: true,
+            line: frame.segmentStartLine,
+          });
+          frame.segmentValue = "";
+          tokens.push({ kind: "punct", text: "{", line, interp: "open" });
           frame.braceDepth = 0;
           interpStack.push(frame);
           return;
@@ -526,7 +598,7 @@ export function lexDartSource(content: string): DartLexResult {
 
       if (ch === "\n") line++;
       outChars.push(ch);
-      frame.value += ch;
+      frame.segmentValue += ch;
       i++;
     }
 
@@ -536,16 +608,14 @@ export function lexDartSource(content: string): DartLexResult {
       );
     }
 
-    if (!frame.emittedStart) {
-      tokens.push({
-        kind: "string",
-        value: frame.value,
-        raw: isRaw,
-        triple: isTriple,
-        hasInterpolation: frame.hasInterpolation,
-        line: frame.startLine,
-      });
-    }
+    tokens.push({
+      kind: "string",
+      value: frame.segmentValue,
+      raw: isRaw,
+      triple: isTriple,
+      hasInterpolation: frame.hasInterpolation,
+      line: frame.segmentStartLine,
+    });
   };
 
   const openString = (isRaw: boolean): void => {
@@ -569,9 +639,9 @@ export function lexDartSource(content: string): DartLexResult {
         braceDepth: 0,
         startLine,
         startIdx,
-        value: "",
+        segmentStartLine: startLine,
+        segmentValue: "",
         hasInterpolation: false,
-        emittedStart: false,
       },
       isRaw
     );
@@ -683,11 +753,12 @@ export function lexDartSource(content: string): DartLexResult {
           i++;
           continue;
         }
-        // 插值表达式闭合：弹出外层引号帧并继续扫描剩余字符串字面量
+        // 插值表达式闭合：弹出外层引号帧并继续扫描剩余字符串分段字面量
         interpStack.pop();
         outChars.push(ch);
-        top.value += "}";
-        tokens.push({ kind: "punct", text: ch, line });
+        tokens.push({ kind: "punct", text: ch, line, interp: "close" });
+        top.segmentStartLine = line;
+        top.segmentValue = "";
         i++;
         scanStringBody(top, false);
         continue;

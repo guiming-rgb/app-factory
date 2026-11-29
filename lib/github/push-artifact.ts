@@ -87,6 +87,43 @@ export async function pushDirectoryToGitHub(input: {
     throw new Error("ZIP 解压后没有可推送的文件");
   }
 
+  // 先检查分支 HEAD：若仓库已存在但为 0-commit 空仓，直接调 git.createBlob 会撞 409 Git Repository is empty；
+  // 必须先通过 Contents API 写入首个文件初始化仓库提交历史，再进入后续 Git Data API 批量提交。
+  let parentSha = await getBranchHeadSha(
+    octokit,
+    input.owner,
+    repoName,
+    branch
+  );
+  if (existed && !parentSha) {
+    const seedFile = files[0]!;
+    const seedContent = await fs.readFile(seedFile.fullPath, "base64");
+    try {
+      const { data: created } = await octokit.rest.repos.createOrUpdateFileContents({
+        owner: input.owner,
+        repo: repoName,
+        path: seedFile.relativePath,
+        message: "Initialize empty repository",
+        content: seedContent,
+        branch
+      });
+      parentSha =
+        created.commit?.sha ??
+        (await getBranchHeadSha(octokit, input.owner, repoName, branch));
+    } catch (initErr: unknown) {
+      const racedHead = await getBranchHeadSha(
+        octokit,
+        input.owner,
+        repoName,
+        branch
+      );
+      if (!racedHead) {
+        throw initErr;
+      }
+      parentSha = racedHead;
+    }
+  }
+
   const treeItems: Array<{
     path: string;
     mode: "100644";
@@ -110,13 +147,17 @@ export async function pushDirectoryToGitHub(input: {
     treeItems.push(...blobs);
   }
 
-  /** 提交前再读一次 HEAD，降低「三栈连推 / 连点推送」导致的 422 */
-  const parentSha = await getBranchHeadSha(
+  /** 构建 base_tree 前再读一次 HEAD，随后 createCommit.parents 必须严格锁定为此同一 parentSha，
+   * 禁止在 createTree 之后再改换 parents（否则并发新提交会被旧 base_tree 静默回滚并绕过 422 保护）。 */
+  const latestHeadSha = await getBranchHeadSha(
     octokit,
     input.owner,
     repoName,
     branch
   );
+  if (latestHeadSha) {
+    parentSha = latestHeadSha;
+  }
 
   // 推送同名既有仓库时默认继承原默认分支最新 commit 的 base_tree，防止无 base_tree 静默清空用户已有文件
   let baseTreeSha: string | undefined;
@@ -136,23 +177,15 @@ export async function pushDirectoryToGitHub(input: {
     tree: treeItems
   });
 
-  const headBeforeCommit = await getBranchHeadSha(
-    octokit,
-    input.owner,
-    repoName,
-    branch
-  );
-  const parentForCommit = headBeforeCommit ?? parentSha;
-
   const { data: commit } = await octokit.rest.git.createCommit({
     owner: input.owner,
     repo: repoName,
     message: input.commitMessage,
     tree: tree.sha,
-    parents: parentForCommit ? [parentForCommit] : []
+    parents: parentSha ? [parentSha] : []
   });
 
-  if (parentForCommit) {
+  if (parentSha) {
     try {
       await octokit.rest.git.updateRef({
         owner: input.owner,

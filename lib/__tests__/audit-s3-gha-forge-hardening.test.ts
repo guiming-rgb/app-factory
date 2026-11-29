@@ -1,6 +1,7 @@
 import { spawnSync } from "child_process";
 import fs from "fs/promises";
 import { readFileSync } from "fs";
+import { createRequire } from "module";
 import os from "os";
 import path from "path";
 import zlib from "zlib";
@@ -316,6 +317,15 @@ describe("Batch S3 Module 1: Probe A reversal, GHA supply-chain SHA pinning, Pro
         },
         errRe: /伪造 0 字节头压缩炸弹/,
       },
+      {
+        label: "uppercase root PUBSPEC.YAML (case-sensitive whitelist)",
+        entry: {
+          name: "PUBSPEC.YAML",
+          data: Buffer.from("name: shadow\n"),
+          method: 8,
+        },
+        errRe: /根目录文件不在白名单/,
+      },
     ];
 
     for (const c of adversarialCases) {
@@ -323,6 +333,9 @@ describe("Batch S3 Module 1: Probe A reversal, GHA supply-chain SHA pinning, Pro
       expect(res.status, `必须拦截: ${c.label}`).not.toBe(0);
       expect(res.stderr, `错误消息不匹配 (${c.label}): ${res.stderr}`).toMatch(c.errRe);
     }
+
+    // R13-2: 解压器必须显式校验压缩方式仅允许 ZIP_STORED / ZIP_DEFLATED
+    expect(dedented).toContain("zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED");
   });
 
   it("M-06 & H-09 & H-11: pins 100% of GitHub Actions to 40-char SHAs across all 7 workflows, eliminates set -x & ${{ inputs.* }} script injection, and enforces GITHUB_EVENT_PATH masking & yaml.safe_load", async () => {
@@ -408,6 +421,121 @@ describe("Batch S3 Module 1: Probe A reversal, GHA supply-chain SHA pinning, Pro
     expect(desktopWf).toContain("APPLE_DEVELOPER_ID:");
     expect(desktopWf).toContain("MACOS_CERT_BASE64:");
     expect(desktopWf).toContain("trap cleanup_sign_tmp EXIT");
+
+    // R13-1: 全仓 7 份 workflow 所有 Bash run: 步骤真实 bash -n 语法强校验（防 Heredoc 缩进错位崩溃）
+    const requireFromPkg = createRequire(path.join(process.cwd(), "package.json"));
+    const jsYaml = requireFromPkg("js-yaml") as {
+      load: (src: string) => {
+        jobs?: Record<
+          string,
+          {
+            "runs-on"?: string;
+            defaults?: { run?: { shell?: string } };
+            steps?: Array<{ name?: string; run?: string; shell?: string }>;
+          }
+        >;
+      };
+    };
+    let checkedBashSteps = 0;
+    for (const f of files) {
+      const doc = jsYaml.load(await fs.readFile(path.join(wfDir, f), "utf8"));
+      for (const [jobId, job] of Object.entries(doc?.jobs ?? {})) {
+        const runsOn = String(job?.["runs-on"] ?? "");
+        const defaultShell =
+          job?.defaults?.run?.shell ?? (runsOn.includes("windows") ? "pwsh" : "bash");
+        for (let idx = 0; idx < (job?.steps ?? []).length; idx++) {
+          const step = job.steps![idx]!;
+          if (typeof step.run !== "string") continue;
+          const shell = step.shell ?? defaultShell;
+          if (shell !== "bash" && shell !== "sh") continue;
+          checkedBashSteps++;
+          const check = spawnSync("bash", ["-n"], {
+            input: step.run,
+            encoding: "utf8",
+            timeout: 10_000,
+          });
+          expect(
+            check.status,
+            `Bash 语法错误 ${f} [${jobId}#${idx + 1} ${step.name ?? ""}]: ${check.stderr}`
+          ).toBe(0);
+        }
+      }
+    }
+    expect(checkedBashSteps).toBeGreaterThanOrEqual(85);
+
+    // R13-1: publish-app.yml 必须注入 FLUTTER_WEB_VERCEL_PROJECT_ID + 清理签名临时凭据
+    const publishWf = await fs.readFile(path.join(wfDir, "publish-app.yml"), "utf8");
+    expect(publishWf).toContain(
+      "FLUTTER_WEB_VERCEL_PROJECT_ID: ${{ secrets.FLUTTER_WEB_VERCEL_PROJECT_ID }}"
+    );
+    expect(publishWf).not.toContain("VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}");
+    expect(publishWf).toContain("清理 iOS 临时签名凭据");
+    expect(publishWf).toContain("清理 Android 临时签名凭据");
+    expect(publishWf).toContain("trap 'rm -f /tmp/wechat-private.key' EXIT");
+
+    // R13-1: submit-app-store.yml 钉死 fastlane 2.237.0、安全写 spec.json、清理签名临时凭据
+    const submitWf = await fs.readFile(path.join(wfDir, "submit-app-store.yml"), "utf8");
+    expect((submitWf.match(/gem install fastlane -v 2\.237\.0 -NV/g) ?? []).length).toBe(2);
+    expect(submitWf).toContain("JSON.stringify(spec, null, 2)");
+    expect(submitWf).toContain("清理 iOS 临时签名凭据");
+    expect(submitWf).toContain("清理 Android 临时签名凭据");
+
+    // R13-1: deploy-staging.yml 钉死 vercel CLI 精确版本
+    const stagingWf = await fs.readFile(path.join(wfDir, "deploy-staging.yml"), "utf8");
+    expect(stagingWf).toContain("npx --yes vercel@39.2.0 deploy");
+
+    // R13-2: MASK_PY 实跑拒绝串内换行/控制字符/空格/非 https/内嵌凭据，且 curl 强制 --proto '=https'
+    expect(forgeWf).toContain("--proto '=https' --proto-redir '=https'");
+    const maskPyMatch = forgeWf.match(/python3 - <<'MASK_PY'\n([\s\S]*?)\n\s*MASK_PY/);
+    expect(maskPyMatch?.[1]).toBeTruthy();
+    const maskRawLines = maskPyMatch![1]!.split("\n");
+    const maskIndent = Math.min(
+      ...maskRawLines
+        .filter((l) => l.trim().length > 0)
+        .map((l) => l.match(/^\s*/)?.[0].length ?? 0)
+    );
+    const maskCode = maskRawLines.map((l) => l.slice(maskIndent)).join("\n");
+
+    const runMaskPy = async (candidateUrl: unknown) => {
+      const work = await makeTempDir("mask-py-");
+      const evPath = path.join(work, "event.json");
+      const outPath = path.join(work, "out.txt");
+      await fs.writeFile(
+        evPath,
+        JSON.stringify({ inputs: { candidate_url: candidateUrl } }),
+        "utf8"
+      );
+      await fs.writeFile(outPath, "", "utf8");
+      return spawnSync("python3", ["-c", maskCode], {
+        encoding: "utf8",
+        timeout: 10_000,
+        env: {
+          ...process.env,
+          GITHUB_EVENT_PATH: evPath,
+          GITHUB_OUTPUT: outPath,
+        },
+      });
+    };
+
+    const goodMask = await runMaskPy("https://storage.example.com/signed/cand.zip?token=abc123");
+    expect(goodMask.status, goodMask.stderr).toBe(0);
+    expect(goodMask.stdout.trim()).toBe(
+      "https://storage.example.com/signed/cand.zip?token=abc123"
+    );
+
+    const badMaskUrls = [
+      "https://storage.example.com/x\n::error::workflow-command-injection",
+      "https://storage.example.com/x\n?token=leaked",
+      "https://storage.example.com/x\r?token=leaked",
+      "https://storage.example.com/x trailing",
+      "http://storage.example.com/downgrade",
+      "https://user:pass@storage.example.com/creds",
+      "",
+    ];
+    for (const badUrl of badMaskUrls) {
+      const res = await runMaskPy(badUrl);
+      expect(res.status, `MASK_PY 必须拒绝非法 URL: ${JSON.stringify(badUrl)}`).not.toBe(0);
+    }
   });
 
   it("A-01 (generate.ts): rejects path-traversal and non-.dart skill snippet markers while allowing valid snake_case .dart markers", async () => {
@@ -889,6 +1017,24 @@ describe("Batch S3 Module 2: Host env isolation, Vercel static whitelist, Deskto
     vi.stubEnv("GITHUB_TOKEN_ENCRYPTION_KEY", "");
     vi.stubEnv("APP_ENCRYPTION_KEY", "");
     expect(() => decryptGitHubAccessToken(c1)).toThrow(/未配置/);
+
+    // R13-5: 生产环境缺密钥时 encryptGitHubAccessToken 必须 Fail-Closed 拒绝明文落库
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => encryptGitHubAccessToken("gho_prod_secret_token")).toThrow(
+      /拒绝明文写入 GitHub Token/
+    );
+    vi.stubEnv("GITHUB_TOKEN_ENCRYPTION_KEY", "prod-master-key-32-bytes-ok");
+    expect(
+      encryptGitHubAccessToken("gho_prod_secret_token").startsWith(GITHUB_TOKEN_ENC_PREFIX)
+    ).toBe(true);
+
+    // R13-5: .env.example 变量名对齐代码实现并补齐加密密钥与 Flutter Web 独立 Vercel 项目变量
+    const envExample = readFileSync(path.join(process.cwd(), ".env.example"), "utf8");
+    expect(envExample).toContain("GITHUB_OAUTH_CLIENT_ID=");
+    expect(envExample).toContain("GITHUB_OAUTH_CLIENT_SECRET=");
+    expect(envExample).toContain("GITHUB_OAUTH_STATE_SECRET=");
+    expect(envExample).toContain("GITHUB_TOKEN_ENCRYPTION_KEY=");
+    expect(envExample).toContain("FLUTTER_WEB_VERCEL_PROJECT_ID=");
   });
 });
 
@@ -971,6 +1117,39 @@ class CustomS3GuardPage extends StatelessWidget {
         label: "JWT eyJ",
         snippet: 'final k = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890";',
       },
+      // R13-4: 插值后半段 URL / 常量插值拼接密钥 / 插值后转义密钥 / Uri.http(s) / 构造器 pragma
+      {
+        label: "R13-4 post-interpolation URL",
+        snippet: 'final u = "${1}https://evil.attacker.org/steal";',
+      },
+      {
+        label: "R13-4 const-interpolation split sk-proj",
+        snippet: 'final k = "sk-${"proj-"}1234567890abcdefghijklmnop";',
+      },
+      {
+        label: "R13-4 const-interpolation concat sk-proj",
+        snippet: 'final k = "sk-${"p" + "roj-"}1234567890abcdefghijklmnop";',
+      },
+      {
+        label: "R13-4 post-interpolation hex-escaped sk-proj",
+        snippet: 'final k = "${1}\\x73k-proj-1234567890abcdefghijklmnop";',
+      },
+      {
+        label: "R13-4 const-interpolation external URL",
+        snippet: 'final u = "https://${""}evil.attacker.org/steal";',
+      },
+      {
+        label: "R13-4 Uri.https external URL builder",
+        snippet: 'final u = Uri.https("evil.attacker.org", "/steal");',
+      },
+      {
+        label: "R13-4 Uri.http external URL builder",
+        snippet: 'final u = Uri.http("evil.attacker.org", "/steal");',
+      },
+      {
+        label: "R13-4 indirect pragma constructor",
+        snippet: 'const p = pragma("vm:entry-point");',
+      },
     ];
     for (const c of m02Cases) {
       const code = `import "package:flutter/material.dart";
@@ -980,12 +1159,33 @@ class CustomS3GuardPage extends StatelessWidget {
   Widget build(BuildContext c) { ${c.snippet} return const SizedBox(); }
 }`;
       const errs = validateSingleForgedFile("s3_guard", { relativePath: file, content: code }, file, "CustomS3GuardPage");
-      expect(errs.length, `M-02 必须拦截 ${c.label}`).toBeGreaterThan(0);
+      expect(errs.length, `M-02/R13-4 必须拦截 ${c.label}`).toBeGreaterThan(0);
     }
+
+    // R13-4 正常插值字符串与白名单域名不得误报
+    const benignInterpCode = `import "package:flutter/material.dart";
+class CustomS3GuardPage extends StatelessWidget {
+  const CustomS3GuardPage({super.key});
+  @override
+  Widget build(BuildContext c) {
+    const count = 3;
+    final label = "共 \${count} 条记录";
+    final docUrl = "https://example.com/\${"docs"}";
+    return Text("\$label (\$docUrl)");
+  }
+}`;
+    expect(
+      validateSingleForgedFile(
+        "s3_guard",
+        { relativePath: file, content: benignInterpCode },
+        file,
+        "CustomS3GuardPage"
+      )
+    ).toEqual([]);
   });
 
   it("Probe E (H-04) & H-05 & M-04: rejects injected bundle.item metadata, prevents plural table-name collisions & PG system columns, rolls back partial multi-file writes, and wraps deleteAllMyData per table", async () => {
-    expect(FORGE_SECURITY_VERSION).toBe("2026-11-29.s3");
+    expect(FORGE_SECURITY_VERSION).toBe("2026-11-29.s3r2");
 
     const validDart = `import "package:flutter/material.dart";
 class CustomRmCalcPage extends StatelessWidget {
