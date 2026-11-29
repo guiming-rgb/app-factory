@@ -1,4 +1,5 @@
 import { callLLM } from "@/lib/llm";
+import { entityTableName } from "@/lib/app-spec/entity-scaffold";
 import { parseJsonFromLlmText } from "@/lib/app-spec/parse-json";
 import type { AppSpec } from "@/lib/app-spec/types";
 import {
@@ -76,6 +77,22 @@ export async function generateCustomFeature(input: {
     })
     .join("\n");
 
+  const extraEntitiesBlock =
+    item.extraEntities && item.extraEntities.length > 0
+      ? [
+          "",
+          "本功能已确定性生成的专属数据库表（均已启用 owner_id = auth.uid() RLS，支持离线与云端自动切换）：",
+          ...item.extraEntities.map((entity) => {
+            const tableName = entityTableName({ name: entity.name, fields: [] });
+            const fieldDesc = entity.fields
+              .map((f) => `${f.name}:${f.type}${f.required ? "(必填)" : ""}`)
+              .join(", ");
+            return `- 实体 ${entity.name} → 实际数据库表名 "${tableName}" | 字段：${fieldDesc}${entity.public ? "（公开可读，本人可写）" : "（仅本人读写）"}`;
+          }),
+          '如需读写上述表，请在代码内定义对应的 EntityDef(table: "<表名>", ...) 并调用 AppRepository.list / insert / update / remove（引入 ../../../core/data/app_repository.dart 与 ../../../core/entity/entity_schema.dart）。',
+        ].join("\n")
+      : "";
+
   const userPrompt = [
     `产品名称：${spec.displayName}（${spec.appName}）`,
     `功能 ID：${item.featureId}`,
@@ -87,6 +104,7 @@ export async function generateCustomFeature(input: {
     "",
     "已有骨架实体（只读参考，如需跨页交互可选用）：",
     existingEntitySummary || "（无）",
+    extraEntitiesBlock,
     "",
     "请直接输出包含完整可运行 Flutter 代码的 JSON。",
   ].join("\n");

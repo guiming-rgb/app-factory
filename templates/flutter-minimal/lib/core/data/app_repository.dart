@@ -6,6 +6,7 @@ import "package:shared_preferences/shared_preferences.dart";
 import "../config/env.dart";
 import "../entity/entity_schema.dart";
 import "../supabase/supabase_client.dart";
+import "../../generated/custom_features.dart";
 import "nicknames.dart";
 
 /// App 的唯一数据入口。
@@ -163,8 +164,9 @@ class AppRepository {
     return rows.length;
   }
 
-  /// 账号注销：删除当前用户在所有业务表里的数据。
+  /// 账号注销：删除当前用户在所有业务表与差异功能表/本地缓存里的数据。
   static Future<void> deleteAllMyData() async {
+    final prefs = await SharedPreferences.getInstance();
     if (isCloud) {
       final client = await supabaseClientWithSession();
       final owner = client!.auth.currentUser?.id;
@@ -172,12 +174,19 @@ class AppRepository {
       for (final entity in EntityRegistry.all.where((e) => !e.readOnly)) {
         await client.from(entity.table).delete().eq(entity.ownerField, owner);
       }
+      for (final table in customFeatureTables) {
+        await client.from(table).delete().eq("owner_id", owner);
+      }
+      for (final key in prefs.getKeys().toList()) {
+        if (key.startsWith("custom_")) await prefs.remove(key);
+      }
       await client.auth.signOut();
       return;
     }
-    final prefs = await SharedPreferences.getInstance();
     for (final key in prefs.getKeys().toList()) {
-      if (key.startsWith(_prefix)) await prefs.remove(key);
+      if (key.startsWith(_prefix) || key.startsWith("custom_")) {
+        await prefs.remove(key);
+      }
     }
     // 目录不是用户的数据：键已清掉，下次读取时恢复演示内容
     for (final entity in EntityRegistry.all.where((e) => !e.readOnly)) {

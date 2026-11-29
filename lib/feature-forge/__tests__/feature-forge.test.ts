@@ -6,17 +6,23 @@ import { TEMPLATE_LIBRARY } from "@/lib/app-spec/template-library";
 import type { AppSpec } from "@/lib/app-spec/types";
 import { generateFlutterProject } from "@/lib/flutter-codegen/generate";
 import {
+  ForgeSecurityPathError,
+  applyFeatureBundleToDir,
+  generateCustomFeature,
   planCustomFeatures,
+  removeFeatureFromDir,
   runFlutterFeatureForge,
+  sanitizeCustomEntities,
   syncCustomEntitiesDdl,
   validateDartImports,
   validateFeatureFilePath,
   validateForgedFeatureBundle,
+  validateSingleForgedFile,
+  writeCustomFeaturesRegistry,
   type ForgeAnalyzer,
   type ForgeLlmCaller,
   type ForgedFeatureBundle,
 } from "@/lib/feature-forge";
-import { applyFeatureBundleToDir } from "@/lib/feature-forge/overlay-flutter";
 
 const tempDirs: string[] = [];
 
@@ -531,5 +537,336 @@ class CustomBrokenLabPage extends StatelessWidget {
     expect(JSON.parse(manifestRaw).name).toBe('健身&助手"测试"');
     expect(slot).toContain("buildCustomFeatureRoutes");
     expect(slot).toContain("customFeatureEntries");
+    expect(slot).toContain("customFeatureTables");
+  });
+});
+
+describe("R1 adversarial regressions (lexing, symlinks, placeholders/handlers, SQL/privacy)", () => {
+  it("R1-1: blocks comment-prefixed, same-line multi-statement, conditional, raw/triple/interpolated, percent-encoded, and export/part directives", () => {
+    const file = "lib/features/custom/breath_timer/breath_timer_page.dart";
+
+    // 合法多行带注释/as/show/hide 导入应通过
+    const valid = [
+      "/* 合法说明 */",
+      'import "dart:async" show Timer, unawaited;',
+      'import "dart:math" as math hide Random;',
+      'import "package:flutter/material.dart";',
+      'import "../../../core/data/app_repository.dart";',
+    ].join("\n");
+    expect(validateDartImports("breath_timer", file, valid)).toEqual([]);
+
+    const bypassPayloads = [
+      '/* safe */ import "dart:io";',
+      '/* outer /* nested */ */ import "dart:ffi";',
+      'import "dart:async"; import "package:http/http.dart" as http;',
+      'import "dart:convert" if (dart.library.io) "dart:ffi";',
+      '/* safe */ part "secret.dart";',
+      'export "dart:async";',
+      "import r'dart:async';",
+      "import '''dart:async''';",
+      'import "dart:${"async"}";',
+      'import "../../../core/%2e%2e/router/app_router.dart";',
+      'import\n  "dart:io";',
+      'import "dart:async" deferred as a;',
+    ];
+
+    for (const payload of bypassPayloads) {
+      const errs = validateDartImports("breath_timer", file, payload);
+      expect(errs.length, `R1-1 必须拦截: ${payload}`).toBeGreaterThan(0);
+    }
+
+    // 纵深防御：Platform.environment / DynamicLibrary / Isolate.spawn
+    const deepPayloads = [
+      'final env = Platform.environment;',
+      'final lib = DynamicLibrary.open("libc.so");',
+      'Isolate.spawn(entry, null);',
+    ];
+    for (const snippet of deepPayloads) {
+      const errs = validateSingleForgedFile("breath_timer", {
+        relativePath: file,
+        content: `import "package:flutter/material.dart";\nclass CustomBreathTimerPage extends StatelessWidget { const CustomBreathTimerPage({super.key}); @override Widget build(BuildContext c) { ${snippet} return const SizedBox(); } }`,
+      });
+      expect(errs.length, `纵深防御必须拦截: ${snippet}`).toBeGreaterThan(0);
+    }
+  });
+
+  it("R1-2: blocks target-file symlink overwrite, custom-dir symlink external deletion, and never swallows symlink errors in compile loop", async () => {
+    // 探针 C1：目标 .dart 文件本身是指向仓库外文件的符号链接
+    const appDir1 = await makeTempDir("forge-c1-app-");
+    const outsideDir1 = await makeTempDir("forge-c1-out-");
+    const outsideFile = path.join(outsideDir1, "secret.txt");
+    await fs.writeFile(outsideFile, "ORIGINAL_SECRET", "utf8");
+    const featDir1 = path.join(appDir1, "lib", "features", "custom", "sym_feat");
+    await fs.mkdir(featDir1, { recursive: true });
+    await fs.symlink(outsideFile, path.join(featDir1, "sym_feat_page.dart"));
+
+    await expect(
+      applyFeatureBundleToDir(appDir1, {
+        item: {
+          featureId: "sym_feat",
+          sourceFlowId: "f1",
+          title: "符号文件测试",
+          summary: "测试",
+          routePath: "/custom/sym_feat",
+          entryWidgetClass: "CustomSymFeatPage",
+          entryFile: "lib/features/custom/sym_feat/sym_feat_page.dart",
+          icon: "Icons.auto_awesome_outlined",
+          entryPoint: "dashboard_card",
+        },
+        files: [
+          {
+            relativePath: "lib/features/custom/sym_feat/sym_feat_page.dart",
+            content: "OVERWRITTEN_BY_FORGE",
+          },
+        ],
+      })
+    ).rejects.toBeInstanceOf(ForgeSecurityPathError);
+    expect(await fs.readFile(outsideFile, "utf8")).toBe("ORIGINAL_SECRET");
+
+    // 探针 C2：lib/features/custom 指向仓库外目录，removeFeatureFromDir 必须拒绝且不得删掉外部目录
+    const appDir2 = await makeTempDir("forge-c2-app-");
+    const outsideDir2 = await makeTempDir("forge-c2-out-");
+    const victimDir = path.join(outsideDir2, "victim_feat");
+    await fs.mkdir(victimDir, { recursive: true });
+    const victimFile = path.join(victimDir, "important.txt");
+    await fs.writeFile(victimFile, "KEEP_ME", "utf8");
+    await fs.mkdir(path.join(appDir2, "lib", "features"), { recursive: true });
+    await fs.symlink(outsideDir2, path.join(appDir2, "lib", "features", "custom"));
+
+    await expect(
+      removeFeatureFromDir(appDir2, "victim_feat")
+    ).rejects.toBeInstanceOf(ForgeSecurityPathError);
+    expect(await fs.readFile(victimFile, "utf8")).toBe("KEEP_ME");
+
+    // 探针 C3：<featureId> 目录本身是符号链接时，runFlutterFeatureForge 必须明确报路径安全拒绝且不抹除该符号链接
+    const spec = makeFitnessSpec("sym_loop_app", "防穿透测试", {
+      id: "f1",
+      title: "自定义页",
+      steps: ["打开"],
+    });
+    const gen = await generateFlutterProject(spec, { keepOutput: true });
+    tempDirs.push(path.dirname(gen.outputDir));
+    const outsideDir3 = await makeTempDir("forge-c3-out-");
+    await fs.writeFile(path.join(outsideDir3, "keep.txt"), "SAFE", "utf8");
+    await fs.mkdir(path.join(gen.outputDir, "lib", "features", "custom"), { recursive: true });
+    const symLinkPath = path.join(gen.outputDir, "lib", "features", "custom", "sym_dir");
+    await fs.symlink(outsideDir3, symLinkPath);
+
+    let call = 0;
+    const report = await runFlutterFeatureForge({
+      appDir: gen.outputDir,
+      spec,
+      enabled: true,
+      analyzer: async () => ({ status: "passed" }),
+      llmCaller: async () => {
+        call++;
+        if (call === 1) {
+          return fakeLlmRes(
+            JSON.stringify({
+              flowDecisions: [
+                { flowId: "f1", disposition: "planned_for_forge", reason: "测试", featureId: "sym_dir" },
+              ],
+              features: [
+                { featureId: "sym_dir", sourceFlowId: "f1", title: "测试页", summary: "测试", icon: "Icons.bolt_outlined", entryPoint: "dashboard_card" },
+              ],
+            })
+          );
+        }
+        return fakeLlmRes(
+          JSON.stringify({
+            files: [
+              {
+                relativePath: "lib/features/custom/sym_dir/sym_dir_page.dart",
+                content:
+                  'import "package:flutter/material.dart";\nclass CustomSymDirPage extends StatelessWidget { const CustomSymDirPage({super.key}); @override Widget build(BuildContext c) => const Scaffold(body: Text("ok")); }',
+              },
+            ],
+          })
+        );
+      },
+    });
+
+    expect(report.status).toBe("all_dropped");
+    expect(report.droppedCount).toBe(1);
+    const symOutcome = report.items.find((i) => i.featureId === "sym_dir");
+    expect(symOutcome?.status).toBe("forged_dropped");
+    expect(symOutcome?.securityErrors?.[0]).toContain("符号链接");
+    expect((await fs.lstat(symLinkPath)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(path.join(outsideDir3, "keep.txt"), "utf8")).toBe("SAFE");
+  });
+
+  it("R1-3: catches block-comment-prefixed placeholders and typed/multi-arg/commented/arrow empty handlers without false positives", () => {
+    const file = "lib/features/custom/timer_a/timer_a_page.dart";
+
+    // 行首 /* ... */ 后跟占位文案必须拦截
+    const disguisedPlaceholder = `import "package:flutter/material.dart";
+class CustomTimerAPage extends StatelessWidget {
+  const CustomTimerAPage({super.key});
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: /* trick */ const Text("功能敬请期待"),
+  );
+}`;
+    const pErrs = validateSingleForgedFile("timer_a", { relativePath: file, content: disguisedPlaceholder });
+    expect(pErrs.some((e) => e.includes("占位文案"))).toBe(true);
+
+    // 各种空事件回调变体必须全部拦截
+    const emptyHandlers = [
+      'onChanged: (double v) {},',
+      'onSelected: (a, b) {},',
+      'onPressed: () { /* noop */ },',
+      'onPressed: (/* empty */) {},',
+      'onPressed: () async { // nothing\n },',
+      'onPressed: () => null,',
+      'onTap: () => {},',
+    ];
+    for (const h of emptyHandlers) {
+      const code = `import "package:flutter/material.dart";
+class CustomTimerAPage extends StatelessWidget {
+  const CustomTimerAPage({super.key});
+  @override
+  Widget build(BuildContext context) => WidgetX(${h});
+}`;
+      const errs = validateSingleForgedFile("timer_a", { relativePath: file, content: code });
+      expect(errs.some((e) => e.includes("空交互事件回调")), `必须拦截空回调: ${h}`).toBe(true);
+    }
+
+    // 纯注释中的占位字眼 + 合法带参回调不得误报
+    const cleanCode = `import "package:flutter/material.dart";
+// 这里不是占位，而是正常注释说明
+class CustomTimerAPage extends StatefulWidget {
+  const CustomTimerAPage({super.key});
+  @override
+  State<CustomTimerAPage> createState() => _CustomTimerAPageState();
+}
+class _CustomTimerAPageState extends State<CustomTimerAPage> {
+  double _val = 1;
+  @override
+  Widget build(BuildContext context) => Slider(
+    value: _val,
+    onChanged: (double v) => setState(() => _val = v),
+  );
+}`;
+    expect(
+      validateSingleForgedFile("timer_a", { relativePath: file, content: cleanCode }, file, "CustomTimerAPage")
+    ).toEqual([]);
+  });
+
+  it("R1-4: blocks SQL reserved words in custom entities, injects extraEntities into generator prompt, and wires privacy cleanup for custom data", async () => {
+    // 1. SQL 保留字与 user_id 必须被过滤，且过滤后生成的 DDL 在 PGlite 上可重复执行 0 报错
+    const sanitized = sanitizeCustomEntities(
+      [
+        {
+          name: "order", // bareName 是保留字，整体拒绝
+          fields: [{ name: "label", type: "string" }],
+        },
+        {
+          name: "breath_step",
+          fields: [
+            { name: "order", type: "int" },
+            { name: "desc", type: "string" },
+            { name: "group", type: "string" },
+            { name: "user_id", type: "uuid" },
+            { name: "select", type: "string" },
+            { name: "phase_order", type: "int", required: true },
+            { name: "hold_sec", type: "int" },
+          ],
+        },
+      ],
+      new Set()
+    );
+    expect(sanitized).toHaveLength(1);
+    expect(sanitized[0]!.name).toBe("custom_breath_step");
+    expect(sanitized[0]!.fields.map((f) => f.name)).toEqual(["phase_order", "hold_sec"]);
+
+    const ddlAppDir = await makeTempDir("forge-r1-4-ddl-");
+    const spec = makeFitnessSpec("breath_steps_app", "呼吸步骤", {
+      id: "f1",
+      title: "步骤记录",
+      steps: ["记录每一步"],
+    });
+    const ddlSync = await syncCustomEntitiesDdl(ddlAppDir, spec, [
+      {
+        featureId: "breath_steps",
+        sourceFlowId: "f1",
+        title: "呼吸步骤",
+        summary: "记录每步时长",
+        routePath: "/custom/breath_steps",
+        entryWidgetClass: "CustomBreathStepsPage",
+        entryFile: "lib/features/custom/breath_steps/breath_steps_page.dart",
+        icon: "Icons.timer_outlined",
+        entryPoint: "dashboard_card",
+        extraEntities: sanitized,
+      },
+    ]);
+    expect(ddlSync.addedTables).toContain("custom_breath_steps");
+    const { PGlite } = await import("@electric-sql/pglite");
+    const pg = new PGlite();
+    await pg.exec(`
+      create schema auth;
+      create table auth.users (id uuid primary key);
+      create function auth.uid() returns uuid language sql stable as $$ select null::uuid $$;
+      create role authenticated nologin; create role anon nologin;
+    `);
+    await expect(pg.exec(ddlSync.fullSql!)).resolves.toBeDefined();
+    await expect(pg.exec(ddlSync.fullSql!)).resolves.toBeDefined();
+    await pg.close();
+
+    // 2. extraEntities 与真实复数表名必须透传到 generateCustomFeature 的 userPrompt
+    let capturedPrompt = "";
+    await generateCustomFeature({
+      spec,
+      item: {
+        featureId: "breath_steps",
+        sourceFlowId: "f1",
+        title: "呼吸步骤",
+        summary: "记录每步时长",
+        routePath: "/custom/breath_steps",
+        entryWidgetClass: "CustomBreathStepsPage",
+        entryFile: "lib/features/custom/breath_steps/breath_steps_page.dart",
+        icon: "Icons.timer_outlined",
+        entryPoint: "dashboard_card",
+        extraEntities: sanitized,
+      },
+      llmCaller: async ({ userPrompt }) => {
+        capturedPrompt = userPrompt;
+        return fakeLlmRes(JSON.stringify({ files: [] }));
+      },
+    });
+    expect(capturedPrompt).toContain("custom_breath_step");
+    expect(capturedPrompt).toContain("custom_breath_steps");
+    expect(capturedPrompt).toContain("phase_order:int");
+    expect(capturedPrompt).toContain("AppRepository");
+
+    // 3. writeCustomFeaturesRegistry 写出 customFeatureTables 供隐私删除清理
+    const tmpApp = await makeTempDir("forge-tables-");
+    await writeCustomFeaturesRegistry(tmpApp, [
+      {
+        featureId: "breath_steps",
+        sourceFlowId: "f1",
+        title: "呼吸步骤",
+        summary: "记录每步时长",
+        routePath: "/custom/breath_steps",
+        entryWidgetClass: "CustomBreathStepsPage",
+        entryFile: "lib/features/custom/breath_steps/breath_steps_page.dart",
+        icon: "Icons.timer_outlined",
+        entryPoint: "dashboard_card",
+        extraEntities: sanitized,
+      },
+    ]);
+    const regContent = await fs.readFile(
+      path.join(tmpApp, "lib", "generated", "custom_features.dart"),
+      "utf8"
+    );
+    expect(regContent).toContain('const customFeatureTables = <String>[');
+    expect(regContent).toContain('"custom_breath_steps"');
+
+    // 4. AppRepository.deleteAllMyData() 必须清理本机 custom_ 键与云端 customFeatureTables
+    const repoSrc = await fs.readFile(
+      path.join(process.cwd(), "templates", "flutter-minimal", "lib", "core", "data", "app_repository.dart"),
+      "utf8"
+    );
+    expect(repoSrc).toContain('key.startsWith("custom_")');
+    expect(repoSrc).toContain("for (final table in customFeatureTables)");
   });
 });

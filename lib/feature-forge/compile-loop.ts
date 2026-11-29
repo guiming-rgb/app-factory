@@ -1,6 +1,7 @@
 import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 import { generateCustomFeature, repairCustomFeature } from "./generator";
 import {
+  ForgeSecurityPathError,
   applyFeatureBundleToDir,
   removeFeatureFromDir,
   syncCustomEntitiesDdl,
@@ -216,6 +217,8 @@ export async function runFlutterFeatureForge(
 
     let repairRounds = 0;
     let passed = false;
+    let touchedDisk = false;
+    let securityPathAborted = false;
     let lastSecurityErrors: string[] = [];
     let lastAnalyzeErrors: string[] = [];
     let lastReason = "";
@@ -245,10 +248,21 @@ export async function runFlutterFeatureForge(
         break;
       }
 
-      // 安全审查通过后才接触文件系统
-      await removeFeatureFromDir(input.appDir, item.featureId).catch(() => {});
-      await applyFeatureBundleToDir(input.appDir, bundle);
-      await writeCustomFeaturesRegistry(input.appDir, [...activeItems, item]);
+      // 安全审查通过后才接触文件系统；符号链接/路径安全异常绝不静默吞掉
+      try {
+        await removeFeatureFromDir(input.appDir, item.featureId);
+        await applyFeatureBundleToDir(input.appDir, bundle);
+        touchedDisk = true;
+        await writeCustomFeaturesRegistry(input.appDir, [...activeItems, item]);
+      } catch (fsErr: unknown) {
+        if (fsErr instanceof ForgeSecurityPathError) {
+          securityPathAborted = true;
+          lastSecurityErrors = [fsErr.message];
+          lastReason = `路径安全守卫拒绝：${fsErr.message}`;
+          break;
+        }
+        throw fsErr;
+      }
 
       const analyze = await analyzer(input.appDir);
       if (analyze.status === "passed") {
@@ -258,7 +272,8 @@ export async function runFlutterFeatureForge(
 
       if (analyze.status === "skipped") {
         // 中途编译器不可用：立刻回滚当前功能
-        await removeFeatureFromDir(input.appDir, item.featureId).catch(() => {});
+        await removeFeatureFromDir(input.appDir, item.featureId);
+        touchedDisk = false;
         await writeCustomFeaturesRegistry(input.appDir, activeItems);
         lastReason = `编译器中途不可用（${analyze.reason ?? "skipped"}），已回滚`;
         break;
@@ -303,7 +318,10 @@ export async function runFlutterFeatureForge(
             : "已通过安全审查与编译验证",
       });
     } else {
-      await removeFeatureFromDir(input.appDir, item.featureId).catch(() => {});
+      // 仅对本轮真实写过磁盘且未触发符号链接拒绝的目录执行回滚清理
+      if (touchedDisk && !securityPathAborted) {
+        await removeFeatureFromDir(input.appDir, item.featureId);
+      }
       await writeCustomFeaturesRegistry(input.appDir, activeItems);
       outcomes.push({
         status: "forged_dropped",
@@ -325,7 +343,7 @@ export async function runFlutterFeatureForge(
     const finalAnalyze = await analyzer(input.appDir);
     if (finalAnalyze.status !== "passed") {
       for (const item of activeItems) {
-        await removeFeatureFromDir(input.appDir, item.featureId).catch(() => {});
+        await removeFeatureFromDir(input.appDir, item.featureId);
       }
       await writeCustomFeaturesRegistry(input.appDir, []);
       activeItems.length = 0;

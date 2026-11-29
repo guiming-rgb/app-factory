@@ -10,10 +10,17 @@ export {
   validateSingleForgedFile,
   validateFeatureFilePath,
   validateDartImports,
+  lexDartSource,
+  findEmptyEventHandlers,
+  sanitizeCustomEntities,
+  SQL_RESERVED_IDENTIFIERS,
   ALLOWED_PACKAGE_IMPORTS,
   ALLOWED_MATERIAL_ICONS,
 } from "./security-guard";
 export {
+  ForgeSecurityPathError,
+  applyFeatureBundleToDir,
+  removeFeatureFromDir,
   renderFeatureForgeReportMarkdown,
   writeCustomFeaturesRegistry,
   syncCustomEntitiesDdl,

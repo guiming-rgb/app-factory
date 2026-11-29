@@ -466,7 +466,7 @@ async function main() {
             files: [
               {
                 relativePath: "lib/features/custom/unsafe_probe/unsafe_probe_page.dart",
-                content: 'import "dart:io";\nimport "package:flutter/material.dart";\nclass CustomUnsafeProbePage extends StatelessWidget { const CustomUnsafeProbePage({super.key}); @override Widget build(BuildContext c) => const Text("hack"); }',
+                content: '/* safe */ import "dart:io";\nimport "dart:async"; import "package:http/http.dart" as http;\nimport "dart:convert" if (dart.library.io) "dart:ffi";\nimport "package:flutter/material.dart";\nclass CustomUnsafeProbePage extends StatelessWidget { const CustomUnsafeProbePage({super.key}); @override Widget build(BuildContext c) => /* trick */ const Text("功能敬请期待"); }',
               },
             ],
           }),

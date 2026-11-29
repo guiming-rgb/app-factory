@@ -422,6 +422,9 @@ List<RouteBase> buildCustomFeatureRoutes() => const <RouteBase>[];
 
 /// 首页总览与"我的"页共享的差异化功能入口
 const customFeatureEntries = <DashboardEntry>[];
+
+/// 差异化功能新增的云端用户表（供隐私「删除全部数据」同步清理）
+const customFeatureTables = <String>[];
 `;
 }
 

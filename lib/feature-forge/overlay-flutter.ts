@@ -1,50 +1,103 @@
 import fs from "fs/promises";
 import path from "path";
+import { entityTableName } from "@/lib/app-spec/entity-scaffold";
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
 import type { AppSpec } from "@/lib/app-spec/types";
-import { validateFeatureFilePath } from "./security-guard";
+import { isValidFeatureId, validateFeatureFilePath } from "./security-guard";
 import type {
   FeatureForgePlannedItem,
   FeatureForgeReport,
   ForgedFeatureBundle,
 } from "./types";
 
+/** 路径安全/符号链接拒绝异常：调用方绝不可静默吞掉 */
+export class ForgeSecurityPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ForgeSecurityPathError";
+  }
+}
+
 function escapeDartString(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$");
 }
 
-/** 校验目标绝对路径严格落在 appDir/lib/features/custom/<featureId> 内且沿途无符号链接 */
+/**
+ * 逐段检查从 rootReal 到目标路径（含目标文件/目录本身）是否存在任何符号链接。
+ * 任一段已存在且为符号链接，立刻抛出 ForgeSecurityPathError，绝不跟随或静默删除。
+ */
+async function assertNoSymlinkAlongPath(
+  rootReal: string,
+  segments: string[]
+): Promise<string> {
+  let cursor = rootReal;
+  for (let i = 0; i < segments.length; i++) {
+    cursor = path.join(cursor, segments[i]!);
+    try {
+      const stat = await fs.lstat(cursor);
+      if (stat.isSymbolicLink()) {
+        throw new ForgeSecurityPathError(
+          `检测到符号链接，拒绝访问：${segments.slice(0, i + 1).join("/")}`
+        );
+      }
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+        // 后续路径段尚未创建，拼接完整绝对路径返回
+        return path.join(rootReal, ...segments);
+      }
+      throw err;
+    }
+  }
+  return cursor;
+}
+
+/** 递归校验目标目录内不含符号链接（供删除前安全复核） */
+async function assertTreeContainsNoSymlinks(dirPath: string): Promise<void> {
+  const entries = await fs.readdir(dirPath, { withFileTypes: true });
+  for (const ent of entries) {
+    const full = path.join(dirPath, ent.name);
+    const stat = await fs.lstat(full);
+    if (stat.isSymbolicLink()) {
+      throw new ForgeSecurityPathError(`目标目录内检测到符号链接，拒绝删除：${ent.name}`);
+    }
+    if (stat.isDirectory()) {
+      await assertTreeContainsNoSymlinks(full);
+    }
+  }
+}
+
+/** 校验目标绝对路径严格落在 appDir/lib/features/custom/<featureId> 内且全路径段（含目标文件）无符号链接 */
 async function resolveSafeCustomTarget(
   appDir: string,
   featureId: string,
   relativePath: string
 ): Promise<string> {
   const pathErr = validateFeatureFilePath(featureId, relativePath);
-  if (pathErr) throw new Error(pathErr);
+  if (pathErr) throw new ForgeSecurityPathError(pathErr);
 
   const rootReal = await fs.realpath(appDir);
   const customBase = path.resolve(rootReal, "lib", "features", "custom");
   const fullTarget = path.resolve(rootReal, relativePath);
   const relFromBase = path.relative(customBase, fullTarget);
   if (relFromBase.startsWith("..") || path.isAbsolute(relFromBase)) {
-    throw new Error(`路径越界：${relativePath}`);
+    throw new ForgeSecurityPathError(`路径越界：${relativePath}`);
   }
 
-  // 检查沿途已有目录不包含符号链接
   const segments = relativePath.split("/");
-  let cursor = rootReal;
-  for (let i = 0; i < segments.length - 1; i++) {
-    cursor = path.join(cursor, segments[i]!);
-    try {
-      const stat = await fs.lstat(cursor);
-      if (stat.isSymbolicLink()) {
-        throw new Error(`检测到符号链接目录，拒绝写入：${segments.slice(0, i + 1).join("/")}`);
-      }
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        throw err;
-      }
-      break;
+  await assertNoSymlinkAlongPath(rootReal, segments);
+
+  // 若目标已存在，额外确认是普通文件而非目录
+  try {
+    const existing = await fs.lstat(fullTarget);
+    if (existing.isSymbolicLink()) {
+      throw new ForgeSecurityPathError(`目标文件为符号链接，拒绝写入：${relativePath}`);
+    }
+    if (existing.isDirectory()) {
+      throw new ForgeSecurityPathError(`目标路径是目录，拒绝写入：${relativePath}`);
+    }
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw err;
     }
   }
 
@@ -67,19 +120,54 @@ export async function applyFeatureBundleToDir(
   }
 }
 
-/** 回滚删除单个失败/被丢弃的差异功能目录 */
+/** 回滚删除单个失败/被丢弃的差异功能目录（先逐段 lstat 拦截任何符号链接，绝不越界删除） */
 export async function removeFeatureFromDir(
   appDir: string,
   featureId: string
 ): Promise<void> {
+  if (!isValidFeatureId(featureId)) {
+    throw new ForgeSecurityPathError(`非法回滚目录：${featureId}`);
+  }
   const rootReal = await fs.realpath(appDir);
-  const featureDir = path.resolve(rootReal, "lib", "features", "custom", featureId);
+  const segments = ["lib", "features", "custom", featureId];
+  const featureDir = path.resolve(rootReal, ...segments);
   const customBase = path.resolve(rootReal, "lib", "features", "custom");
   const rel = path.relative(customBase, featureDir);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel) || rel.includes(path.sep)) {
-    throw new Error(`非法回滚目录：${featureId}`);
+    throw new ForgeSecurityPathError(`非法回滚目录：${featureId}`);
   }
+
+  await assertNoSymlinkAlongPath(rootReal, segments);
+
+  let stat;
+  try {
+    stat = await fs.lstat(featureDir);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return;
+    }
+    throw err;
+  }
+
+  if (stat.isSymbolicLink()) {
+    throw new ForgeSecurityPathError(`目标目录为符号链接，拒绝删除：${featureId}`);
+  }
+  if (stat.isDirectory()) {
+    await assertTreeContainsNoSymlinks(featureDir);
+  }
+
   await fs.rm(featureDir, { recursive: true, force: true });
+}
+
+function collectCustomTableNames(activeItems: FeatureForgePlannedItem[]): string[] {
+  const seen = new Set<string>();
+  for (const item of activeItems) {
+    for (const entity of item.extraEntities ?? []) {
+      const table = entityTableName({ name: entity.name, fields: [] });
+      if (table) seen.add(table);
+    }
+  }
+  return [...seen];
 }
 
 /** 确定性重写骨架预留的 lib/generated/custom_features.dart 注册槽位（不触碰其他骨架文件） */
@@ -87,7 +175,13 @@ export async function writeCustomFeaturesRegistry(
   appDir: string,
   activeItems: FeatureForgePlannedItem[]
 ): Promise<void> {
-  const registryPath = path.join(appDir, "lib", "generated", "custom_features.dart");
+  const rootReal = await fs.realpath(appDir);
+  const registryPath = await assertNoSymlinkAlongPath(rootReal, [
+    "lib",
+    "generated",
+    "custom_features.dart",
+  ]);
+  await fs.mkdir(path.dirname(registryPath), { recursive: true });
 
   if (activeItems.length === 0) {
     await fs.writeFile(
@@ -101,6 +195,9 @@ List<RouteBase> buildCustomFeatureRoutes() => const <RouteBase>[];
 
 /// 首页总览与"我的"页共享的差异化功能入口
 const customFeatureEntries = <DashboardEntry>[];
+
+/// 差异化功能新增的云端用户表（供隐私「删除全部数据」同步清理）
+const customFeatureTables = <String>[];
 `,
       "utf8"
     );
@@ -127,6 +224,9 @@ const customFeatureEntries = <DashboardEntry>[];
         `  DashboardEntry("${escapeDartString(item.title)}", "${escapeDartString(item.routePath)}", ${item.icon}),`
     );
 
+  const customTables = collectCustomTableNames(activeItems);
+  const tableLines = customTables.map((t) => `  "${escapeDartString(t)}",`);
+
   const content = `${hasVisibleEntries ? 'import "package:flutter/material.dart";\n' : ""}import "package:go_router/go_router.dart";
 
 import "../core/entity/entity_dashboard_view.dart";
@@ -140,6 +240,11 @@ ${routeLines.join("\n")}
 /// 首页总览与"我的"页共享的差异化功能入口
 const customFeatureEntries = <DashboardEntry>[
 ${entryLines.join("\n")}
+];
+
+/// 差异化功能新增的云端用户表（供隐私「删除全部数据」同步清理）
+const customFeatureTables = <String>[
+${tableLines.join("\n")}
 ];
 `;
 
@@ -185,7 +290,12 @@ export async function syncCustomEntitiesDdl(
   const mergedDdl = generateCreateTableDDL(mergedSpec);
   const addedTables = mergedDdl.tableNames.filter((t) => !baseTableSet.has(t));
 
-  const sqlPath = path.join(appDir, "supabase", "migrations", "001_create_tables.sql");
+  const rootReal = await fs.realpath(appDir);
+  const sqlPath = await assertNoSymlinkAlongPath(rootReal, [
+    "supabase",
+    "migrations",
+    "001_create_tables.sql",
+  ]);
   await fs.mkdir(path.dirname(sqlPath), { recursive: true });
   await fs.writeFile(sqlPath, mergedDdl.fullSql, "utf8");
 
@@ -236,9 +346,7 @@ export async function writeFeatureForgeReport(
   appDir: string,
   report: FeatureForgeReport
 ): Promise<void> {
-  await fs.writeFile(
-    path.join(appDir, "FEATURE_FORGE_REPORT.md"),
-    renderFeatureForgeReportMarkdown(report),
-    "utf8"
-  );
+  const rootReal = await fs.realpath(appDir);
+  const reportPath = await assertNoSymlinkAlongPath(rootReal, ["FEATURE_FORGE_REPORT.md"]);
+  await fs.writeFile(reportPath, renderFeatureForgeReportMarkdown(report), "utf8");
 }
