@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getApiUser } from "@/lib/auth/api-user";
+import { guardProjectCodegenWriteAccess } from "@/lib/auth/project-write-access";
+import { enqueueCodegenJob, shouldUseAsyncFlutterCodegen } from "@/lib/codegen/enqueue";
 import { runFlutterCodegenSync } from "@/lib/codegen/run-flutter-sync";
+import { findActiveCodegenRuns } from "@/lib/codegen/runs";
 import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import {
@@ -23,6 +26,10 @@ export async function POST(
   if (denied) {
     return denied;
   }
+  const writeDenied = await guardProjectCodegenWriteAccess(projectId);
+  if (writeDenied) {
+    return writeDenied;
+  }
 
   try {
     const user = await getApiUser();
@@ -30,9 +37,53 @@ export async function POST(
     if (limited) {
       return limited;
     }
-    const entitlement = await checkProjectCodegenEntitlement(projectId);
+
+    // 幂等重入优先于配额检查：若当前已有进行中的 Flutter 任务直接返回 202，避免刷新重入误弹 402
+    const activeMap = await findActiveCodegenRuns(projectId, ["flutter"]);
+    if (activeMap.flutter) {
+      return NextResponse.json(
+        {
+          success: true,
+          mode:
+            (activeMap.flutter.metadata as { executionMode?: string } | null)
+              ?.executionMode === "inngest"
+              ? "async"
+              : "sync",
+          target: "flutter",
+          runId: activeMap.flutter.id,
+          status: activeMap.flutter.status,
+          message: "已有 Flutter 生成任务进行中，本次请求未重复启动 executor",
+        },
+        { status: 202 }
+      );
+    }
+
+    const entitlement = await checkProjectCodegenEntitlement(projectId, 1);
     if (!entitlement.allowed) {
       return NextResponse.json({ error: entitlement.reason }, { status: 402 });
+    }
+
+    // 双模式路由：启用且 Inngest 就绪时走 Phase 3B 4 步异步流水线（终态幂等记账），否则保持同步兼容
+    if (await shouldUseAsyncFlutterCodegen()) {
+      const run = await enqueueCodegenJob({
+        projectId,
+        target: "flutter",
+        userId: user?.id,
+        entitlement,
+      });
+      return NextResponse.json(
+        {
+          success: true,
+          mode: "async",
+          target: "flutter",
+          runId: run.id,
+          status: run.status,
+          message: run.executionClaimed
+            ? "Flutter 后台异步生成已入队，页面将自动刷新进度"
+            : "已有 Flutter 生成任务进行中，本次请求未重复启动 executor",
+        },
+        { status: 202 }
+      );
     }
 
     const run = await runFlutterCodegenSync({

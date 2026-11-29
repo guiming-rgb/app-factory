@@ -92,10 +92,11 @@ export async function getUserQuota(userId: string): Promise<QuotaInfo> {
  */
 export async function incrementUsage(userId: string, type: "project" | "codegen"): Promise<void> {
   const supabase = getSupabaseAdmin();
-  if (type === "project") {
-    await supabase.rpc("increment_projects_used", { uid: userId });
-  } else {
-    await supabase.rpc("increment_codegen_used", { uid: userId });
+  const rpcName = type === "project" ? "increment_projects_used" : "increment_codegen_used";
+  const result = await supabase.rpc(rpcName, { uid: userId });
+  if (result && typeof result === "object" && "error" in result && result.error) {
+    const err = result.error as { message?: string };
+    throw new Error(`递增用户配额失败(${rpcName}): ${err.message ?? String(result.error)}`);
   }
 }
 

@@ -6,12 +6,78 @@ export type CodegenEntitlement = {
   allowed: boolean;
   workspaceId: string | null;
   ownerId: string | null;
+  activeRuns?: number;
   reason?: string;
 };
 
 export class CodegenQuotaError extends Error {}
 
-/** 工作区项目走工作区套餐，其余走项目所有者的个人配额 */
+/**
+ * 统计同计费主体（工作区或个人名下全部非工作区项目）当前正在排队/运行中的 codegen_runs 总数，
+ * 防止免费/受限额度通过多项目并发点击绕过配额上限（闭环 P3B-5）。
+ */
+async function countActiveCodegenRunsForScope(
+  workspaceId: string | null,
+  ownerId: string | null,
+): Promise<number> {
+  if (!workspaceId && !ownerId) return 0;
+
+  const supabase = getSupabaseAdmin();
+  const projBase = supabase.from("projects").select("id");
+  if (!projBase || typeof (projBase as { eq?: unknown }).eq !== "function") {
+    return 0;
+  }
+
+  let projQuery: unknown;
+  if (workspaceId) {
+    projQuery = projBase.eq("workspace_id", workspaceId);
+  } else {
+    const byOwner = projBase.eq("owner_id", ownerId!);
+    if (typeof (byOwner as { is?: unknown }).is !== "function") {
+      // 兼容不实现 .is/.in 的最小单测桩，绝不吞掉真实 DB 错误
+      return 0;
+    }
+    projQuery = (byOwner as { is: (col: string, val: null) => unknown }).is(
+      "workspace_id",
+      null,
+    );
+  }
+
+  if (typeof (projQuery as { then?: unknown }).then !== "function") {
+    return 0;
+  }
+
+  const { data: projectRows, error: projError } = (await projQuery) as {
+    data: Array<{ id?: string }> | null;
+    error: { message: string } | null;
+  };
+  if (projError) {
+    throw new Error(`查询活跃项目范围失败：${projError.message}`);
+  }
+
+  const projectIds = (projectRows ?? [])
+    .map((p) => p.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (projectIds.length === 0) return 0;
+
+  const runsBase = supabase
+    .from("codegen_runs")
+    .select("id", { count: "exact", head: true });
+  if (!runsBase || typeof (runsBase as { in?: unknown }).in !== "function") {
+    return 0;
+  }
+
+  const { count, error: runsError } = await runsBase
+    .in("project_id", projectIds)
+    .in("status", ["queued", "running"]);
+
+  if (runsError) {
+    throw new Error(`统计活跃代码生成数失败：${runsError.message}`);
+  }
+  return count ?? 0;
+}
+
+/** 工作区项目走工作区套餐，其余走项目所有者的个人配额（含跨项目并发活跃任务计数） */
 export async function checkProjectCodegenEntitlement(
   projectId: string,
   requestedRuns = 1,
@@ -27,33 +93,60 @@ export async function checkProjectCodegenEntitlement(
   const ownerId = typeof project?.owner_id === "string" ? project.owner_id : null;
 
   if (workspaceId) {
-    const usage = await checkUsageLimit(workspaceId, "codegen");
+    const [usage, activeRuns] = await Promise.all([
+      checkUsageLimit(workspaceId, "codegen"),
+      countActiveCodegenRunsForScope(workspaceId, null),
+    ]);
+    const effectiveUsed = usage.current + activeRuns;
     const allowed =
-      usage.limit === -1 || usage.current + requestedRuns <= usage.limit;
+      usage.limit === -1 || effectiveUsed + requestedRuns <= usage.limit;
     return {
       allowed,
       workspaceId,
       ownerId,
+      activeRuns,
       reason: allowed
         ? undefined
-        : `本月代码生成额度不足（${usage.current}/${usage.limit}）`,
+        : `本月代码生成额度不足（已用 ${usage.current}${activeRuns > 0 ? ` + 进行中 ${activeRuns}` : ""}/${usage.limit}）`,
     };
   }
 
   // 未开启登录时项目没有所有者，无从计量
-  if (!ownerId) return { allowed: true, workspaceId: null, ownerId: null };
+  if (!ownerId) return { allowed: true, workspaceId: null, ownerId: null, activeRuns: 0 };
 
-  const quota = await getUserQuota(ownerId);
+  const [quota, activeRuns] = await Promise.all([
+    getUserQuota(ownerId),
+    countActiveCodegenRunsForScope(null, ownerId),
+  ]);
+  const effectiveUsed = quota.codegenUsed + activeRuns;
   const allowed =
-    quota.tier !== "free" || quota.codegenUsed + requestedRuns <= quota.codegenLimit;
+    quota.tier !== "free" || effectiveUsed + requestedRuns <= quota.codegenLimit;
   return {
     allowed,
     workspaceId: null,
     ownerId,
+    activeRuns,
     reason: allowed
       ? undefined
-      : `免费版代码生成配额已用完（${quota.codegenUsed}/${quota.codegenLimit}）。升级 Pro 解锁更多。`,
+      : `免费版代码生成配额已用完（已用 ${quota.codegenUsed}${activeRuns > 0 ? ` + 进行中 ${activeRuns}` : ""}/${quota.codegenLimit}）。升级 Pro 解锁更多。`,
   };
+}
+
+/** 严格记账（不吞错）：供可重试的 Inngest 终态记账子步调用，DB 抖动时抛错触发重试 */
+export async function recordProjectCodegenUsageStrict(
+  entitlement: Pick<CodegenEntitlement, "workspaceId" | "ownerId">,
+  amount = 1,
+): Promise<void> {
+  if (amount <= 0) return;
+  if (entitlement.workspaceId) {
+    await recordUsage(entitlement.workspaceId, "codegen", amount);
+    return;
+  }
+  const ownerId = entitlement.ownerId;
+  if (!ownerId) return;
+  for (let i = 0; i < amount; i++) {
+    await incrementUsage(ownerId, "codegen");
+  }
 }
 
 export async function recordProjectCodegenUsage(
@@ -61,17 +154,9 @@ export async function recordProjectCodegenUsage(
   amount = 1,
 ): Promise<void> {
   if (amount <= 0) return;
-  // 生成已经做完了：记账失败只记日志，不能让成功的生成返回 500、用户重试又生成一次
+  // 同步 HTTP 路由生成已经做完了：记账失败只记日志，不能让成功的生成返回 500、用户重试又生成一次
   try {
-    if (entitlement.workspaceId) {
-      await recordUsage(entitlement.workspaceId, "codegen", amount);
-      return;
-    }
-    const ownerId = entitlement.ownerId;
-    if (!ownerId) return;
-    for (let i = 0; i < amount; i++) {
-      await incrementUsage(ownerId, "codegen");
-    }
+    await recordProjectCodegenUsageStrict(entitlement, amount);
   } catch (error) {
     console.warn("[codegen] 记录生成用量失败：", error instanceof Error ? error.message : String(error));
   }

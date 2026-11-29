@@ -1,16 +1,15 @@
 import { inngest } from "@/lib/inngest/client";
-import { assertInngestProjectOwner } from "@/lib/auth/inngest-project-auth";
+import { assertInngestProjectAccess } from "@/lib/auth/inngest-project-auth";
 import type { CodegenTarget } from "@/lib/codegen/base-executor";
 
 // ============================================================
-// Inngest Codegen 函数 — 基于 BaseCodegenExecutor 的统一模式
-//
-// 使用工厂函数消除 flutter/wechat/harmony 三份重复代码。
-// 每个平台只有一个 event name 和 executor import path 不同。
+// Inngest Codegen 函数：
+// - Flutter：Phase 3B 4 步可重试异步流水线（retries: 2 + 无状态 Storage 载体 + 远程编译）
+// - WeChat / Harmony：沿用单步 BaseCodegenExecutor 工厂（Phase 3C 扩展）
 // ============================================================
 
-const CODECONFIG: Array<{
-  target: CodegenTarget;
+const SYNC_EXECUTOR_CODECONFIG: Array<{
+  target: Exclude<CodegenTarget, "flutter">;
   fnId: string;
   fnName: string;
   event: string;
@@ -18,15 +17,6 @@ const CODECONFIG: Array<{
   importPath: string;
   exportName: string;
 }> = [
-  {
-    target: "flutter",
-    fnId: "codegen-flutter",
-    fnName: "Codegen Flutter ZIP",
-    event: "project/codegen.flutter.requested",
-    stepName: "execute-flutter-codegen",
-    importPath: "@/lib/codegen/execute-flutter",
-    exportName: "FlutterExecutor",
-  },
   {
     target: "wechat",
     fnId: "codegen-wechat",
@@ -48,8 +38,8 @@ const CODECONFIG: Array<{
 ];
 
 /**
- * 重试用完仍失败时把 run 记为失败。执行器之前的阶段（鉴权、动态导入）报错时
- * 执行器自己来不及收尾，不处理的话这条 run 会一直显示「生成中」
+ * 重试用完仍失败时把 run 记为失败，并清理残留远端 GHA 任务与候选包短链（闭环 P3B-4）。
+ * markCodegenRunFailed 受 fromStatus:["queued","running"] 保护，绝不覆写已 completed 的记录。
  */
 export async function handleCodegenFailure({ event, error }: {
   event: { data: { event?: { data?: Record<string, unknown> } } };
@@ -57,22 +47,75 @@ export async function handleCodegenFailure({ event, error }: {
 }): Promise<void> {
   const runId = event.data.event?.data?.runId;
   if (typeof runId !== "string" || runId.length === 0) return;
+
+  try {
+    const { cleanupForgeRemoteResources } = await import(
+      "@/lib/codegen/flutter-async-pipeline"
+    );
+    await cleanupForgeRemoteResources(runId);
+  } catch (cleanupErr) {
+    console.warn(
+      `[codegen-functions] cleanupForgeRemoteResources failed (${runId}):`,
+      cleanupErr instanceof Error ? cleanupErr.message : cleanupErr
+    );
+  }
+
   const { markCodegenRunFailed } = await import("@/lib/codegen/runs");
   await markCodegenRunFailed(runId, error.message.slice(0, 4000));
 }
 
 /**
- * 工厂：基于配置创建 Inngest 函数
- * 所有平台共享相同的鉴权 + execute 调用模式
+ * Phase 3B Flutter 4 步可重试异步流水线：
+ * - retries: 2（单步不提前 markCodegenRunFailed，仅 NonRetriableError 立即中止，耗尽由 onFailure 收口）
+ * - 支持项目所有者与工作区写角色协作成员（owner/admin/editor），阻断 viewer
  */
-function createCodegenFunction(cfg: (typeof CODECONFIG)[number]) {
+export const flutterCodegen = inngest.createFunction(
+  {
+    id: "codegen-flutter",
+    name: "Codegen Flutter ZIP (Phase 3B 4-Step Pipeline)",
+    concurrency: { limit: 3 },
+    retries: 2,
+    triggers: [{ event: "project/codegen.flutter.requested" }],
+    onFailure: ({ event, error }) => handleCodegenFailure({ event, error }),
+  },
+  async ({ event, step }) => {
+    const projectId = event.data.projectId as string;
+    const runId = event.data.runId as string;
+    const userId = event.data.userId as string | undefined;
+
+    if (!projectId || !runId) {
+      throw new Error("[flutter] 缺少 projectId 或 runId");
+    }
+
+    await assertInngestProjectAccess(projectId, userId);
+
+    const { runFlutterAsyncPipeline } = await import(
+      "@/lib/codegen/flutter-async-pipeline"
+    );
+    return runFlutterAsyncPipeline({
+      projectId,
+      runId,
+      userId,
+      step: {
+        run: async <T>(id: string, fn: () => Promise<T>): Promise<T> =>
+          (await step.run(id, fn)) as unknown as T,
+        sleep: async (id, duration) => {
+          await step.sleep(id, duration);
+        },
+      },
+    });
+  },
+);
+
+/**
+ * 工厂：基于配置创建 WeChat / Harmony 单步 Inngest 函数
+ */
+function createCodegenFunction(cfg: (typeof SYNC_EXECUTOR_CODECONFIG)[number]) {
   return inngest.createFunction(
     {
       id: cfg.fnId,
       name: cfg.fnName,
       concurrency: { limit: 3 },
-      // 不重试：执行器失败时已经把 run 记为 failed，重试进入 preFlight 只会撞「状态转换无效」。
-      // 这条异步链路目前没有调用方，第 3 步接入时再设计可重试的步骤（以及 queued 的过期阈值）
       retries: 0,
       triggers: [{ event: cfg.event }],
       onFailure: ({ event, error }) => handleCodegenFailure({ event, error }),
@@ -86,7 +129,7 @@ function createCodegenFunction(cfg: (typeof CODECONFIG)[number]) {
         throw new Error(`[${cfg.target}] 缺少 projectId 或 runId`);
       }
 
-      await assertInngestProjectOwner(projectId, userId);
+      await assertInngestProjectAccess(projectId, userId);
 
       const result = await step.run(cfg.stepName, async () => {
         // 动态导入，避免 /api/inngest 顶层 throw
@@ -103,9 +146,8 @@ function createCodegenFunction(cfg: (typeof CODECONFIG)[number]) {
   );
 }
 
-export const flutterCodegen = createCodegenFunction(CODECONFIG[0]!);
-export const wechatCodegen = createCodegenFunction(CODECONFIG[1]!);
-export const harmonyCodegen = createCodegenFunction(CODECONFIG[2]!);
+export const wechatCodegen = createCodegenFunction(SYNC_EXECUTOR_CODECONFIG[0]!);
+export const harmonyCodegen = createCodegenFunction(SYNC_EXECUTOR_CODECONFIG[1]!);
 
 export const flutterDesktopGhaPoll = inngest.createFunction(
   {
@@ -126,7 +168,7 @@ export const flutterDesktopGhaPoll = inngest.createFunction(
       throw new Error("desktop-gha 事件缺少必要字段");
     }
 
-    await assertInngestProjectOwner(projectId, userId);
+    await assertInngestProjectAccess(projectId, userId);
 
     const maxRounds = 40;
 

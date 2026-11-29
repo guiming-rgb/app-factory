@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
+import { guardProjectCodegenWriteAccess } from "@/lib/auth/project-write-access";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import { mergeCodegenRunMetadata } from "@/lib/codegen/merge-run-metadata";
 import { getCodegenRun, markCodegenRunFailed } from "@/lib/codegen/runs";
@@ -21,6 +22,10 @@ export async function POST(
     const denied = await guardProjectAccess(params.id);
     if (denied) {
       return denied;
+    }
+    const writeDenied = await guardProjectCodegenWriteAccess(params.id);
+    if (writeDenied) {
+      return writeDenied;
     }
 
     const run = await getCodegenRun(params.runId);

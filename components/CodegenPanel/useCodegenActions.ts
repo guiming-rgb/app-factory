@@ -41,7 +41,7 @@ export function useCodegenActions(projectId: string) {
     target: CodegenTarget,
     fetchSingleRun: (id: string) => Promise<CodegenRun>,
     fetchRuns: () => Promise<unknown>,
-    startPolling: (id: string) => void,
+    startPolling: (id: string, onComplete?: (run: CodegenRun) => void) => void,
     setError: (msg: string) => void
   ) {
     setLoadingTarget(target);
@@ -57,14 +57,29 @@ export function useCodegenActions(projectId: string) {
           }
         }
       }
-      setSyncProgress(`${TARGET_LABEL[target]} 同步生成中（通常 10–30 秒）…`);
+      setSyncProgress(`${TARGET_LABEL[target]} 生成请求提交中…`);
       const res = await fetch(`/api/projects/${projectId}/codegen/${target}`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? "启动 codegen 失败");
       const updated = await fetchSingleRun(data.runId as string);
       if (updated.status === "completed") { showSuccess(`${TARGET_LABEL[target]} 已完成`); await fetchRuns(); }
       else if (updated.status === "failed") { setError(classifyCodegenFailure(updated.metadata as Record<string, unknown> ?? {}, updated.log).detail); await fetchRuns(); }
-      else startPolling(data.runId as string);
+      else {
+        showSuccess(`${TARGET_LABEL[target]} 已转入后台异步生成，进度将自动刷新`);
+        startPolling(data.runId as string, (doneRun) => {
+          if (doneRun.status === "completed") {
+            showSuccess(`${TARGET_LABEL[target]} 已完成`);
+          } else if (doneRun.status === "failed") {
+            setError(
+              classifyCodegenFailure(
+                (doneRun.metadata as Record<string, unknown>) ?? {},
+                doneRun.log
+              ).detail
+            );
+          }
+          void fetchRuns();
+        });
+      }
     } catch (err: unknown) { setError(err instanceof Error ? err.message : "启动 codegen 失败"); }
     finally { setLoadingTarget(null); setSyncProgress(null); }
   }
@@ -109,14 +124,46 @@ export function useCodegenActions(projectId: string) {
   async function handleGenerateAll(
     targets: CodegenTarget[],
     fetchRuns: () => Promise<unknown>,
-    setError: (msg: string) => void
+    setError: (msg: string) => void,
+    startPolling?: (id: string, onComplete?: (run: CodegenRun) => void) => void
   ) {
-    setSyncProgress("并行生成三平台代码（各约 10–30 秒）…");
+    setSyncProgress("并行生成三平台代码…");
     return fetch(`/api/projects/${projectId}/codegen/generate-all`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targets }) })
       .then(async (r) => ({ status: r.status, ok: r.ok, body: await r.json().catch(() => ({})) }))
       .then(({ status, ok, body }) => {
-        if (ok && (body as { ok?: boolean }).ok) showSuccess("三栈并行生成完成");
-        else setError(generateAllErrorMessage(status, body));
+        const typedBody = body as {
+          ok?: boolean;
+          active?: boolean;
+          runs?: Array<{ target: CodegenTarget; runId: string; status: string }>;
+        };
+        if (ok && typedBody.ok) {
+          const pendingRuns = (typedBody.runs ?? []).filter(
+            (r) => r.status === "queued" || r.status === "running"
+          );
+          if (typedBody.active || pendingRuns.length > 0) {
+            showSuccess("已转入后台异步生成，页面将自动刷新进度");
+            const firstPending = pendingRuns[0];
+            if (firstPending && startPolling) {
+              startPolling(firstPending.runId, (doneRun) => {
+                if (doneRun.status === "completed") {
+                  showSuccess(`${TARGET_LABEL[firstPending.target] ?? firstPending.target} 后台生成已完成`);
+                } else if (doneRun.status === "failed") {
+                  setError(
+                    classifyCodegenFailure(
+                      (doneRun.metadata as Record<string, unknown>) ?? {},
+                      doneRun.log
+                    ).detail
+                  );
+                }
+                void fetchRuns();
+              });
+            }
+          } else {
+            showSuccess("三栈并行生成完成");
+          }
+        } else {
+          setError(generateAllErrorMessage(status, body));
+        }
       }).catch(e => setError(e.message))
       .finally(() => { setSyncProgress(null); void fetchRuns(); });
   }

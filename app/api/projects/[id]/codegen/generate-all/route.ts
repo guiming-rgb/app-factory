@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
+import { guardProjectCodegenWriteAccess } from "@/lib/auth/project-write-access";
 import { getApiUser } from "@/lib/auth/api-user";
 import { enforceRateLimit } from "@/lib/auth/rate-limit";
-import { type CodegenTarget } from "@/lib/codegen/runs";
+import { enqueueCodegenJob, shouldUseAsyncFlutterCodegen } from "@/lib/codegen/enqueue";
+import { findActiveCodegenRuns, type CodegenTarget } from "@/lib/codegen/runs";
 import {
   checkProjectCodegenEntitlement,
   recordProjectCodegenUsage,
+  type CodegenEntitlement,
 } from "@/lib/billing/project-codegen-entitlement";
 
 // 请求里同步跑完整生成或推送，和单平台生成路由一样给足 300 秒；平台中途掐断会留下一直 running 的记录
@@ -19,7 +22,7 @@ const ALL_TARGETS: CodegenTarget[] = ["flutter", "wechat", "harmony"];
 
 /**
  * POST: 并行生成三平台代码
- * P1: 代码生成并行化
+ * P1: 代码生成并行化；Phase 3B: 支持写权限守卫、活跃重入免误弹 402 与 Flutter 异步入队
  */
 export async function POST(
   req: NextRequest,
@@ -30,6 +33,9 @@ export async function POST(
   try {
     const access = await fetchProjectWithAccess(projectId, "id");
     if (!access.ok) return access.response;
+
+    const writeDenied = await guardProjectCodegenWriteAccess(projectId);
+    if (writeDenied) return writeDenied;
 
     const user = await getApiUser();
     const limited = await enforceRateLimit(req, "codegen", user?.id);
@@ -43,19 +49,63 @@ export async function POST(
     ) {
       return NextResponse.json({ error: "targets 包含不支持的平台" }, { status: 400 });
     }
-    const entitlement = await checkProjectCodegenEntitlement(
-      projectId,
-      targets.length,
-    );
-    if (!entitlement.allowed) {
-      return NextResponse.json({ error: entitlement.reason }, { status: 402 });
+
+    // 活跃重入免检 402 仅针对已存在活跃 run 的平台；仅对需新建的平台数校验剩余配额
+    const activeMap = await findActiveCodegenRuns(projectId, targets);
+    const targetsToCreate = targets.filter((t) => !activeMap[t]);
+    let entitlement: CodegenEntitlement | null = null;
+
+    if (targetsToCreate.length > 0) {
+      entitlement = await checkProjectCodegenEntitlement(
+        projectId,
+        targetsToCreate.length,
+      );
+      if (!entitlement.allowed) {
+        return NextResponse.json({ error: entitlement.reason }, { status: 402 });
+      }
+    } else {
+      const existingRuns = targets.map((t) => ({
+        target: t,
+        ok: true as const,
+        runId: activeMap[t]!.id,
+        status: activeMap[t]!.status,
+      }));
+      return NextResponse.json(
+        {
+          ok: true,
+          runs: existingRuns,
+          active: true,
+          message: "所选平台已有生成任务进行中，未重复启动 executor",
+        },
+        { status: 202 },
+      );
     }
 
-    // 并行执行（各同步执行器内部自行创建 codegen_run）
+    const useAsyncFlutter =
+      targetsToCreate.includes("flutter") && (await shouldUseAsyncFlutterCodegen());
+
+    // 并行执行（已有活跃 run 直接返回；异步 Flutter 走 enqueueCodegenJob，其余走同步执行器）
     const results = await Promise.allSettled(
       targets.map(async (target) => {
         try {
+          if (activeMap[target]) {
+            return {
+              target,
+              ok: true,
+              runId: activeMap[target]!.id,
+              status: activeMap[target]!.status,
+            };
+          }
           if (target === "flutter") {
+            if (useAsyncFlutter) {
+              const queued = await enqueueCodegenJob({
+                projectId,
+                target: "flutter",
+                userId: user?.id,
+                entitlement: entitlement ?? undefined,
+              });
+              return { target, ok: true, runId: queued.id, status: queued.status };
+            }
             const { runFlutterCodegenSync } = await import("@/lib/codegen/run-flutter-sync");
             const result = await runFlutterCodegenSync({ projectId, userId: user?.id });
             return { target, ok: true, runId: result.id, status: result.status };
@@ -87,7 +137,9 @@ export async function POST(
     const billableRuns = runs.filter(
       (run) => run.status !== "queued" && run.status !== "running",
     ).length;
-    await recordProjectCodegenUsage(entitlement, billableRuns);
+    if (entitlement && billableRuns > 0) {
+      await recordProjectCodegenUsage(entitlement, billableRuns);
+    }
 
     return NextResponse.json(
       {
@@ -95,7 +147,7 @@ export async function POST(
         runs,
         active: hasActive,
         message: hasActive
-          ? "部分平台已有生成任务进行中，未重复启动 executor"
+          ? "部分平台已转入后台异步生成，页面将自动刷新进度"
           : undefined,
         errors: errors.length ? errors : undefined,
       },

@@ -23,8 +23,9 @@ export type CodegenRun = {
 };
 
 const POLL_INTERVAL = 3000;
-/** 等生成结束最多这么久，超时提示用户稍后刷新 */
-const POLL_TIMEOUT = 15 * 60 * 1000;
+/** 等生成结束最多这么久（覆盖含 1 轮远程 GHA 修错的最长 25 分钟窗口），超时提示用户稍后刷新 */
+export const CODEGEN_POLL_TIMEOUT_MS = 25 * 60 * 1000;
+const POLL_TIMEOUT = CODEGEN_POLL_TIMEOUT_MS;
 const GHA_POLL_INTERVAL = 15000;
 
 /** Codegen 运行记录状态管理 Hook */
@@ -66,7 +67,7 @@ export function useCodegenRuns(projectId: string) {
       },
       onTimeout: () => {
         stopPollRef.current = null;
-        setError("生成超过 15 分钟还没结束，请稍后刷新页面查看");
+        setError("生成超过 25 分钟还没结束，请稍后刷新页面查看");
       },
       interval: POLL_INTERVAL,
       timeout: POLL_TIMEOUT,

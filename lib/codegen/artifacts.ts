@@ -19,9 +19,13 @@ export function isEphemeralProductionRuntime(): boolean {
 }
 
 export function resolveArtifactPath(relativePath: string): string {
+  if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
+    throw new Error("非法 artifact 路径");
+  }
   const normalized = relativePath.replace(/^\/+/, "");
-  const full = path.join(ARTIFACTS_ROOT, normalized);
-  if (!full.startsWith(ARTIFACTS_ROOT)) {
+  const resolvedRoot = path.resolve(ARTIFACTS_ROOT);
+  const full = path.resolve(resolvedRoot, normalized);
+  if (full !== resolvedRoot && !full.startsWith(resolvedRoot + path.sep)) {
     throw new Error("非法 artifact 路径");
   }
   return full;

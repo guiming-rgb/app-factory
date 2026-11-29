@@ -11,6 +11,61 @@ export type ClaimedCodegenRun = CodegenRunRow & {
   executionClaimed: boolean;
 };
 
+export class CodegenRunTerminalError extends Error {}
+export class CodegenRunCancelledError extends CodegenRunTerminalError {}
+
+/**
+ * 查询某项目指定平台下当前活跃（queued/running）的 run（用于 HTTP 重入优先返回 202，避免误弹 402）。
+ * 若测试环境未配置 Supabase 且未 mock 客户端则安全退回空对象；真实 DB 错误正常向上抛出。
+ */
+export async function findActiveCodegenRuns(
+  projectId: string,
+  targets: CodegenTarget[],
+): Promise<Partial<Record<CodegenTarget, CodegenRunRow>>> {
+  if (targets.length === 0) return {};
+
+  let supabase: ReturnType<typeof getSupabaseAdmin>;
+  try {
+    supabase = getSupabaseAdmin();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/Missing (NEXT_PUBLIC_SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)/.test(msg)) {
+      return {};
+    }
+    throw err;
+  }
+
+  const query = supabase.from("codegen_runs").select("*");
+  if (
+    !query ||
+    typeof (query as { eq?: unknown }).eq !== "function"
+  ) {
+    return {};
+  }
+
+  const scoped = query.eq("project_id", projectId);
+  if (typeof (scoped as { in?: unknown }).in !== "function") {
+    return {};
+  }
+
+  const { data, error } = await scoped
+    .in("target", targets)
+    .in("status", ["queued", "running"])
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    throw new Error(`查询 active codegen_runs 失败：${error.message}`);
+  }
+
+  const out: Partial<Record<CodegenTarget, CodegenRunRow>> = {};
+  for (const row of (data ?? []) as CodegenRunRow[]) {
+    if (!out[row.target]) {
+      out[row.target] = row;
+    }
+  }
+  return out;
+}
+
 export async function createCodegenRun(input: {
   projectId: string;
   target: CodegenTarget;
@@ -160,6 +215,81 @@ export async function markCodegenRunCompleted(
       metadata: result.metadata,
     },
     { fromStatus: "running" },
+  );
+}
+
+const MAX_COMPLETE_LOCK_RETRIES = 5;
+
+/**
+ * 基于 updated_at 乐观锁的原子完成流转（闭环 P3B-3）：
+ * 1. 锁前与 CAS 冲突重读均检查 cancelRequested，绝不覆写用户并发取消；
+ * 2. 合并保留已有 run.metadata（inngestEventId / forgePipeline / forgeRemoteGha / billingEntitlement）；
+ * 3. 若重试再入时已为 completed，合法返回 alreadyCompleted=true 衔接幂等记账子步，杜绝死锁。
+ */
+export async function completeCodegenRunWithLock(
+  runId: string,
+  result: {
+    artifact_path: string;
+    spec_source: string;
+    metadata?: Record<string, unknown>;
+  },
+): Promise<{ alreadyCompleted: boolean; run: CodegenRunRow }> {
+  for (let attempt = 0; attempt < MAX_COMPLETE_LOCK_RETRIES; attempt++) {
+    const run = await getCodegenRun(runId);
+    if (!run) {
+      throw new CodegenRunTerminalError(`codegen run 不存在：${runId}`);
+    }
+
+    const prevMeta = (run.metadata ?? {}) as Record<string, unknown>;
+    if (run.status === "failed") {
+      throw new CodegenRunTerminalError(
+        `codegen run 已处于 failed 终态：${run.log ?? runId}`,
+      );
+    }
+    if (prevMeta.cancelRequested === true) {
+      await markCodegenRunFailed(runId, "用户已取消代码生成任务");
+      throw new CodegenRunCancelledError("用户已取消代码生成任务");
+    }
+    if (run.status === "completed") {
+      return { alreadyCompleted: true, run };
+    }
+    if (run.status !== "running") {
+      throw new CodegenRunTerminalError(
+        `codegen run 状态不可完成（当前 ${run.status}，期望 running）`,
+      );
+    }
+
+    const nextMetadata: Record<string, unknown> = {
+      ...prevMeta,
+      ...(result.metadata ?? {}),
+    };
+
+    const { data, error } = await getSupabaseAdmin()
+      .from("codegen_runs")
+      .update({
+        status: "completed",
+        artifact_path: result.artifact_path,
+        spec_source: result.spec_source,
+        log: null,
+        metadata: nextMetadata,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", runId)
+      .eq("status", "running")
+      .eq("updated_at", run.updated_at)
+      .select("*")
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+    if (data) {
+      return { alreadyCompleted: false, run: data as CodegenRunRow };
+    }
+  }
+
+  throw new Error(
+    `completeCodegenRunWithLock 乐观锁冲突重试耗尽（runId=${runId}）`,
   );
 }
 

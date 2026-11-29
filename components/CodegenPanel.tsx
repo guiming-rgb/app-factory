@@ -43,7 +43,7 @@ export function CodegenPanel({ projectId, initialRuns = [], embedded = false }: 
   const doCancel = useCallback((id: string) => { void handleCancel(id, fetchRuns, setError); }, [handleCancel, fetchRuns, setError]);
   const doPushAll = useCallback(() => { void handlePushAll(fetchRuns, setError); }, [handlePushAll, fetchRuns, setError]);
   const doCopyRepo = useCallback((id: string, u: string) => { void handleCopyRepo(id, u, setError); }, [handleCopyRepo, setError]);
-  const doGenerateAll = useCallback(() => { void handleGenerateAll(["flutter", "wechat", "harmony"], fetchRuns, setError); }, [handleGenerateAll, fetchRuns, setError]);
+  const doGenerateAll = useCallback(() => { void handleGenerateAll(["flutter", "wechat", "harmony"], fetchRuns, setError, startPolling); }, [handleGenerateAll, fetchRuns, setError, startPolling]);
   const provisionBackend = useCallback(async () => {
     setProvisioning(true);
     setBackendMessage("");

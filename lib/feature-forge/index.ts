@@ -5,6 +5,14 @@ import type { ForgeAnalyzeResult, ForgeAnalyzer } from "./types";
 export { isFeatureForgeEnabled, runFlutterFeatureForge } from "./compile-loop";
 export { planCustomFeatures, collectCandidateFlows } from "./planner";
 export { generateCustomFeature, repairCustomFeature } from "./generator";
+export * from "./cache";
+export * from "./stage-store";
+export {
+  FEATURE_FORGE_MAX_FEATURES,
+  FEATURE_FORGE_MAX_FILES_PER_FEATURE,
+  FEATURE_FORGE_MAX_TOTAL_FILES,
+  FEATURE_FORGE_MAX_REPAIR_ROUNDS,
+} from "./types";
 export {
   validateForgedFeatureBundle,
   validateSingleForgedFile,
@@ -22,6 +30,7 @@ export {
   applyFeatureBundleToDir,
   removeFeatureFromDir,
   renderFeatureForgeReportMarkdown,
+  writeFeatureForgeReport,
   writeCustomFeaturesRegistry,
   syncCustomEntitiesDdl,
 } from "./overlay-flutter";
@@ -31,6 +40,7 @@ export type {
   FeatureForgePlannedItem,
   FeatureForgeReport,
   FeatureForgeItemOutcome,
+  FeatureForgeSkipReason,
   ForgedFeatureBundle,
   ForgedFile,
   ForgeAnalyzeResult,
