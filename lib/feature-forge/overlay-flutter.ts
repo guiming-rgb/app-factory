@@ -3,7 +3,12 @@ import path from "path";
 import { entityTableName } from "@/lib/app-spec/entity-scaffold";
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
 import type { AppSpec } from "@/lib/app-spec/types";
-import { isValidFeatureId, validateFeatureFilePath } from "./security-guard";
+import {
+  isValidFeatureId,
+  sanitizeCustomEntities,
+  sanitizeIcon,
+  validateFeatureFilePath,
+} from "./security-guard";
 import type {
   FeatureForgePlannedItem,
   FeatureForgeReport,
@@ -18,8 +23,15 @@ export class ForgeSecurityPathError extends Error {
   }
 }
 
-function escapeDartString(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$");
+export function escapeDartString(s: string): string {
+  return s
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 /**
@@ -86,7 +98,7 @@ async function resolveSafeCustomTarget(
   const segments = relativePath.split("/");
   await assertNoSymlinkAlongPath(rootReal, segments);
 
-  // 若目标已存在，额外确认是普通文件而非目录
+  // 若目标已存在，额外确认是普通文件（非目录、非符号链接、非硬链接）
   try {
     const existing = await fs.lstat(fullTarget);
     if (existing.isSymbolicLink()) {
@@ -94,6 +106,9 @@ async function resolveSafeCustomTarget(
     }
     if (existing.isDirectory()) {
       throw new ForgeSecurityPathError(`目标路径是目录，拒绝写入：${relativePath}`);
+    }
+    if (existing.nlink > 1) {
+      throw new ForgeSecurityPathError(`目标文件为硬链接（nlink=${existing.nlink}），拒绝写入：${relativePath}`);
     }
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
@@ -104,19 +119,52 @@ async function resolveSafeCustomTarget(
   return fullTarget;
 }
 
-/** 将通过安全检查的单个差异功能写入隔离目录 lib/features/custom/<featureId>/ */
+/**
+ * 将通过安全检查的单个差异功能原子写入隔离目录 lib/features/custom/<featureId>/：
+ * - 写入前先预检 bundle 内全部目标路径；
+ * - 任一文件写入失败时自动全量回滚已写入/覆盖的文件，绝不残留半截脏状态。
+ */
 export async function applyFeatureBundleToDir(
   appDir: string,
   bundle: ForgedFeatureBundle
 ): Promise<void> {
+  const plannedWrites: Array<{ target: string; content: string }> = [];
   for (const file of bundle.files) {
     const target = await resolveSafeCustomTarget(
       appDir,
       bundle.item.featureId,
       file.relativePath
     );
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, file.content, "utf8");
+    plannedWrites.push({ target, content: file.content });
+  }
+
+  const backups: Array<{ target: string; existed: boolean; prevContent?: Buffer }> = [];
+  try {
+    for (const item of plannedWrites) {
+      let existed = false;
+      let prevContent: Buffer | undefined;
+      try {
+        prevContent = await fs.readFile(item.target);
+        existed = true;
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw err;
+        }
+      }
+      await fs.mkdir(path.dirname(item.target), { recursive: true });
+      await fs.writeFile(item.target, item.content, "utf8");
+      backups.push({ target: item.target, existed, prevContent });
+    }
+  } catch (writeErr) {
+    for (let idx = backups.length - 1; idx >= 0; idx--) {
+      const b = backups[idx]!;
+      if (b.existed && b.prevContent !== undefined) {
+        await fs.writeFile(b.target, b.prevContent).catch(() => {});
+      } else {
+        await fs.rm(b.target, { force: true }).catch(() => {});
+      }
+    }
+    throw writeErr;
   }
 }
 
@@ -221,7 +269,7 @@ const customFeatureTables = <String>[];
     .filter((item) => item.entryPoint !== "route_only")
     .map(
       (item) =>
-        `  DashboardEntry("${escapeDartString(item.title)}", "${escapeDartString(item.routePath)}", ${item.icon}),`
+        `  DashboardEntry("${escapeDartString(item.title)}", "${escapeDartString(item.routePath)}", ${sanitizeIcon(item.icon)}),`
     );
 
   const customTables = collectCustomTableNames(activeItems);
@@ -262,7 +310,28 @@ export async function syncCustomEntitiesDdl(
   activeItems: FeatureForgePlannedItem[]
 ): Promise<{ addedTables: string[]; fullSql: string | null }> {
   const baseDdl = generateCreateTableDDL(spec);
-  const extraEntities = activeItems.flatMap((item) => item.extraEntities ?? []);
+  const existingNames = new Set<string>(
+    baseDdl.tableNames.map((t) => t.toLowerCase())
+  );
+  for (const e of spec.entities ?? []) {
+    const rawName = String((e as { name?: unknown }).name ?? "").trim();
+    if (!rawName) continue;
+    existingNames.add(rawName.toLowerCase());
+    const tbl = entityTableName({ name: rawName, fields: [] });
+    if (tbl) existingNames.add(tbl.toLowerCase());
+  }
+
+  // 入口二次运行 sanitizeCustomEntities（防脏缓存/外部注入绕过 planner 直接碰撞基础私有表或注入系统列）
+  const extraEntities = [];
+  for (const item of activeItems) {
+    const cleaned = sanitizeCustomEntities(item.extraEntities, existingNames);
+    for (const ent of cleaned) {
+      extraEntities.push(ent);
+      existingNames.add(ent.name.toLowerCase());
+      const tbl = entityTableName({ name: ent.name, fields: [] });
+      if (tbl) existingNames.add(tbl.toLowerCase());
+    }
+  }
 
   const rootReal = await fs.realpath(appDir);
   const sqlPath = await assertNoSymlinkAlongPath(rootReal, [

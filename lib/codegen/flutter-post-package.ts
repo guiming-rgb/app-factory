@@ -109,10 +109,15 @@ export async function packageFlutterArtifactsAndMeta(
   const zipBuf = await zipDirectory(appDir);
   const pkg = await writer(runId, fileName, zipBuf);
 
-  // 4. 产物结构复验（与 BaseCodegenExecutor:318-326 对齐）
+  // 4. 产物结构复验（与 BaseCodegenExecutor:318-326 对齐；远端 GHA 已验证通过时严禁宿主机重跑带网 pub get）
   const verification: ArtifactVerification = await verifier(
     pkg.relativePath,
-    "flutter"
+    "flutter",
+    {
+      skipHostDartAnalyze:
+        input.analyzeEnvironment === "gha-ubuntu-remote" ||
+        input.analyzeEnvironment === "vercel-no-docker",
+    }
   );
   if (!verification.ok) {
     throw new Error(`产物验证失败：${verification.errors.join("; ")}`);

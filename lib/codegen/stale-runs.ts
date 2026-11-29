@@ -98,7 +98,7 @@ async function cleanupByStatus(options: {
       }
     }
 
-    const { error: updateError } = await getSupabaseAdmin()
+    let updateQuery = getSupabaseAdmin()
       .from("codegen_runs")
       .update({
         status: "failed",
@@ -108,6 +108,23 @@ async function cleanupByStatus(options: {
       .eq("id", row.id)
       .eq("status", options.status);
 
+    // 补齐 CAS 时间戳条件，防止查询与写库之间恰好收到心跳更新的活跃任务被误杀
+    if (typeof (updateQuery as { lt?: unknown }).lt === "function") {
+      updateQuery = updateQuery.lt(options.staleColumn, cutoff);
+    }
+    if (typeof (updateQuery as { select?: unknown }).select === "function") {
+      updateQuery = (
+        updateQuery as unknown as {
+          select: (cols: string) => typeof updateQuery;
+        }
+      ).select("id");
+    }
+
+    const { data: updatedRows, error: updateError } = (await updateQuery) as {
+      data?: unknown;
+      error: { message: string } | null;
+    };
+
     if (updateError) {
       console.warn(
         `[cleanupStaleCodegenRuns] update failed id=${row.id}:`,
@@ -115,6 +132,26 @@ async function cleanupByStatus(options: {
       );
       continue;
     }
+    // CAS 未命中（查询与更新之间已更新心跳或变更状态）时严禁记入 cleaned 或取消远端构建
+    if (Array.isArray(updatedRows) && updatedRows.length === 0) {
+      continue;
+    }
+
+    // 若清理的是超时 running 任务且挂有远端 GHA 记录，尽力取消远端运行并删除候选包
+    if (options.status === "running" && row.metadata?.forgeRemoteGha) {
+      try {
+        const { cleanupForgeRemoteResources } = await import(
+          "@/lib/codegen/flutter-async-pipeline"
+        );
+        await cleanupForgeRemoteResources(String(row.id));
+      } catch (cleanupErr) {
+        console.warn(
+          `[cleanupStaleCodegenRuns] remote cleanup skipped id=${row.id}:`,
+          cleanupErr instanceof Error ? cleanupErr.message : cleanupErr
+        );
+      }
+    }
+
     cleaned.push(String(row.id));
   }
   return cleaned;

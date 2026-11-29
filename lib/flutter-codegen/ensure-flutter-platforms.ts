@@ -1,6 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { spawnSync } from "child_process";
+import { buildCleanToolEnv } from "@/lib/codegen/verify-artifact";
 
 const FLUTTER_PLATFORM_DIRS: Record<string, string> = {
   ios: "ios",
@@ -54,7 +55,7 @@ export async function ensureFlutterPlatformFolders(
     {
       cwd: appDir,
       encoding: "utf8",
-      env: process.env
+      env: buildCleanToolEnv()
     }
   );
 

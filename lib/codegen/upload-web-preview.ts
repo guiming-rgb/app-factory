@@ -11,6 +11,94 @@ import { zipDirectory } from "@/lib/codegen/zip";
  */
 
 /**
+ * Vercel 静态 Web 预览文件白名单（H-08）：
+ * 仅允许静态前端构建产物扩展名，严禁上传 vercel.json / package.json / api/** / .vercel/** / 服务端脚本，
+ * 彻底杜绝在共享预览 Vercel 项目中注入 Serverless Function 窃取项目环境变量。
+ */
+export const ALLOWED_VERCEL_STATIC_EXTENSIONS = new Set<string>([
+  ".html",
+  ".htm",
+  ".js",
+  ".mjs",
+  ".css",
+  ".json",
+  ".webmanifest",
+  ".wasm",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".svg",
+  ".ico",
+  ".webp",
+  ".avif",
+  ".ttf",
+  ".otf",
+  ".woff",
+  ".woff2",
+  ".txt",
+  ".map",
+  ".bin",
+  ".frag",
+  ".mp3",
+  ".wav",
+  ".ogg",
+  ".mp4",
+  ".webm",
+]);
+
+const FORBIDDEN_VERCEL_FILENAMES = new Set<string>([
+  "vercel.json",
+  "now.json",
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "tsconfig.json",
+  "next.config.js",
+  "next.config.mjs",
+  "next.config.ts",
+  "middleware.js",
+  "middleware.ts",
+  "middleware.mjs",
+]);
+
+export function isAllowedVercelStaticPath(relativePath: string): boolean {
+  if (
+    !relativePath ||
+    relativePath.includes("\0") ||
+    relativePath.includes("\\") ||
+    relativePath.startsWith("/")
+  ) {
+    return false;
+  }
+  const normalized = path.posix.normalize(relativePath);
+  if (
+    !normalized ||
+    normalized === "." ||
+    normalized === ".." ||
+    normalized.startsWith("../") ||
+    normalized.includes("/../")
+  ) {
+    return false;
+  }
+  const segments = normalized.split("/");
+  if (segments.some((seg) => !seg || seg.startsWith("."))) {
+    return false;
+  }
+  // 严禁 Vercel Functions 默认路由目录 api/**
+  if (segments[0]!.toLowerCase() === "api") {
+    return false;
+  }
+  const baseName = segments[segments.length - 1]!.toLowerCase();
+  if (FORBIDDEN_VERCEL_FILENAMES.has(baseName)) {
+    return false;
+  }
+  const ext = path.posix.extname(baseName).toLowerCase();
+  return ALLOWED_VERCEL_STATIC_EXTENSIONS.has(ext);
+}
+
+/**
  * 上传 Flutter Web 构建产物并返回相对路径。
  * 上传为一个 ZIP 包（浏览器无法直接解压），同时上传各文件为独立 artifact。
  * 返回预览用的相对路径（在 run 的 artifact 目录下）。
@@ -36,13 +124,14 @@ export async function uploadFlutterWebPreview(
       buffer
     );
 
-    // 上传 web 构建产物的关键文件（index.html + main.dart.js）
+    // 上传 web 构建产物的关键文件（严格受静态白名单约束）
     try {
       const files = await fs.readdir(webBuildDir);
       for (const file of files) {
+        if (!isAllowedVercelStaticPath(file)) continue;
         const fp = path.join(webBuildDir, file);
-        const stat = await fs.stat(fp);
-        if (stat.isFile()) {
+        const stat = await fs.lstat(fp);
+        if (stat.isFile() && !stat.isSymbolicLink()) {
           const content = await fs.readFile(fp);
           await writeArtifactFile(runId, `flutter-web/${file}`, content);
         }
@@ -96,7 +185,12 @@ export async function deployFlutterWebToVercel(
   if (!projectId) return { error: "未配置 FLUTTER_WEB_VERCEL_PROJECT_ID，跳过 Web 预览部署" };
 
   try {
-    // Vercel API: 创建部署（预览环境）
+    const collectedFiles = await collectFilesForVercel(webBuildDir);
+    if (collectedFiles.length === 0) {
+      return { error: "Web 预览目录中未找到合法静态文件，已中止部署" };
+    }
+
+    // Vercel API: 创建纯静态预览部署（锁死 framework: null，杜绝自动识别框架执行构建脚本）
     const deployRes = await fetch("https://api.vercel.com/v13/deployments", {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -105,7 +199,8 @@ export async function deployFlutterWebToVercel(
         name: `app-factory-${appName}`,
         project: projectId,
         target: "preview",
-        files: await collectFilesForVercel(webBuildDir),
+        projectSettings: { framework: null },
+        files: collectedFiles,
       }),
     });
 
@@ -131,11 +226,17 @@ export async function collectFilesForVercel(dir: string): Promise<Array<{ file: 
   async function walk(currentDir: string, prefix = "") {
     const entries = await fs.readdir(currentDir, { withFileTypes: true });
     for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      // 严禁遍历隐藏目录（如 .vercel / .git）与 Vercel Serverless 目录 api/
+      if (entry.name.startsWith(".")) continue;
+      if (!prefix && entry.name.toLowerCase() === "api") continue;
+
       const fullPath = path.join(currentDir, entry.name);
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         await walk(fullPath, relativePath);
       } else if (entry.isFile()) {
+        if (!isAllowedVercelStaticPath(relativePath)) continue;
         const content = await fs.readFile(fullPath);
         files.push({ file: relativePath, data: content.toString("base64"), encoding: "base64" });
       }

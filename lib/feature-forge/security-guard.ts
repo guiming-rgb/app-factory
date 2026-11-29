@@ -1,4 +1,5 @@
 import path from "path";
+import { entityTableName } from "@/lib/app-spec/entity-scaffold";
 import type {
   FeatureForgeCustomEntity,
   FeatureForgeEntityFieldType,
@@ -36,6 +37,12 @@ export const SQL_RESERVED_IDENTIFIERS = new Set([
   "user_id",
   "created_at",
   "updated_at",
+  "ctid",
+  "xmin",
+  "xmax",
+  "cmin",
+  "cmax",
+  "tableoid",
   "all",
   "analyse",
   "analyze",
@@ -213,9 +220,153 @@ const FORBIDDEN_SNIPPET_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /\bHttpClient\b/, label: "禁止直接使用 dart:io HttpClient" },
   { re: /\bWebSocket\s*\.\s*connect\b/, label: "禁止直接发起裸 WebSocket 连接" },
   { re: /\bRawSocket\b|\bSocket\s*\.\s*connect\b/, label: "禁止裸 Socket 连接" },
+  {
+    re: /\b(?:MethodChannel|EventChannel|BasicMessageChannel|OptionalMethodChannel|SystemChannels|BinaryMessenger)\b/,
+    label: "禁止直接调用平台通道 API (MethodChannel / SystemChannels)",
+  },
+  {
+    re: /\bImage\s*\.\s*network\b|\bNetworkImage\b/,
+    label: "禁止直接加载外部网络图片 (Image.network / NetworkImage)",
+  },
+  { re: /\bsk-proj-[a-zA-Z0-9_-]{20,}\b/, label: "检测到疑似硬编码 API 密钥 (sk-proj-*)" },
   { re: /\bsk-[a-zA-Z0-9]{20,}\b/, label: "检测到疑似硬编码 API 密钥 (sk-*)" },
+  { re: /\bsk_(?:live|test)_[a-zA-Z0-9]{16,}\b/, label: "检测到疑似硬编码 Stripe 密钥 (sk_live_/sk_test_)" },
   { re: /\bghp_[a-zA-Z0-9]{20,}\b/, label: "检测到疑似硬编码 GitHub Token" },
+  { re: /\bgithub_pat_[a-zA-Z0-9_]{20,}\b/, label: "检测到疑似硬编码 GitHub Fine-Grained Token" },
+  { re: /\bAKIA[0-9A-Z]{16}\b/, label: "检测到疑似硬编码 AWS Access Key (AKIA*)" },
+  {
+    re: /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/,
+    label: "检测到疑似硬编码 JWT 凭据 (eyJ...)",
+  },
 ];
+
+const SECRET_STRING_PATTERNS: Array<{ re: RegExp; label: string }> = [
+  { re: /sk-proj-[a-zA-Z0-9_-]{20,}/, label: "检测到疑似硬编码 API 密钥 (sk-proj-*)" },
+  { re: /sk-[a-zA-Z0-9]{20,}/, label: "检测到疑似硬编码 API 密钥 (sk-*)" },
+  { re: /sk_(?:live|test)_[a-zA-Z0-9]{16,}/, label: "检测到疑似硬编码 Stripe 密钥 (sk_live_/sk_test_)" },
+  { re: /ghp_[a-zA-Z0-9]{20,}/, label: "检测到疑似硬编码 GitHub Token" },
+  { re: /github_pat_[a-zA-Z0-9_]{20,}/, label: "检测到疑似硬编码 GitHub Fine-Grained Token" },
+  { re: /AKIA[0-9A-Z]{16}/, label: "检测到疑似硬编码 AWS Access Key (AKIA*)" },
+  {
+    re: /eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/,
+    label: "检测到疑似硬编码 JWT 凭据 (eyJ...)",
+  },
+];
+
+const ALLOWED_EXTERNAL_URL_HOSTS = new Set(["localhost", "127.0.0.1", "example.com"]);
+const ROUTE_PATH_RE = /^\/custom\/[a-z][a-z0-9_]{1,39}$/;
+const WIDGET_CLASS_RE = /^[A-Z][A-Za-z0-9_]{1,60}$/;
+const MATERIAL_ICON_RE = /^Icons\.[a-z][a-z0-9_]{1,48}$/;
+const ALLOWED_ENTRY_POINTS = new Set(["dashboard_card", "profile_menu", "route_only"]);
+
+function decodeDartStringEscapes(rawValue: string, isRaw: boolean): string {
+  if (isRaw) return rawValue;
+  return rawValue.replace(
+    /\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([nrtbfv'"\\$]))/g,
+    (match, uBrace, u4, x2, simple) => {
+      if (uBrace) {
+        const cp = Number.parseInt(uBrace, 16);
+        return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      if (u4) return String.fromCharCode(Number.parseInt(u4, 16));
+      if (x2) return String.fromCharCode(Number.parseInt(x2, 16));
+      switch (simple) {
+        case "n":
+          return "\n";
+        case "r":
+          return "\r";
+        case "t":
+          return "\t";
+        case "b":
+          return "\b";
+        case "f":
+          return "\f";
+        case "v":
+          return "\v";
+        default:
+          return simple ?? match;
+      }
+    }
+  );
+}
+
+/** 还原相邻字符串字面量与 '+' 拼接及转义序列，防止拆分字符串绕过密钥/URL/占位文案扫描 */
+function findForbiddenStringLiterals(
+  relativePath: string,
+  tokens: DartToken[]
+): string[] {
+  const errors: string[] = [];
+  const mergedStrings: Array<{ text: string; line: number; wasConcatenated: boolean }> = [];
+
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (tok.kind !== "string") {
+      i++;
+      continue;
+    }
+    let acc = decodeDartStringEscapes(tok.value, tok.raw);
+    const startLine = tok.line;
+    let concatCount = 1;
+    let j = i + 1;
+    while (j < tokens.length) {
+      const next = tokens[j]!;
+      if (next.kind === "string") {
+        acc += decodeDartStringEscapes(next.value, next.raw);
+        concatCount++;
+        j++;
+        continue;
+      }
+      if (
+        next.kind === "punct" &&
+        next.text === "+" &&
+        tokens[j + 1]?.kind === "string"
+      ) {
+        const rhs = tokens[j + 1] as Extract<DartToken, { kind: "string" }>;
+        acc += decodeDartStringEscapes(rhs.value, rhs.raw);
+        concatCount++;
+        j += 2;
+        continue;
+      }
+      break;
+    }
+    mergedStrings.push({ text: acc, line: startLine, wasConcatenated: concatCount > 1 });
+    i = j;
+  }
+
+  for (const item of mergedStrings) {
+    for (const rule of SECRET_STRING_PATTERNS) {
+      if (rule.re.test(item.text)) {
+        errors.push(`${relativePath}:${item.line} 字符串字面量${rule.label}`);
+      }
+    }
+    if (item.wasConcatenated) {
+      const placeholderHit = item.text.match(PLACEHOLDER_TEXT_RE);
+      if (placeholderHit) {
+        errors.push(
+          `${relativePath}:${item.line} 拼接字符串含占位文案 (${placeholderHit[0]})`
+        );
+      }
+    }
+    const urlRe = /https?:\/\/[^\s"'<>)]+/gi;
+    let m: RegExpExecArray | null;
+    while ((m = urlRe.exec(item.text)) !== null) {
+      let host = "";
+      try {
+        host = new URL(m[0]).hostname.toLowerCase();
+      } catch {
+        host = "";
+      }
+      if (!host || !ALLOWED_EXTERNAL_URL_HOSTS.has(host)) {
+        errors.push(
+          `${relativePath}:${item.line} 禁止硬编码非白名单外联 URL (${m[0].slice(0, 60)})`
+        );
+      }
+    }
+  }
+
+  return errors;
+}
 
 type DartToken =
   | { kind: "ident"; text: string; line: number }
@@ -765,6 +916,22 @@ export function validateDartImports(
   while (i < tokens.length) {
     const tok = tokens[i]!;
     if (tok.kind === "punct") {
+      // 全作用域拦截 @pragma 与 @prefix.pragma 编译器指令（M-01）
+      if (tok.text === "@") {
+        const t1 = tokens[i + 1];
+        const t2 = tokens[i + 2];
+        const t3 = tokens[i + 3];
+        if (
+          (t1?.kind === "ident" && t1.text === "pragma") ||
+          (t1?.kind === "ident" &&
+            t2?.kind === "punct" &&
+            t2.text === "." &&
+            t3?.kind === "ident" &&
+            t3.text === "pragma")
+        ) {
+          errors.push(`${relativePath}:${tok.line} 禁止使用 @pragma 编译器指令`);
+        }
+      }
       if (tok.text === "{") {
         braceDepth++;
       } else if (tok.text === "}") {
@@ -802,9 +969,44 @@ export function validateDartImports(
       continue;
     }
 
+    // 全作用域拦截 external 外部原生/FFI 声明修饰符（忽略属性访问 foo.external）
+    if (tok.kind === "ident" && tok.text === "external") {
+      const prevAny = i > 0 ? tokens[i - 1] : null;
+      const nextAny = tokens[i + 1];
+      if (
+        !(prevAny?.kind === "punct" && prevAny.text === ".") &&
+        nextAny?.kind === "ident"
+      ) {
+        errors.push(`${relativePath}:${tok.line} 禁止使用 external 外部声明`);
+      }
+    }
+
     if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && tok.kind === "ident") {
       const prev = i > 0 ? tokens[i - 1] : null;
       const next = tokens[i + 1];
+
+      // 拦截 Dart Augmentations 语法（augment library / augment import / augment class 等）
+      if (tok.text === "augment") {
+        const atBoundary =
+          prev === null ||
+          (prev.kind === "punct" &&
+            (prev.text === ";" || prev.text === ")" || prev.text === "}")) ||
+          seenAnnotationSinceBoundary;
+        if (
+          atBoundary &&
+          (next?.kind === "string" ||
+            (next?.kind === "ident" &&
+              (next.text === "library" ||
+                next.text === "import" ||
+                next.text === "export" ||
+                TOP_LEVEL_DECL_KEYWORDS.has(next.text))))
+        ) {
+          errors.push(`${relativePath}:${tok.line} 禁止使用 augment 指令`);
+          seenAnnotationSinceBoundary = false;
+          i++;
+          continue;
+        }
+      }
 
       if (
         tok.text === "import" ||
@@ -900,9 +1102,13 @@ export function validateDartImports(
         }
       } else if (
         seenAnnotationSinceBoundary &&
-        !(prev?.kind === "punct" && prev.text === "@") &&
+        !(
+          prev?.kind === "punct" &&
+          (prev.text === "@" || prev.text === "." || prev.text === "<" || prev.text === ",")
+        ) &&
         TOP_LEVEL_DECL_KEYWORDS.has(tok.text)
       ) {
+        // 修复 Probe D1：注解成员访问（@A.base / @A<base>）不得重置 seenAnnotationSinceBoundary
         seenAnnotationSinceBoundary = false;
       }
     }
@@ -925,10 +1131,148 @@ function isIdentTok(tok: DartToken | undefined, text: string): boolean {
   return tok !== undefined && tok.kind === "ident" && tok.text === text;
 }
 
+/** 递归判断 `{ ... }` 是否仅由分号、嵌套空块 `{ {} }`、空 `return;` 或 `return null;` 组成（封死 Probe D2） */
+function matchEmptyBlockEnd(tokens: DartToken[], openBraceIdx: number): number | null {
+  if (!isPunctTok(tokens[openBraceIdx], "{")) return null;
+  let k = openBraceIdx + 1;
+  let seenReturn = false;
+  while (k < tokens.length) {
+    if (isPunctTok(tokens[k], "}")) {
+      return k;
+    }
+    if (isPunctTok(tokens[k], ";")) {
+      k++;
+      continue;
+    }
+    if (!seenReturn && isPunctTok(tokens[k], "{")) {
+      const nestedEnd = matchEmptyBlockEnd(tokens, k);
+      if (nestedEnd === null) return null;
+      k = nestedEnd + 1;
+      continue;
+    }
+    if (!seenReturn && isIdentTok(tokens[k], "return")) {
+      seenReturn = true;
+      k++;
+      let nullWrap = 0;
+      while (isPunctTok(tokens[k], "(")) {
+        nullWrap++;
+        k++;
+      }
+      if (isIdentTok(tokens[k], "null")) {
+        k++;
+        while (nullWrap > 0 && isPunctTok(tokens[k], ")")) {
+          nullWrap--;
+          k++;
+        }
+        if (nullWrap !== 0) return null;
+      } else if (nullWrap > 0) {
+        return null;
+      }
+      if (!isPunctTok(tokens[k], ";")) return null;
+      k++;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+function isEmptyClosureAt(tokens: DartToken[], paramOpenIdx: number): boolean {
+  if (!isPunctTok(tokens[paramOpenIdx], "(")) return false;
+  let j = paramOpenIdx + 1;
+  let pDepth = 1;
+  while (j < tokens.length && pDepth > 0) {
+    const cur = tokens[j]!;
+    if (cur.kind === "punct") {
+      if (cur.text === "(") pDepth++;
+      else if (cur.text === ")") pDepth--;
+    }
+    j++;
+  }
+  if (pDepth !== 0) return false;
+
+  // 跳过可选的 async / async* / sync*
+  if (isIdentTok(tokens[j], "async") || isIdentTok(tokens[j], "sync")) {
+    j++;
+    if (isPunctTok(tokens[j], "*")) {
+      j++;
+    }
+  }
+
+  const bodyTok = tokens[j];
+  if (!bodyTok || bodyTok.kind !== "punct") return false;
+
+  // 形式 1：空函数体 `{}`（含 `;`、嵌套空块 `{ {} }`、`return;`、`return null;`）
+  if (bodyTok.text === "{") {
+    return matchEmptyBlockEnd(tokens, j) !== null;
+  }
+
+  // 形式 2：箭头空操作 `=> null` / `=> (null)` 或 `=> {}` / `=> ({})` / `=> const <T>{}`
+  if (bodyTok.text === "=" && isPunctTok(tokens[j + 1], ">")) {
+    let k = j + 2;
+    let exprWrap = 0;
+    while (isPunctTok(tokens[k], "(")) {
+      exprWrap++;
+      k++;
+    }
+
+    if (isIdentTok(tokens[k], "null")) {
+      k++;
+      while (exprWrap > 0 && isPunctTok(tokens[k], ")")) {
+        exprWrap--;
+        k++;
+      }
+      if (exprWrap !== 0) return false;
+      const afterNull = tokens[k];
+      return (
+        !afterNull ||
+        isPunctTok(afterNull, ",") ||
+        isPunctTok(afterNull, ")") ||
+        isPunctTok(afterNull, ";") ||
+        isPunctTok(afterNull, "]")
+      );
+    }
+
+    if (isIdentTok(tokens[k], "const")) {
+      k++;
+    }
+    if (isPunctTok(tokens[k], "<")) {
+      let angleDepth = 1;
+      k++;
+      while (k < tokens.length && angleDepth > 0) {
+        const cur = tokens[k]!;
+        if (cur.kind === "punct") {
+          if (cur.text === "<") angleDepth++;
+          else if (cur.text === ">") angleDepth--;
+        }
+        k++;
+      }
+    }
+    if (isPunctTok(tokens[k], "{") && isPunctTok(tokens[k + 1], "}")) {
+      k += 2;
+      while (exprWrap > 0 && isPunctTok(tokens[k], ")")) {
+        exprWrap--;
+        k++;
+      }
+      if (exprWrap !== 0) return false;
+      const afterBrace = tokens[k];
+      return (
+        !afterBrace ||
+        isPunctTok(afterBrace, ",") ||
+        isPunctTok(afterBrace, ")") ||
+        isPunctTok(afterBrace, ";") ||
+        isPunctTok(afterBrace, "]")
+      );
+    }
+  }
+
+  return false;
+}
+
 /**
  * 基于词法 token 流扫描空交互事件回调：
  * - 天然免疫参数默认值字符串中的括号（如 `([String s = ")"]) {}`）以及 `${...}` 插值内注释；
- * - 覆盖零参/单参/多参/带类型/默认参数后的空块 `{}`（含仅 `;` / `return;`）以及 `=> null` / `=> {}` / `=> const <T>{}`。
+ * - 覆盖括号包裹空回调 `(() {})`、嵌套空块 `{ {} }`、`{ return null; }` 以及 `=> null` / `=> {}` / `=> const <T>{}`。
  */
 export function findEmptyEventHandlers(
   relativePath: string,
@@ -946,92 +1290,19 @@ export function findEmptyEventHandlers(
       continue;
     }
 
-    let j = i + 3;
-    let pDepth = 1;
-    while (j < tokens.length && pDepth > 0) {
-      const cur = tokens[j]!;
-      if (cur.kind === "punct") {
-        if (cur.text === "(") pDepth++;
-        else if (cur.text === ")") pDepth--;
-      }
-      j++;
-    }
-    if (pDepth !== 0) continue;
-
-    // 跳过可选的 async / async* / sync*
-    if (isIdentTok(tokens[j], "async") || isIdentTok(tokens[j], "sync")) {
-      j++;
-      if (isPunctTok(tokens[j], "*")) {
-        j++;
-      }
-    }
-
-    const bodyTok = tokens[j];
-    if (!bodyTok || bodyTok.kind !== "punct") continue;
-
-    // 形式 1：空函数体 `{}`（含仅 `;` 或 `return;` 的空操作）
-    if (bodyTok.text === "{") {
-      let k = j + 1;
-      while (isPunctTok(tokens[k], ";")) {
-        k++;
-      }
-      if (isIdentTok(tokens[k], "return")) {
-        k++;
-        while (isPunctTok(tokens[k], ";")) {
-          k++;
-        }
-      }
-      if (isPunctTok(tokens[k], "}")) {
+    // 兼容外层括号包裹（如 onPressed: (() {}) 或 onPressed: (((() => null)))）及 Record 类型参数
+    let candidate = i + 2;
+    let flagged = false;
+    while (isPunctTok(tokens[candidate], "(")) {
+      if (isEmptyClosureAt(tokens, candidate)) {
         errors.push(`${relativePath}:${tok.line} 含空交互事件回调`);
+        flagged = true;
+        break;
       }
-      continue;
+      if (!isPunctTok(tokens[candidate + 1], "(")) break;
+      candidate++;
     }
-
-    // 形式 2：箭头空操作 `=> null` 或 `=> {}` / `=> const <T>{}`
-    if (bodyTok.text === "=" && isPunctTok(tokens[j + 1], ">")) {
-      let k = j + 2;
-      if (isIdentTok(tokens[k], "null")) {
-        const afterNull = tokens[k + 1];
-        if (
-          !afterNull ||
-          isPunctTok(afterNull, ",") ||
-          isPunctTok(afterNull, ")") ||
-          isPunctTok(afterNull, ";") ||
-          isPunctTok(afterNull, "]")
-        ) {
-          errors.push(`${relativePath}:${tok.line} 含空交互事件回调`);
-        }
-        continue;
-      }
-
-      if (isIdentTok(tokens[k], "const")) {
-        k++;
-      }
-      if (isPunctTok(tokens[k], "<")) {
-        let angleDepth = 1;
-        k++;
-        while (k < tokens.length && angleDepth > 0) {
-          const cur = tokens[k]!;
-          if (cur.kind === "punct") {
-            if (cur.text === "<") angleDepth++;
-            else if (cur.text === ">") angleDepth--;
-          }
-          k++;
-        }
-      }
-      if (isPunctTok(tokens[k], "{") && isPunctTok(tokens[k + 1], "}")) {
-        const afterBrace = tokens[k + 2];
-        if (
-          !afterBrace ||
-          isPunctTok(afterBrace, ",") ||
-          isPunctTok(afterBrace, ")") ||
-          isPunctTok(afterBrace, ";") ||
-          isPunctTok(afterBrace, "]")
-        ) {
-          errors.push(`${relativePath}:${tok.line} 含空交互事件回调`);
-        }
-      }
-    }
+    if (flagged) continue;
   }
 
   return errors;
@@ -1064,6 +1335,9 @@ export function validateSingleForgedFile(
   }
   if (/[\u202A-\u202E\u2066-\u2069]/.test(content)) {
     errors.push(`${file.relativePath}: 禁止包含双向文本控制字符 (BiDi)`);
+  }
+  if (/[\u200B-\u200F\u2060\uFEFF]/.test(content)) {
+    errors.push(`${file.relativePath}: 禁止包含零宽或不可见格式控制字符`);
   }
 
   const byteLen = Buffer.byteLength(content, "utf8");
@@ -1107,6 +1381,8 @@ export function validateSingleForgedFile(
     }
   }
 
+  errors.push(...findForbiddenStringLiterals(file.relativePath, lexed.tokens));
+
   if (expectedEntryFile && expectedWidgetClass && file.relativePath === expectedEntryFile) {
     const classRe = new RegExp(
       `\\bclass\\s+${expectedWidgetClass}\\s+extends\\s+(?:StatelessWidget|StatefulWidget|ConsumerWidget|ConsumerStatefulWidget)\\b`
@@ -1128,8 +1404,78 @@ export function validateForgedFeatureBundle(
   const errors: string[] = [];
   const { item, files } = bundle;
 
-  if (!isValidFeatureId(item.featureId)) {
-    errors.push(`非法 featureId: ${item.featureId}`);
+  // 完整校验 bundle.item 全部元数据字段（封死 Probe E：禁止通过 item.icon/title/routePath/entryWidgetClass/extraEntities 注入 Dart/DDL）
+  if (!item || typeof item !== "object") {
+    return { ok: false, errors: ["缺少合法 bundle.item 元数据"] };
+  }
+  if (typeof item.featureId !== "string" || !isValidFeatureId(item.featureId)) {
+    errors.push(`非法 featureId: ${String(item.featureId)}`);
+  }
+  if (
+    typeof item.title !== "string" ||
+    item.title.trim().length === 0 ||
+    item.title.length > 40 ||
+    /[\x00-\x1f\x7f\r\n\u2028\u2029\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/.test(
+      item.title
+    )
+  ) {
+    errors.push("非法功能标题 item.title（禁止空值、超长、换行或控制字符）");
+  }
+  if (
+    typeof item.routePath !== "string" ||
+    !ROUTE_PATH_RE.test(item.routePath) ||
+    item.routePath !== `/custom/${item.featureId}`
+  ) {
+    errors.push(`非法路由 item.routePath: ${String(item.routePath)}`);
+  }
+  if (
+    typeof item.entryWidgetClass !== "string" ||
+    !WIDGET_CLASS_RE.test(item.entryWidgetClass)
+  ) {
+    errors.push(`非法入口类名 item.entryWidgetClass: ${String(item.entryWidgetClass)}`);
+  }
+  if (
+    typeof item.entryFile !== "string" ||
+    validateFeatureFilePath(item.featureId, item.entryFile) !== null
+  ) {
+    errors.push(`非法入口文件路径 item.entryFile: ${String(item.entryFile)}`);
+  }
+  if (
+    typeof item.icon !== "string" ||
+    !MATERIAL_ICON_RE.test(item.icon) ||
+    !ALLOWED_MATERIAL_ICONS.has(item.icon)
+  ) {
+    errors.push(`非法图标标识符 item.icon（不在白名单中）: ${String(item.icon)}`);
+  }
+  if (
+    typeof item.entryPoint !== "string" ||
+    !ALLOWED_ENTRY_POINTS.has(item.entryPoint)
+  ) {
+    errors.push(`非法入口位置 item.entryPoint: ${String(item.entryPoint)}`);
+  }
+  if (item.extraEntities !== undefined) {
+    if (!Array.isArray(item.extraEntities)) {
+      errors.push("非法 item.extraEntities（必须为数组）");
+    } else if (item.extraEntities.length > 2) {
+      errors.push(`item.extraEntities 超过单功能上限 2（实际 ${item.extraEntities.length}）`);
+    } else {
+      const sanitized = sanitizeCustomEntities(item.extraEntities, new Set());
+      if (sanitized.length !== item.extraEntities.length) {
+        errors.push("item.extraEntities 含非法实体名、保留字或冲突表名");
+      } else {
+        for (let idx = 0; idx < item.extraEntities.length; idx++) {
+          const orig = item.extraEntities[idx]!;
+          const clean = sanitized[idx]!;
+          if (
+            orig.name !== clean.name ||
+            !Array.isArray(orig.fields) ||
+            orig.fields.length !== clean.fields.length
+          ) {
+            errors.push(`item.extraEntities[${idx}] 含未规范化实体名或非法字段定义`);
+          }
+        }
+      }
+    }
   }
   if (!Array.isArray(files) || files.length === 0) {
     errors.push("未生成任何文件");
@@ -1182,14 +1528,26 @@ export function validateForgedFeatureBundle(
   return { ok: errors.length === 0, errors };
 }
 
-/** 校验并清洗自定义实体（绝不让 LLM 写 SQL，仅允许非保留字的安全标识符与字段类型白名单） */
+/** 校验并清洗自定义实体（绝不让 LLM 写 SQL，按最终 entityTableName 归一化防复数碰撞并封禁 PG 系统列） */
 export function sanitizeCustomEntities(
   rawEntities: unknown,
   existingEntityNames: Set<string>
 ): FeatureForgeCustomEntity[] {
   if (!Array.isArray(rawEntities)) return [];
   const result: FeatureForgeCustomEntity[] = [];
-  const seen = new Set<string>(existingEntityNames);
+  const seenNames = new Set<string>();
+  const seenTables = new Set<string>();
+
+  for (const existing of existingEntityNames) {
+    const trimmed = String(existing ?? "").trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    seenNames.add(lower);
+    seenTables.add(lower);
+    const tbl = entityTableName({ name: trimmed, fields: [] });
+    if (tbl) seenTables.add(tbl.toLowerCase());
+  }
+
   const identRe = /^[a-z][a-z0-9_]{1,40}$/;
 
   for (const raw of rawEntities.slice(0, 2)) {
@@ -1198,12 +1556,16 @@ export function sanitizeCustomEntities(
     const rawName = typeof obj.name === "string" ? obj.name.trim().toLowerCase() : "";
     const bareName = rawName.replace(/^custom_/, "");
     const normalizedName = rawName.startsWith("custom_") ? rawName : `custom_${rawName}`;
+    const resolvedTable = entityTableName({ name: normalizedName, fields: [] }).toLowerCase();
     if (
       !bareName ||
       !identRe.test(normalizedName) ||
       SQL_RESERVED_IDENTIFIERS.has(normalizedName) ||
       SQL_RESERVED_IDENTIFIERS.has(bareName) ||
-      seen.has(normalizedName)
+      SQL_RESERVED_IDENTIFIERS.has(resolvedTable) ||
+      seenNames.has(normalizedName) ||
+      seenTables.has(normalizedName) ||
+      seenTables.has(resolvedTable)
     ) {
       continue;
     }
@@ -1232,7 +1594,9 @@ export function sanitizeCustomEntities(
       });
     }
     if (fields.length === 0) continue;
-    seen.add(normalizedName);
+    seenNames.add(normalizedName);
+    seenTables.add(normalizedName);
+    seenTables.add(resolvedTable);
     result.push({
       name: normalizedName,
       fields,

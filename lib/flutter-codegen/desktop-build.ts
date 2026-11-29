@@ -5,6 +5,7 @@ import path from "path";
 import AdmZip from "adm-zip";
 
 import { hasFlutter } from "@/lib/utils/has-flutter";
+import { buildCleanToolEnv } from "@/lib/codegen/verify-artifact";
 import { zipDirectory } from "@/lib/codegen/zip";
 import type { DesktopBuildTarget, DesktopBuildItem, DesktopBuildSummary } from "@/lib/sandbox/desktop-types";
 
@@ -87,7 +88,7 @@ function runFlutterBuild(
       cwd: appDir,
       encoding: "utf8",
       timeout: buildTimeoutMs(),
-      env: process.env
+      env: buildCleanToolEnv()
     }
   );
   const output = [r.stdout, r.stderr].filter(Boolean).join("\n").slice(-4000);

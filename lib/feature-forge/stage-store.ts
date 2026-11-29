@@ -2,6 +2,8 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import path from "path";
 
+import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
+import type { AppSpec } from "@/lib/app-spec/types";
 import {
   isEphemeralProductionRuntime,
   resolveArtifactPath,
@@ -83,13 +85,33 @@ export type ForgeStageManifestDoc = {
   createdAt: string;
 };
 
+export type ForgeSpecSnapshotDoc = {
+  runId: string;
+  projectId: string;
+  projectTitle: string;
+  specFingerprint: string;
+  specSource: string;
+  specWarning?: string;
+  spec: AppSpec;
+  createdAt: string;
+};
+
 export function sha256Hex(input: Buffer | string): string {
   return createHash("sha256").update(input).digest("hex");
+}
+
+function normalizeForgeRound(round = 0): number {
+  if (!Number.isFinite(round) || round < 0) return 0;
+  return Math.floor(round);
 }
 
 /** 全部跨 step 存储键严格限制在 3 段（depth 2），自动纳入 7 天清理 */
 export function forgePlanStorageKey(runId: string): string {
   return `${assertSafeStorageSegment("runId", runId)}/forge/plan.json`;
+}
+
+export function forgeSpecSnapshotStorageKey(runId: string): string {
+  return `${assertSafeStorageSegment("runId", runId)}/forge/spec.json`;
 }
 
 export function forgeBundleStorageKey(runId: string, featureId: string): string {
@@ -100,12 +122,14 @@ export function forgeBundleStorageKey(runId: string, featureId: string): string 
   return `${safeRun}/forge/bundle-${featureId}.json`;
 }
 
-export function forgeCandidateZipStorageKey(runId: string): string {
-  return `${assertSafeStorageSegment("runId", runId)}/forge/candidate-flutter.zip`;
+/** 按轮次不可变命名，杜绝 round 0 裁决/重试误删或覆盖 round 1 候选包 */
+export function forgeCandidateZipStorageKey(runId: string, round = 0): string {
+  return `${assertSafeStorageSegment("runId", runId)}/forge/candidate-r${normalizeForgeRound(round)}.zip`;
 }
 
-export function forgeStageManifestStorageKey(runId: string): string {
-  return `${assertSafeStorageSegment("runId", runId)}/forge/stage-manifest.json`;
+/** 按轮次不可变命名，杜绝跨轮次 manifest 互相覆写 */
+export function forgeStageManifestStorageKey(runId: string, round = 0): string {
+  return `${assertSafeStorageSegment("runId", runId)}/forge/manifest-r${normalizeForgeRound(round)}.json`;
 }
 
 const defaultStageAdapter: ForgeStageStorageAdapter = {
@@ -218,7 +242,52 @@ export async function loadForgePlanStage(
 ): Promise<ForgePlanStageDoc | null> {
   const buf = await readStageBuffer(forgePlanStorageKey(runId), storage);
   if (!buf) return null;
-  return JSON.parse(buf.toString("utf8")) as ForgePlanStageDoc;
+  const parsed = JSON.parse(buf.toString("utf8")) as ForgePlanStageDoc;
+  if (parsed.runId !== runId) {
+    throw new Error(
+      `跨步载体 plan.json runId 不匹配（期望 ${runId}，实际 ${String(parsed.runId ?? "missing")}）`
+    );
+  }
+  return parsed;
+}
+
+export async function saveForgeSpecSnapshot(
+  doc: ForgeSpecSnapshotDoc,
+  storage?: ForgeStageStorageAdapter
+): Promise<string> {
+  const key = forgeSpecSnapshotStorageKey(doc.runId);
+  await writeStageBuffer(
+    key,
+    Buffer.from(JSON.stringify(doc), "utf8"),
+    "application/json",
+    storage
+  );
+  return key;
+}
+
+export async function loadForgeSpecSnapshot(
+  runId: string,
+  expectedFingerprint?: string,
+  storage?: ForgeStageStorageAdapter
+): Promise<ForgeSpecSnapshotDoc | null> {
+  const buf = await readStageBuffer(forgeSpecSnapshotStorageKey(runId), storage);
+  if (!buf) return null;
+  const parsed = JSON.parse(buf.toString("utf8")) as ForgeSpecSnapshotDoc;
+  if (parsed.runId !== runId) {
+    throw new Error(
+      `跨步冻结快照 spec.json runId 不匹配（期望 ${runId}，实际 ${String(parsed.runId ?? "missing")}）`
+    );
+  }
+  const actualFp = fingerprintAppSpec(parsed.spec);
+  if (parsed.specFingerprint !== actualFp) {
+    throw new Error("跨步冻结快照 spec.json 内部指纹校验失败");
+  }
+  if (expectedFingerprint && actualFp !== expectedFingerprint) {
+    throw new Error(
+      `跨步冻结快照 spec.json 指纹漂移（期望 ${expectedFingerprint}，实际 ${actualFp}）`
+    );
+  }
+  return parsed;
 }
 
 export async function saveForgeBundleStage(
@@ -252,9 +321,10 @@ export async function loadForgeBundleStage(
 export async function saveForgeCandidateZip(
   runId: string,
   zipBuffer: Buffer,
-  storage?: ForgeStageStorageAdapter
+  storage?: ForgeStageStorageAdapter,
+  round = 0
 ): Promise<{ key: string; sha256: string }> {
-  const key = forgeCandidateZipStorageKey(runId);
+  const key = forgeCandidateZipStorageKey(runId, round);
   await writeStageBuffer(key, zipBuffer, "application/zip", storage);
   return { key, sha256: sha256Hex(zipBuffer) };
 }
@@ -262,25 +332,37 @@ export async function saveForgeCandidateZip(
 export async function createForgeCandidateSignedUrl(
   runId: string,
   expiresInSeconds = 900,
-  storage?: ForgeStageStorageAdapter
+  storage?: ForgeStageStorageAdapter,
+  round = 0
 ): Promise<string> {
-  const key = forgeCandidateZipStorageKey(runId);
+  const key = forgeCandidateZipStorageKey(runId, round);
   const adapter = storage ?? defaultStageAdapter;
   return adapter.createSignedUrl(key, expiresInSeconds);
 }
 
-/** 立即销毁候选包（轮询结束、超时、取消、onFailure 全路径调用，使签发短链即刻 404） */
+/** 立即销毁候选包（传 round 时仅删该轮不可变包，不传则全轮与历史路径一并清空，使签发短链即刻 404） */
 export async function deleteForgeCandidateZip(
   runId: string,
-  storage?: ForgeStageStorageAdapter
+  storage?: ForgeStageStorageAdapter,
+  round?: number
 ): Promise<void> {
-  const key = forgeCandidateZipStorageKey(runId);
+  const safeRun = assertSafeStorageSegment("runId", runId);
+  const keys =
+    round !== undefined
+      ? [forgeCandidateZipStorageKey(runId, round)]
+      : [
+          forgeCandidateZipStorageKey(runId, 0),
+          forgeCandidateZipStorageKey(runId, 1),
+          `${safeRun}/forge/candidate-flutter.zip`,
+        ];
   const adapter = storage ?? defaultStageAdapter;
-  await adapter.remove(key).catch((err) => {
-    console.warn(`[stage-store] remove candidate failed (${key}):`, err);
-  });
-  if (!storage) {
-    await fs.rm(resolveArtifactPath(key), { force: true }).catch(() => {});
+  for (const key of keys) {
+    await adapter.remove(key).catch((err) => {
+      console.warn(`[stage-store] remove candidate failed (${key}):`, err);
+    });
+    if (!storage) {
+      await fs.rm(resolveArtifactPath(key), { force: true }).catch(() => {});
+    }
   }
 }
 
@@ -288,7 +370,7 @@ export async function saveForgeStageManifest(
   doc: ForgeStageManifestDoc,
   storage?: ForgeStageStorageAdapter
 ): Promise<string> {
-  const key = forgeStageManifestStorageKey(doc.runId);
+  const key = forgeStageManifestStorageKey(doc.runId, doc.round);
   await writeStageBuffer(
     key,
     Buffer.from(JSON.stringify(doc), "utf8"),
@@ -300,9 +382,25 @@ export async function saveForgeStageManifest(
 
 export async function loadForgeStageManifest(
   runId: string,
-  storage?: ForgeStageStorageAdapter
+  storage?: ForgeStageStorageAdapter,
+  round = 0
 ): Promise<ForgeStageManifestDoc | null> {
-  const buf = await readStageBuffer(forgeStageManifestStorageKey(runId), storage);
+  const safeRound = normalizeForgeRound(round);
+  const buf = await readStageBuffer(
+    forgeStageManifestStorageKey(runId, safeRound),
+    storage
+  );
   if (!buf) return null;
-  return JSON.parse(buf.toString("utf8")) as ForgeStageManifestDoc;
+  const parsed = JSON.parse(buf.toString("utf8")) as ForgeStageManifestDoc;
+  if (parsed.runId !== runId) {
+    throw new Error(
+      `stage-manifest runId 不匹配（期望 ${runId}，实际 ${String(parsed.runId ?? "missing")}）`
+    );
+  }
+  if (parsed.round !== safeRound) {
+    throw new Error(
+      `stage-manifest round 不匹配（期望 ${safeRound}，实际 ${String(parsed.round ?? "missing")}）`
+    );
+  }
+  return parsed;
 }

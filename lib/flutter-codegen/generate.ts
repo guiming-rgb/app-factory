@@ -509,10 +509,21 @@ class Env {
       if (merged.has("pubspec.yaml")) {
         await fs.writeFile(path.join(appDir, "pubspec.yaml"), merged.get("pubspec.yaml")!, "utf8");
       }
-      // 页面/组件片段写为新文件
+      // 页面/组件片段写为新文件（A-01：严格白名单校验 snippet.marker，防路径穿越或覆盖非 .dart 工程配置）
+      const safeSnippetMarkerRe = /^[a-z][a-z0-9_]{1,40}\.dart$/;
+      const resolvedPagesDir = path.resolve(generatedPagesDir);
       for (const [name, content] of merged) {
         if (name === "pubspec.yaml") continue;
-        await fs.writeFile(path.join(generatedPagesDir, name), content, "utf8");
+        if (!safeSnippetMarkerRe.test(name)) {
+          console.warn(`[generateFlutterProject] 拒绝非法 skill snippet 文件名: ${name}`);
+          continue;
+        }
+        const targetFile = path.resolve(resolvedPagesDir, name);
+        if (!targetFile.startsWith(resolvedPagesDir + path.sep)) {
+          console.warn(`[generateFlutterProject] 拒绝越界 skill snippet 路径: ${name}`);
+          continue;
+        }
+        await fs.writeFile(targetFile, content, "utf8");
       }
     }
   } catch (e) {

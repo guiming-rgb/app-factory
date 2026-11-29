@@ -172,10 +172,18 @@ class AppRepository {
       final owner = client!.auth.currentUser?.id;
       if (owner == null) return;
       for (final entity in EntityRegistry.all.where((e) => !e.readOnly)) {
-        await client.from(entity.table).delete().eq(entity.ownerField, owner);
+        try {
+          await client.from(entity.table).delete().eq(entity.ownerField, owner);
+        } catch (_) {
+          // 单表缺失或尚未建表时容错跳过，避免中断其余用户表数据删除与退出登录
+        }
       }
       for (final table in customFeatureTables) {
-        await client.from(table).delete().eq("owner_id", owner);
+        try {
+          await client.from(table).delete().eq("owner_id", owner);
+        } catch (_) {
+          // 自定义表尚未迁移时容错跳过，保证清理主流程与 signOut 完整执行
+        }
       }
       for (final key in prefs.getKeys().toList()) {
         if (key.startsWith("custom_")) await prefs.remove(key);

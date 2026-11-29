@@ -44,9 +44,18 @@ export function preferDesktopGhaOverLocalBuild(): boolean {
 }
 
 /**
- * Mac .app.zip 约 50MB+，Vercel 函数响应上限约 4.5MB，生产站 Mac 走 GitHub Artifacts 直链。
+ * 默认严禁向租户响应暴露内部私有仓库 GitHub Actions 链接（H-11）；
+ * 仅在运维显式配置 CODEGEN_EXPOSE_PRIVATE_GHA_URLS=1 时才允许返回内部 Actions URL。
+ */
+export function shouldExposePrivateGhaUrls(): boolean {
+  return process.env.CODEGEN_EXPOSE_PRIVATE_GHA_URLS?.trim() === "1";
+}
+
+/**
+ * 仅在显式开启内部私有 Actions 外链开关且配置 CODEGEN_DESKTOP_MAC_VIA_GITHUB=1 时才走 GitHub Artifacts 直链。
  */
 export function deliverMacViaGithubArtifacts(): boolean {
+  if (!shouldExposePrivateGhaUrls()) return false;
   const raw = process.env.CODEGEN_DESKTOP_MAC_VIA_GITHUB?.trim();
   if (raw === "0") return false;
   if (raw === "1") return true;
@@ -54,6 +63,7 @@ export function deliverMacViaGithubArtifacts(): boolean {
 }
 
 export function githubActionsRunArtifactsUrl(workflowRunId: number): string | null {
+  if (!shouldExposePrivateGhaUrls()) return null;
   const cfg = getDesktopGhaConfig();
   if (!cfg || !workflowRunId) return null;
   return `https://github.com/${cfg.owner}/${cfg.repo}/actions/runs/${workflowRunId}#artifacts`;

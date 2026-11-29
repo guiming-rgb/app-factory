@@ -1,4 +1,5 @@
 import { callLLM } from "@/lib/llm";
+import { entityTableName } from "@/lib/app-spec/entity-scaffold";
 import { parseJsonFromLlmText } from "@/lib/app-spec/parse-json";
 import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 import type { AppSpec, AppSpecRequirementFlow } from "@/lib/app-spec/types";
@@ -212,11 +213,14 @@ export async function planCustomFeatures(input: {
     throw new Error("Feature Forge Planner 未返回有效 JSON");
   }
 
-  const existingEntityNames = new Set(
-    (input.spec.entities ?? [])
-      .map((e) => String((e as { name?: unknown }).name ?? "").toLowerCase())
-      .filter(Boolean)
-  );
+  const existingEntityNames = new Set<string>();
+  for (const e of input.spec.entities ?? []) {
+    const rawName = String((e as { name?: unknown }).name ?? "").trim();
+    if (!rawName) continue;
+    existingEntityNames.add(rawName.toLowerCase());
+    const tbl = entityTableName({ name: rawName, fields: [] });
+    if (tbl) existingEntityNames.add(tbl.toLowerCase());
+  }
 
   const flowMap = new Map(candidateFlows.map((f) => [f.id, f]));
   const rawFeatures = Array.isArray(parsed.features) ? parsed.features : [];
@@ -254,7 +258,11 @@ export async function planCustomFeatures(input: {
 
     const pascal = toPascalCase(featureId);
     const extraEntities = sanitizeCustomEntities(raw.extraEntities, existingEntityNames);
-    for (const ent of extraEntities) existingEntityNames.add(ent.name);
+    for (const ent of extraEntities) {
+      existingEntityNames.add(ent.name.toLowerCase());
+      const tbl = entityTableName({ name: ent.name, fields: [] });
+      if (tbl) existingEntityNames.add(tbl.toLowerCase());
+    }
 
     items.push({
       featureId,

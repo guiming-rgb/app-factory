@@ -1,4 +1,5 @@
 import { spawnSync } from "child_process";
+import { buildCleanToolEnv } from "@/lib/codegen/verify-artifact";
 import { runDockerFlutterAnalyze } from "@/lib/sandbox/docker-analyze";
 import type { ForgeAnalyzeResult, ForgeAnalyzer } from "./types";
 
@@ -66,10 +67,12 @@ export const defaultFlutterForgeAnalyzer: ForgeAnalyzer = async (
     };
   }
 
-  // 本机有 dart 且未禁用本地分析时，先 offline pub get 再跑 dart analyze
+  // 本机有 dart 且未禁用本地分析时，先 offline pub get 再跑 dart analyze（强制剥离宿主机密钥环境）
+  const cleanEnv = buildCleanToolEnv();
   const dartCheck = spawnSync("dart", ["--version"], {
     encoding: "utf8",
     timeout: 15_000,
+    env: cleanEnv,
   });
   if (dartCheck.status !== 0) {
     return {
@@ -78,7 +81,7 @@ export const defaultFlutterForgeAnalyzer: ForgeAnalyzer = async (
     };
   }
 
-  const opts = { cwd: appDir, encoding: "utf8" as const, timeout: 120_000 };
+  const opts = { cwd: appDir, encoding: "utf8" as const, timeout: 120_000, env: cleanEnv };
   const pub = spawnSync("dart", ["pub", "get", "--offline"], opts);
   if (pub.status !== 0) {
     return {

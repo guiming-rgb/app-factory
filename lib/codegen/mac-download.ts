@@ -1,6 +1,7 @@
 import {
   deliverMacViaGithubArtifacts,
-  githubActionsRunArtifactsUrl
+  githubActionsRunArtifactsUrl,
+  shouldExposePrivateGhaUrls
 } from "@/lib/github/desktop-gha-config";
 
 function workflowRunIdFromHtmlUrl(htmlUrl: string): number | null {
@@ -11,6 +12,8 @@ function workflowRunIdFromHtmlUrl(htmlUrl: string): number | null {
 }
 
 export function resolveMacGithubUrl(metadata: Record<string, unknown>): string | null {
+  if (!shouldExposePrivateGhaUrls()) return null;
+
   const direct =
     typeof metadata.desktopMacGithubUrl === "string"
       ? metadata.desktopMacGithubUrl
@@ -38,10 +41,11 @@ export function resolveMacGithubUrl(metadata: Record<string, unknown>): string |
   return null;
 }
 
-/** 生产站 Mac 包约 50MB，不走工厂 /download?kind=macos */
+/** 仅当显式开启私有仓库 Actions 链接暴露时走 GitHub Artifacts 下载 */
 export function shouldUseMacGithubDownload(
   metadata: Record<string, unknown>
 ): boolean {
+  if (!shouldExposePrivateGhaUrls()) return false;
   if (metadata.desktopMacOnGithub === true) return true;
   if (resolveMacGithubUrl(metadata)) return true;
   return deliverMacViaGithubArtifacts();

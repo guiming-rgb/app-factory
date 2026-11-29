@@ -4,8 +4,10 @@ import {
   mergeCodegenRunMetadata,
   mergeCodegenRunNestedMetadata
 } from "@/lib/codegen/merge-run-metadata";
+import { getCodegenRun } from "@/lib/codegen/runs";
 import {
   downloadDesktopGhaArtifacts,
+  ghaMacArtifactExists,
   pollDesktopGhaWorkflow,
   triggerDesktopGhaWorkflow
 } from "@/lib/github/desktop-gha";
@@ -13,10 +15,16 @@ import {
   deliverMacViaGithubArtifacts,
   getDesktopGhaConfig,
   githubActionsRunArtifactsUrl,
-  isDesktopGhaEnabled
+  isDesktopGhaEnabled,
+  shouldExposePrivateGhaUrls
 } from "@/lib/github/desktop-gha-config";
-import { ghaMacArtifactExists } from "@/lib/github/desktop-gha";
 import { inngest } from "@/lib/inngest/client";
+
+const FINALIZE_LEASE_MS = 5 * 60 * 1000;
+const inFlightFinalize = new Map<
+  string,
+  Promise<{ macPath?: string; winPath?: string; macOnGithub?: boolean }>
+>();
 
 export type ScheduleDesktopGhaInput = {
   projectId: string;
@@ -58,7 +66,10 @@ export async function scheduleDesktopGhaAfterFlutter(
   await mergeCodegenRunNestedMetadata(input.runId, "desktopGha", {
     status: "queued",
     workflowRunId: triggered.workflowRunId,
-    htmlUrl: triggered.htmlUrl,
+    startedAt: new Date().toISOString(),
+    ...(shouldExposePrivateGhaUrls() && triggered.htmlUrl
+      ? { htmlUrl: triggered.htmlUrl }
+      : {}),
     message:
       "已触发 GitHub Actions 构建 Mac/Win 可双击包，约 10–20 分钟（页面自动刷新）"
   });
@@ -66,12 +77,80 @@ export async function scheduleDesktopGhaAfterFlutter(
   return { scheduled: true, workflowRunId: triggered.workflowRunId };
 }
 
-/** Inngest 轮询 GHA 完成后写入 Storage 并更新 metadata 下载路径 */
+/** Inngest 轮询 / 列表刷新 GHA 完成后写入 Storage 并更新 metadata 下载路径（带同进程+跨进程 finalizing 终态互斥） */
 export async function finalizeDesktopGhaArtifacts(input: {
   runId: string;
   appName: string;
   workflowRunId: number;
   /** 仅补拉缺失平台（刷新时 Mac 大包可能首次失败） */
+  onlyPlatforms?: Array<"macos" | "windows">;
+  existingMacPath?: string | null;
+  existingWinPath?: string | null;
+}): Promise<{ macPath?: string; winPath?: string; macOnGithub?: boolean }> {
+  const lockKey = `${input.runId}:${input.workflowRunId}`;
+  const existingPromise = inFlightFinalize.get(lockKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const task = (async () => {
+    // 跨进程互斥租约检查：避免 Inngest 与用户刷新页面并发双下载同一产物
+    const currentRun = await getCodegenRun(input.runId).catch(() => null);
+    const currentGha = (
+      currentRun?.metadata as
+        | {
+            desktopGha?: {
+              status?: string;
+              finalizingAt?: string;
+              desktopMacArtifactPath?: string;
+              desktopWinArtifactPath?: string;
+              desktopMacOnGithub?: boolean;
+            };
+          }
+        | undefined
+    )?.desktopGha;
+
+    if (currentGha?.status === "finalizing") {
+      const leaseTs = Date.parse(String(currentGha.finalizingAt ?? ""));
+      if (Number.isFinite(leaseTs) && Date.now() - leaseTs < FINALIZE_LEASE_MS) {
+        return {
+          macPath: currentGha.desktopMacArtifactPath ?? input.existingMacPath ?? undefined,
+          winPath: currentGha.desktopWinArtifactPath ?? input.existingWinPath ?? undefined,
+          macOnGithub: currentGha.desktopMacOnGithub === true,
+        };
+      }
+    }
+
+    await mergeCodegenRunNestedMetadata(input.runId, "desktopGha", {
+      status: "finalizing",
+      workflowRunId: input.workflowRunId,
+      finalizingAt: new Date().toISOString(),
+    }).catch(() => {});
+
+    try {
+      return await runFinalizeDesktopGhaArtifacts(input);
+    } catch (err) {
+      await mergeCodegenRunNestedMetadata(input.runId, "desktopGha", {
+        status: "running",
+        workflowRunId: input.workflowRunId,
+        finalizingAt: null,
+      }).catch(() => {});
+      throw err;
+    }
+  })();
+
+  inFlightFinalize.set(lockKey, task);
+  try {
+    return await task;
+  } finally {
+    inFlightFinalize.delete(lockKey);
+  }
+}
+
+async function runFinalizeDesktopGhaArtifacts(input: {
+  runId: string;
+  appName: string;
+  workflowRunId: number;
   onlyPlatforms?: Array<"macos" | "windows">;
   existingMacPath?: string | null;
   existingWinPath?: string | null;

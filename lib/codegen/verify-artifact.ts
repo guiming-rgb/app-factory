@@ -3,8 +3,57 @@ import path from "path";
 import os from "os";
 import { spawnSync } from "child_process";
 import type { CodegenTarget } from "@/lib/codegen/format-run-quality";
+import { safeReadZipEntries } from "@/lib/github/forge-verify-gha";
 import { assessGeneratedArtifactQuality } from "@/lib/research/artifact-quality";
 import type { ArtifactQualityReport } from "@/lib/research/artifact-quality";
+
+/**
+ * 宿主机执行本地 flutter / dart 子进程时的最小环境变量白名单（H-08）：
+ * 严禁裸传全量 process.env，彻底剥离 SUPABASE_SERVICE_ROLE_KEY、STRIPE_SECRET_KEY、
+ * DEEPSEEK_API_KEY、GITHUB_PAT、VERCEL_TOKEN 等一切生产凭据。
+ */
+const CLEAN_TOOL_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "FLUTTER_ROOT",
+  "PUB_CACHE",
+  "DART_SDK",
+  "ANDROID_HOME",
+  "ANDROID_SDK_ROOT",
+  "JAVA_HOME",
+  "CHROME_EXECUTABLE",
+  "DEVELOPER_DIR",
+  "CI",
+  "NO_COLOR",
+  "TERM",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "LOCALAPPDATA",
+  "APPDATA",
+  "USERPROFILE",
+] as const;
+
+export function buildCleanToolEnv(
+  source: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const clean: Record<string, string> = {};
+  for (const key of CLEAN_TOOL_ENV_KEYS) {
+    const val = source[key];
+    if (typeof val === "string" && val.length > 0) {
+      clean[key] = val;
+    }
+  }
+  return clean as unknown as NodeJS.ProcessEnv;
+}
 
 /**
  * P1: 三栈代码生成产物自动验证
@@ -107,21 +156,38 @@ async function runDartAnalyze(buffer: Buffer, names: string[]): Promise<{
   if (root === null) return { dartAnalyze: "skipped", dartAnalyzeOutput: "产物里没有 pubspec.yaml" };
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "verify-"));
   try {
-    const AdmZip = (await import("adm-zip")).default;
-    const zip = new AdmZip(buffer);
-    zip.extractAllTo(tmpDir, true);
+    await safeReadZipEntries(buffer, {
+      maxEntries: 3000,
+      maxTotalBytes: 80 * 1024 * 1024,
+      targetDir: tmpDir,
+    });
     const appDir = path.join(tmpDir, root);
+    const cleanEnv = buildCleanToolEnv();
 
     // 冷启动的 flutter 命令行可能要十几秒
-    const flutterCheck = spawnSync("flutter", ["--version"], { encoding: "utf8", timeout: 30000 });
+    const flutterCheck = spawnSync("flutter", ["--version"], {
+      encoding: "utf8",
+      timeout: 30000,
+      env: cleanEnv,
+    });
     if (flutterCheck.status !== 0) return { dartAnalyze: "skipped", dartAnalyzeOutput: "本机没有可用的 Flutter" };
 
     // 拉依赖失败多半是网络，算跳过，但把原因留下
-    const pubGet = spawnSync("flutter", ["pub", "get"], { cwd: appDir, encoding: "utf8", timeout: 120000 });
+    const pubGet = spawnSync("flutter", ["pub", "get"], {
+      cwd: appDir,
+      encoding: "utf8",
+      timeout: 120000,
+      env: cleanEnv,
+    });
     if (pubGet.status !== 0) return { dartAnalyze: "skipped", dartAnalyzeOutput: `flutter pub get 失败：${tail(pubGet)}` };
 
     // 和生成物门禁一致：只有错误算不通过，警告不挡交付
-    const analyze = spawnSync("dart", ["analyze", "--no-fatal-warnings"], { cwd: appDir, encoding: "utf8", timeout: 120000 });
+    const analyze = spawnSync("dart", ["analyze", "--no-fatal-warnings"], {
+      cwd: appDir,
+      encoding: "utf8",
+      timeout: 120000,
+      env: cleanEnv,
+    });
     if (analyze.status === 0) return { dartAnalyze: "passed" };
     return { dartAnalyze: "failed", dartAnalyzeOutput: tail(analyze) };
   } catch (error) {
@@ -150,6 +216,7 @@ function emptyFlags(target: CodegenTarget): Omit<ArtifactVerification, "ok" | "t
 export async function verifyCodegenArtifact(
   artifactPath: string,
   target: CodegenTarget,
+  options?: { skipHostDartAnalyze?: boolean },
 ): Promise<ArtifactVerification> {
   const errors: string[] = [];
   const base = emptyFlags(target);
@@ -165,14 +232,14 @@ export async function verifyCodegenArtifact(
     const { fileCount, names } = scan;
     const contents: Record<string, string> = {};
     try {
-      const AdmZip = (await import("adm-zip")).default;
-      const zip = new AdmZip(buffer);
-      for (const entry of zip.getEntries()) {
-        if (entry.isDirectory) continue;
-        const n = entry.entryName;
+      const safeEntries = await safeReadZipEntries(buffer, {
+        maxEntries: 3000,
+        maxTotalBytes: 80 * 1024 * 1024,
+      });
+      for (const [n, buf] of safeEntries.entries()) {
         if (!/\.(ya?ml|json5?|gradle|kts|dart|js|ets|md)$/i.test(n)) continue;
-        if (entry.header.size > 200_000) continue;
-        contents[n] = entry.getData().toString("utf8").slice(0, 4000);
+        if (buf.length > 200_000) continue;
+        contents[n] = buf.toString("utf8").slice(0, 4000);
       }
     } catch {
       /* 仅文件名质检 */
@@ -182,11 +249,16 @@ export async function verifyCodegenArtifact(
     if (target === "flutter") {
       const f = scanFlutter(names);
       Object.assign(base, f);
-      const dart = await runDartAnalyze(buffer, names);
-      base.dartAnalyze = dart.dartAnalyze;
-      if (dart.dartAnalyzeOutput) base.dartAnalyzeOutput = dart.dartAnalyzeOutput;
+      if (options?.skipHostDartAnalyze) {
+        base.dartAnalyze = "skipped";
+        base.dartAnalyzeOutput = "已由远端 GHA 沙箱完成静态分析，宿主机跳过带网 pub get";
+      } else {
+        const dart = await runDartAnalyze(buffer, names);
+        base.dartAnalyze = dart.dartAnalyze;
+        if (dart.dartAnalyzeOutput) base.dartAnalyzeOutput = dart.dartAnalyzeOutput;
+      }
       if (!f.hasPubspec) errors.push("缺少 pubspec.yaml");
-      if (dart.dartAnalyze === "failed") errors.push("dart analyze 未通过");
+      if (base.dartAnalyze === "failed") errors.push("dart analyze 未通过");
     } else if (target === "wechat") {
       const w = scanWechat(names);
       base.hasAppJson = w.hasAppJson;

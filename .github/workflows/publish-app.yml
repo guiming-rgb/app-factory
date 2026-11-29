@@ -7,6 +7,9 @@
 #
 name: 发布 App
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -56,6 +59,7 @@ env:
   PLATFORM: ${{ inputs.platform }}
   VERSION: ${{ inputs.version }}
   CHANGELOG: ${{ inputs.changelog }}
+  SUBMIT_TO_STORE: ${{ inputs.submit_to_store }}
   BUILD_NUMBER: ${{ github.run_number }}
 
 jobs:
@@ -64,26 +68,28 @@ jobs:
     name: 校验输入参数
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
       - run: npm ci
       - name: 校验版本号格式
         run: |
-          if ! echo "${{ inputs.version }}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "❌ 版本号格式错误：${{ inputs.version }}，应为 semver（如 1.0.0）"
+          set -euo pipefail
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "❌ 版本号格式错误，应为 semver（如 1.0.0）" >&2
             exit 1
           fi
           echo "✅ 版本号格式正确"
       - name: 校验 App Name 非空
         run: |
-          if [ -z "${{ inputs.app_name }}" ]; then
-            echo "❌ app_name 不能为空"
+          set -euo pipefail
+          if [ -z "$APP_NAME" ]; then
+            echo "❌ app_name 不能为空" >&2
             exit 1
           fi
-          echo "✅ app_name: ${{ inputs.app_name }}"
+          printf '✅ app_name: %s\n' "$APP_NAME"
 
   # ── Flutter Web ─────────────────────────────
   flutter-web:
@@ -92,12 +98,12 @@ jobs:
     if: inputs.platform == 'flutter_web'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
           flutter-version: "3.44.8"
           cache: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -117,7 +123,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           node scripts/create-release-manifest.mjs --root /tmp/flutter-app/build/web --out /tmp/flutter-app/build/web/release-manifest.json --spec /tmp/spec.json
       - name: 上传 Web 构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flutter-web-${{ inputs.run_id || github.run_id }}
           path: /tmp/flutter-app/build/web
@@ -139,16 +145,16 @@ jobs:
     if: inputs.platform == 'flutter_ios'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
           flutter-version: "3.44.8"
           cache: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@ec02537da5712d66d4d50a0f33b7eb52773b5ed1 # v1.190.0
         with:
           ruby-version: "3.3"
           bundler-cache: true
@@ -178,7 +184,7 @@ jobs:
           IOS_PROV_PROFILE_BASE64: ${{ secrets.IOS_PROV_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: publish-temp-${{ github.run_id }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           # 解码证书
           echo "$IOS_CERT_BASE64" | base64 -d > /tmp/dist.p12
           # 创建临时 keychain
@@ -220,7 +226,7 @@ jobs:
         run: node scripts/create-release-manifest.mjs --root /tmp/flutter-app/build/ios --out /tmp/flutter-app/build/ios/release-manifest.json --spec /tmp/spec.json
 
       - name: 上传构建产物（.app / IPA）
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flutter-ios-${{ inputs.run_id || github.run_id }}
           path: |
@@ -246,21 +252,21 @@ jobs:
           fastlane pilot upload \
             --username "$FASTLANE_USER" \
             --ipa "$IPA_PATH" \
-            --changelog "${{ inputs.changelog }}" \
+            --changelog "$CHANGELOG" \
             --skip_submission true \
             --distribute_only false \
             --wait_for_processing true
 
       - name: 评论发布状态
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
             const message = `## 🍏 Flutter iOS 发布流程完成\n\n` +
-              `**App**: ${{ inputs.app_name }}\n` +
-              `**版本**: ${{ inputs.version }} (build ${{ github.run_number }})\n` +
-              `**提交到商店**: ${{ inputs.submit_to_store }}\n` +
-              `**运行 ID**: ${{ github.run_id }}\n\n` +
-              `[查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`;
+              `**App**: ${process.env.APP_NAME}\n` +
+              `**版本**: ${process.env.VERSION} (build ${process.env.BUILD_NUMBER})\n` +
+              `**提交到商店**: ${process.env.SUBMIT_TO_STORE}\n` +
+              `**运行 ID**: ${process.env.GITHUB_RUN_ID}\n\n` +
+              `[查看运行日志](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})`;
             github.rest.issues.createComment({
               issue_number: context.issue.number || context.sha,
               owner: context.repo.owner,
@@ -278,16 +284,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
           flutter-version: "3.44.8"
           cache: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
         with:
           distribution: "zulu"
           java-version: "17"
@@ -312,7 +318,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           echo "$KEYSTORE_BASE64" | base64 -d > /tmp/flutter-app/android/app/upload-keystore.jks
           # 生成 key.properties
           cat > /tmp/flutter-app/android/key.properties <<EOF
@@ -339,7 +345,7 @@ jobs:
         run: node scripts/create-release-manifest.mjs --root /tmp/flutter-app/build/app/outputs --out /tmp/flutter-app/build/app/outputs/release-manifest.json --spec /tmp/spec.json
 
       - name: 上传构建产物（APK + AAB）
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flutter-android-${{ inputs.run_id || github.run_id }}
           path: |
@@ -364,19 +370,19 @@ jobs:
             --json_key /tmp/gplay-creds.json \
             --release_status "draft" \
             --track "production" \
-            --version_code "${{ github.run_number }}" \
-            --version_name "${{ inputs.version }}"
+            --version_code "$BUILD_NUMBER" \
+            --version_name "$VERSION"
 
       - name: 评论发布状态
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
             const message = `## 🤖 Flutter Android 发布流程完成\n\n` +
-              `**App**: ${{ inputs.app_name }}\n` +
-              `**版本**: ${{ inputs.version }} (build ${{ github.run_number }})\n` +
-              `**提交到商店**: ${{ inputs.submit_to_store }}\n` +
-              `**运行 ID**: ${{ github.run_id }}\n\n` +
-              `[查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`;
+              `**App**: ${process.env.APP_NAME}\n` +
+              `**版本**: ${process.env.VERSION} (build ${process.env.BUILD_NUMBER})\n` +
+              `**提交到商店**: ${process.env.SUBMIT_TO_STORE}\n` +
+              `**运行 ID**: ${process.env.GITHUB_RUN_ID}\n\n` +
+              `[查看运行日志](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})`;
             github.rest.issues.createComment({
               issue_number: context.issue.number || context.sha,
               owner: context.repo.owner,
@@ -391,8 +397,8 @@ jobs:
     if: inputs.platform == 'wechat'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -423,7 +429,7 @@ jobs:
         run: node scripts/create-release-manifest.mjs --root /tmp/wechat-app --out /tmp/wechat-app/release-manifest.json --spec /tmp/spec.json
 
       - name: 上传构建产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wechat-${{ inputs.run_id || github.run_id }}
           path: /tmp/wechat-app
@@ -450,8 +456,8 @@ jobs:
             });
             const result = await ci.upload({
               project,
-              version: '${{ inputs.version }}',
-              desc: '${{ inputs.changelog }}',
+              version: process.env.VERSION,
+              desc: process.env.CHANGELOG,
               setting: { es6: true, minify: true }
             });
             console.log('✅ 微信小程序上传成功', JSON.stringify(result));
@@ -459,15 +465,15 @@ jobs:
           "
 
       - name: 评论发布状态
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
             const message = `## 💬 微信小程序发布流程完成\n\n` +
-              `**App**: ${{ inputs.app_name }}\n` +
-              `**版本**: ${{ inputs.version }}\n` +
-              `**提交到微信**: ${{ inputs.submit_to_store }}\n` +
-              `**运行 ID**: ${{ github.run_id }}\n\n` +
-              `[查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`;
+              `**App**: ${process.env.APP_NAME}\n` +
+              `**版本**: ${process.env.VERSION}\n` +
+              `**提交到微信**: ${process.env.SUBMIT_TO_STORE}\n` +
+              `**运行 ID**: ${process.env.GITHUB_RUN_ID}\n\n` +
+              `[查看运行日志](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})`;
             github.rest.issues.createComment({
               issue_number: context.issue.number || context.sha,
               owner: context.repo.owner,
@@ -482,8 +488,8 @@ jobs:
     if: inputs.platform == 'harmony'
     runs-on: [self-hosted, harmonyos]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -514,7 +520,7 @@ jobs:
         run: node scripts/create-release-manifest.mjs --root /tmp/harmony-app/entry/build --out /tmp/harmony-app/entry/build/release-manifest.json --spec /tmp/spec.json
 
       - name: 上传构建产物（HAP）
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: harmony-${{ inputs.run_id || github.run_id }}
           path: |
@@ -524,22 +530,29 @@ jobs:
 
       - name: 占位 — 鸿蒙商店上传（待 HUAWEI AppGallery Connect API 就绪）
         if: inputs.submit_to_store == true
+        env:
+          HARMONY_APP_ID: ${{ secrets.HARMONY_APP_ID }}
         run: |
+          set -euo pipefail
           echo "⚠️ 鸿蒙应用市场上传暂不支持 CI 自动化"
           echo "   HAP 已通过 Hvigor 构建，请在 AppGallery Connect 完成签名发布"
-          echo "   App ID: ${{ secrets.HARMONY_APP_ID || '未配置' }}"
+          if [ -n "${HARMONY_APP_ID:-}" ]; then
+            echo "   App ID 已配置（已遮蔽不回显）"
+          else
+            echo "   App ID: 未配置"
+          fi
 
       - name: 评论发布状态
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
             const message = `## 📱 鸿蒙发布流程完成\n\n` +
-              `**App**: ${{ inputs.app_name }}\n` +
-              `**版本**: ${{ inputs.version }}\n` +
-              `**提交到商店**: ${{ inputs.submit_to_store }}\n` +
-              `**运行 ID**: ${{ github.run_id }}\n\n` +
+              `**App**: ${process.env.APP_NAME}\n` +
+              `**版本**: ${process.env.VERSION}\n` +
+              `**提交到商店**: ${process.env.SUBMIT_TO_STORE}\n` +
+              `**运行 ID**: ${process.env.GITHUB_RUN_ID}\n\n` +
               `> 鸿蒙 .app 需手动在 DevEco Studio 中签名并上传至 AppGallery Connect\n\n` +
-              `[查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`;
+              `[查看运行日志](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})`;
             github.rest.issues.createComment({
               issue_number: context.issue.number || context.sha,
               owner: context.repo.owner,

@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
+import zlib from "zlib";
 import { Octokit } from "@octokit/rest";
 
 import { assertSafeStorageSegment } from "@/lib/feature-forge/cache";
@@ -112,12 +113,12 @@ export function buildForgeVerifyCorrelationKey(
   return `${safeRunId}-r${safeRound}`;
 }
 
-/** 仅按精确 `${runId}-r${round}` 匹配 run-name，彻底杜绝 round 0 / round 1 与并发任务串台 */
+/** 仅按精确 `forge-verify ${runId}-r${round}` 全等匹配 run-name，杜绝子串/轮次与并发任务串台 */
 export function findForgeVerifyRun<
   T extends { id?: number; display_title?: string; html_url?: string }
 >(runs: T[], runId: string, round: number): T | undefined {
-  const key = buildForgeVerifyCorrelationKey(runId, round);
-  return runs.find((r) => (r.display_title ?? "").includes(key));
+  const expectedTitle = `forge-verify ${buildForgeVerifyCorrelationKey(runId, round)}`;
+  return runs.find((r) => (r.display_title ?? "").trim() === expectedTitle);
 }
 
 function createForgeOctokit(): { octokit: Octokit; cfg: ForgeRemoteGhaConfig } {
@@ -235,10 +236,192 @@ export async function cancelForgeVerifyWorkflow(
   }
 }
 
+const MAX_ARTIFACT_REDIRECTS = 3;
+
+/**
+ * 校验 GitHub Actions artifact 下载/重定向目标 URL 是否属于受信任域名白名单：
+ * - 强制 https 协议，禁止内嵌用户名/密码凭据；
+ * - 仅放行 GitHub API、GitHub Actions / UserContent 及 Azure Blob SAS 产物域名；
+ * - 测试环境注入自定义 fetchImpl 时才允许 *.github.local 桩域名。
+ */
+export function isTrustedGitHubArtifactUrl(
+  rawUrl: string,
+  allowTestLocalHost = false
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.port && parsed.port !== "443" && !allowTestLocalHost) return false;
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "api.github.com" ||
+    host === "github.com" ||
+    host.endsWith(".github.com") ||
+    host === "githubusercontent.com" ||
+    host.endsWith(".githubusercontent.com") ||
+    host.endsWith(".blob.core.windows.net")
+  ) {
+    return true;
+  }
+  if (
+    allowTestLocalHost &&
+    (host === "api.github.local" || host.endsWith(".github.local"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isGitHubApiAuthHost(host: string, allowTestLocalHost: boolean): boolean {
+  const lower = host.toLowerCase();
+  if (lower === "api.github.com") return true;
+  if (allowTestLocalHost && lower === "api.github.local") return true;
+  return false;
+}
+
+/**
+ * 流式累加读取响应体并执行字节硬截断：
+ * - 先校验 Content-Length 头；
+ * - 通过 res.body.getReader() 逐块读取，一旦累计字节超出 maxBytes 立即 cancel 流并抛错，
+ *   绝不先 await res.arrayBuffer() 把超大响应全量拉入内存触发 OOM。
+ */
+export async function streamResponseWithByteLimit(
+  res: Response,
+  maxBytes: number,
+  label: string
+): Promise<Buffer> {
+  const contentLengthRaw = res.headers.get("content-length");
+  if (contentLengthRaw !== null) {
+    const declaredLen = Number(contentLengthRaw);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(
+        `${label} Content-Length 超过体积上限（${declaredLen} > ${maxBytes} bytes）`
+      );
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(
+            `${label} 超过体积上限（>${maxBytes} bytes）`
+          );
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
+  }
+
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > maxBytes) {
+    throw new Error(`${label} 超过体积上限（${buf.length} > ${maxBytes} bytes）`);
+  }
+  return buf;
+}
+
+/**
+ * 安全流式下载 GitHub Actions Artifact ZIP：
+ * - 强制 redirect: "manual" + 最多 3 跳 + 每跳白名单域名复检；
+ * - 离开 api.github.com 重定向至 Azure Blob / UserContent 时显式剥离 Authorization 头防 Token 泄露；
+ * - 流式硬截断 maxBytes，避免 OOM。
+ */
+export async function fetchGitHubArtifactZipStreamed(input: {
+  url: string;
+  token: string;
+  label: string;
+  maxBytes: number;
+  minBytes?: number;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  allowTestLocalHost?: boolean;
+}): Promise<Buffer> {
+  const allowLocal = input.allowTestLocalHost ?? Boolean(input.fetchImpl);
+  const doFetch = input.fetchImpl ?? fetch;
+  const minBytes = input.minBytes ?? MIN_ZIP_BYTES;
+  const timeoutMs = input.timeoutMs ?? FORGE_ARTIFACT_DOWNLOAD_TIMEOUT_MS;
+
+  let currentUrl = input.url;
+  let res: Response | null = null;
+
+  for (let hop = 0; hop <= MAX_ARTIFACT_REDIRECTS; hop++) {
+    if (!isTrustedGitHubArtifactUrl(currentUrl, allowLocal)) {
+      throw new Error(`${input.label} 拒绝不受信任的下载/重定向地址：${currentUrl}`);
+    }
+    const parsedUrl = new URL(currentUrl);
+    const headers: Record<string, string> = {};
+    if (isGitHubApiAuthHost(parsedUrl.hostname, allowLocal)) {
+      headers.Authorization = `Bearer ${input.token}`;
+      headers.Accept = "application/vnd.github+json";
+      headers["X-GitHub-Api-Version"] = "2022-11-28";
+    }
+
+    const response = await doFetch(currentUrl, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308
+    ) {
+      const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => {});
+      if (!location) {
+        throw new Error(`${input.label} 重定向响应缺少 Location 头`);
+      }
+      if (hop === MAX_ARTIFACT_REDIRECTS) {
+        throw new Error(`${input.label} 重定向次数超出上限（>${MAX_ARTIFACT_REDIRECTS}）`);
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+
+    res = response;
+    break;
+  }
+
+  if (!res) {
+    throw new Error(`${input.label} 未获取到有效 HTTP 响应`);
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`下载 ${input.label} HTTP ${res.status}`);
+  }
+
+  const buf = await streamResponseWithByteLimit(res, input.maxBytes, input.label);
+  if (buf.length < minBytes) {
+    throw new Error(`${input.label} 非法过小（${buf.length} bytes）`);
+  }
+  return buf;
+}
+
 /**
  * 专用远程验证产物下载器：
  * - 允许 ≥ 22B 的合法小 ZIP（精简 verify-report.json 压缩后仅 ~250B）；
- * - 强制体积上限防大包 OOM；
+ * - manual 重定向 + 跨域剥离 Authorization + 流式字节硬截断防 OOM；
  * - 超时上限 90s（留足 /api/inngest 300s 步余量）。
  */
 export async function downloadForgeArtifactZip(input: {
@@ -287,40 +470,23 @@ export async function downloadForgeArtifactZip(input: {
     throw new Error(`GHA artifact ${input.artifactName} 缺少 archive_download_url`);
   }
 
-  const doFetch = input.fetchImpl ?? fetch;
-  const res = await doFetch(url, {
-    headers: {
-      Authorization: `Bearer ${cfg.token}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-    redirect: "follow",
-    signal: AbortSignal.timeout(
-      input.timeoutMs ?? FORGE_ARTIFACT_DOWNLOAD_TIMEOUT_MS
-    ),
+  return fetchGitHubArtifactZipStreamed({
+    url,
+    token: cfg.token,
+    label: `GHA artifact(${input.artifactName})`,
+    maxBytes: input.maxBytes,
+    minBytes: MIN_ZIP_BYTES,
+    timeoutMs: input.timeoutMs ?? FORGE_ARTIFACT_DOWNLOAD_TIMEOUT_MS,
+    fetchImpl: input.fetchImpl,
+    allowTestLocalHost: Boolean(input.fetchImpl),
   });
-
-  if (!res.ok) {
-    throw new Error(`下载 GHA artifact(${input.artifactName}) HTTP ${res.status}`);
-  }
-
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < MIN_ZIP_BYTES) {
-    throw new Error(
-      `GHA artifact(${input.artifactName}) 非法过小（${buf.length} bytes）`
-    );
-  }
-  if (buf.length > input.maxBytes) {
-    throw new Error(
-      `GHA artifact(${input.artifactName}) 超过体积上限（${buf.length} > ${input.maxBytes} bytes）`
-    );
-  }
-  return buf;
 }
 
 /**
- * 工厂侧安全 ZIP 解压器（防 Zip-Slip、反斜杠、符号链接、文件数爆炸、解压炸弹）：
- * 仅允许安全相对路径并写入 targetDir（若传 targetDir）或仅返回内存 Map。
+ * 工厂侧安全 ZIP 解压器（防 Zip-Slip、反斜杠、符号链接、文件数爆炸、伪造 0 字节头压缩炸弹）：
+ * - 显式拦截 method !== 0 && declaredSize === 0 && compressedSize > 2 的伪造头条目；
+ * - 使用 Node zlib.inflateRawSync({ maxOutputLength }) 在底层 C++ 缓冲区强制硬截断，
+ *   彻底封死 Probe B 伪造 header.size=0 绕过声明体积检查触发 OOM。
  */
 export async function safeReadZipEntries(
   zipBuffer: Buffer,
@@ -373,8 +539,10 @@ export async function safeReadZipEntries(
 
     if (entry.isDirectory) continue;
 
-    // 解压前先校验条目头声明体积，防高压缩比单文件炸弹先触发内存暴涨 OOM（闭环 R6-3）
+    // 1. 解压前校验条目头声明体积
     const declaredSize = entry.header.size;
+    const compressedSize = entry.header.compressedSize;
+    const method = entry.header.method;
     if (
       !Number.isFinite(declaredSize) ||
       declaredSize < 0 ||
@@ -386,7 +554,48 @@ export async function safeReadZipEntries(
       );
     }
 
-    const data = entry.getData();
+    // 2. 封死 Probe B：拦截伪造 0 字节声明头但带实质 DEFLATE 负载的炸弹条目
+    if (method !== 0 && declaredSize === 0 && compressedSize > 2) {
+      throw new Error(
+        `ZIP 检测到伪造 0 字节头压缩炸弹（${rawName}: declared=0, compressed=${compressedSize} bytes）`
+      );
+    }
+
+    // 3. 底层字节硬上限受控解压，严禁盲信 declaredSize 调用无上限 entry.getData()
+    const remaining = options.maxTotalBytes - totalBytes;
+    let data: Buffer;
+    if (method === 0) {
+      const raw = entry.getCompressedData();
+      if (raw.length > remaining) {
+        throw new Error(
+          `ZIP 解压总大小超出上限（${totalBytes + raw.length} > ${options.maxTotalBytes} bytes）`
+        );
+      }
+      data = Buffer.from(raw);
+    } else if (method === 8) {
+      const compressed = entry.getCompressedData();
+      try {
+        data = zlib.inflateRawSync(compressed, {
+          maxOutputLength: Math.max(1, remaining),
+        });
+      } catch (inflateErr) {
+        const errCode = (inflateErr as NodeJS.ErrnoException)?.code;
+        if (errCode === "ERR_BUFFER_TOO_LARGE") {
+          throw new Error(
+            `ZIP 解压总大小超出上限（${rawName} 实际解压超剩余上限 ${remaining} bytes）`
+          );
+        }
+        throw inflateErr;
+      }
+      if (data.length > remaining) {
+        throw new Error(
+          `ZIP 解压总大小超出上限（${totalBytes + data.length} > ${options.maxTotalBytes} bytes）`
+        );
+      }
+    } else {
+      throw new Error(`ZIP 不支持的压缩算法（${rawName}: method=${method}）`);
+    }
+
     totalBytes += data.length;
     if (totalBytes > options.maxTotalBytes) {
       throw new Error(

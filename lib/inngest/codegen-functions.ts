@@ -242,7 +242,8 @@ export const flutterDesktopGhaPoll = inngest.createFunction(
 
     await assertInngestCodegenRunAccess(projectId, runId, userId);
 
-    const maxRounds = 40;
+    // 对齐 GHA timeout-minutes: 35 + 排队余量（80 × 30s = 40 分钟）
+    const maxRounds = 80;
 
     for (let i = 0; i < maxRounds; i++) {
       const outcome = await step.run(`poll-gha-${i}`, async () => {
@@ -281,13 +282,18 @@ export const flutterDesktopGhaPoll = inngest.createFunction(
     }
 
     await step.run("gha-timeout", async () => {
+      const { cancelDesktopGhaWorkflow } = await import(
+        "@/lib/github/desktop-gha"
+      );
       const { mergeCodegenRunNestedMetadata } = await import(
         "@/lib/codegen/merge-run-metadata"
       );
+      // 轮询超时主动取消远端 10x macOS workflow run，杜绝继续白烧分钟数
+      await cancelDesktopGhaWorkflow(workflowRunId);
       await mergeCodegenRunNestedMetadata(runId, "desktopGha", {
         status: "failed",
         workflowRunId,
-        message: "GitHub Actions 构建超时（>20 分钟）",
+        message: "GitHub Actions 构建超时（>40 分钟），已主动取消远端运行",
       });
     });
 

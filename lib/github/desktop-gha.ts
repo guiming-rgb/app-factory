@@ -5,8 +5,11 @@ import {
   getDesktopGhaConfig,
   githubActionsRunArtifactsUrl
 } from "@/lib/github/desktop-gha-config";
+import { fetchGitHubArtifactZipStreamed } from "@/lib/github/forge-verify-gha";
 
 export { githubActionsRunArtifactsUrl };
+
+export const DESKTOP_ARTIFACT_MAX_BYTES = 150 * 1024 * 1024;
 
 export async function ghaMacArtifactExists(
   workflowRunId: number,
@@ -46,16 +49,20 @@ function createOctokit() {
 export const MAX_DISPATCH_SPEC_CHARS = 60_000;
 
 /**
- * 在最近的运行里找本次触发的那一个：优先看运行标题（run-name 带 codegen run id），
- * 只有标题里没有任何 run id（旧版 workflow）时才按触发时间找，避免并发时认成别人的
+ * 在最近的运行里找本次触发的那一个：
+ * - 严格按全等运行标题 `桌面构建 ${runId}` 匹配（消除 run-1 误匹配 run-10 的子串碰撞）；
+ * - 生产触发路径强制传 `{ strictTitleOnly: true }`，绝不退回按触发时间盲认任意最新 Run。
  */
 export function findDispatchedRun<T extends { id?: number; display_title?: string; name?: string | null; created_at?: string }>(
   runs: T[],
   runId: string,
   triggeredAt: number,
+  options?: { strictTitleOnly?: boolean }
 ): T | undefined {
-  const byTitle = runs.find((r) => (r.display_title ?? "").includes(runId));
+  const expectedTitle = `桌面构建 ${runId}`;
+  const byTitle = runs.find((r) => (r.display_title ?? "").trim() === expectedTitle);
   if (byTitle) return byTitle;
+  if (options?.strictTitleOnly) return undefined;
   const titled = runs.some((r) => /桌面构建 \S+/.test(r.display_title ?? ""));
   if (titled) return undefined;
   return runs.find((r) => new Date(r.created_at ?? 0).getTime() >= triggeredAt - 5000);
@@ -89,7 +96,7 @@ export async function triggerDesktopGhaWorkflow(input: {
     }
   });
 
-  // 按运行标题里的 run id 认「本次」的运行；远端 workflow 还没有 run-name 时退回按时间找。最多找 4 次
+  // 严格按 `桌面构建 ${runId}` 全等认领本次运行，禁止按时间盲认避免跨租户串台
   let run: { id?: number; html_url?: string } | undefined;
   for (let attempt = 0; attempt < 4 && !run?.id; attempt += 1) {
     await sleep(attempt === 0 ? 4000 : 3000);
@@ -99,7 +106,9 @@ export async function triggerDesktopGhaWorkflow(input: {
       workflow_id: cfg.workflowFile,
       per_page: 20
     });
-    run = findDispatchedRun(data.workflow_runs ?? [], input.runId, triggeredAt);
+    run = findDispatchedRun(data.workflow_runs ?? [], input.runId, triggeredAt, {
+      strictTitleOnly: true
+    });
   }
 
   if (!run?.id) {
@@ -110,6 +119,24 @@ export async function triggerDesktopGhaWorkflow(input: {
     workflowRunId: run.id,
     htmlUrl: run.html_url ?? ""
   };
+}
+
+export async function cancelDesktopGhaWorkflow(
+  workflowRunId: number
+): Promise<void> {
+  try {
+    const { octokit, cfg } = createOctokit();
+    await octokit.rest.actions.cancelWorkflowRun({
+      owner: cfg.owner,
+      repo: cfg.repo,
+      run_id: workflowRunId
+    });
+  } catch (err: unknown) {
+    console.warn(
+      `[desktop-gha] cancelWorkflowRun(${workflowRunId}) skipped:`,
+      err instanceof Error ? err.message : err
+    );
+  }
 }
 
 export async function pollDesktopGhaWorkflow(
@@ -193,25 +220,14 @@ async function downloadArtifactZip(
     throw new Error("artifact 无 archive_download_url");
   }
 
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28"
-    },
-    redirect: "follow",
-    signal: AbortSignal.timeout(180_000)
+  return fetchGitHubArtifactZipStreamed({
+    url,
+    token,
+    label: `desktop artifact(${artifactId})`,
+    maxBytes: DESKTOP_ARTIFACT_MAX_BYTES,
+    minBytes: 1024,
+    timeoutMs: 180_000
   });
-
-  if (!res.ok) {
-    throw new Error(`下载 artifact HTTP ${res.status}`);
-  }
-
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < 1024) {
-    throw new Error(`artifact 过小（${buf.length} bytes）`);
-  }
-  return buf;
 }
 
 function sleep(ms: number) {

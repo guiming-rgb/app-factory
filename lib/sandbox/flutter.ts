@@ -1,6 +1,7 @@
 import { execSync, spawnSync } from "child_process";
 import path from "path";
 
+import { buildCleanToolEnv } from "@/lib/codegen/verify-artifact";
 import { hasFlutter } from "@/lib/utils/has-flutter";
 
 export { hasFlutter };
@@ -32,17 +33,20 @@ export function hasDocker(): boolean {
 }
 
 export function runFlutterPubGetAndAnalyze(cwd: string): void {
+  const cleanEnv = buildCleanToolEnv();
   console.log("📦 flutter pub get …");
   execSync("flutter pub get", {
     cwd,
     stdio: "inherit",
     timeout: SANDBOX_CMD_TIMEOUT_MS,
+    env: cleanEnv,
   });
   console.log("\n🔍 dart analyze …");
   execSync("dart analyze", {
     cwd,
     stdio: "inherit",
     timeout: SANDBOX_CMD_TIMEOUT_MS,
+    env: cleanEnv,
   });
   console.log("✅ dart analyze 通过");
 }
@@ -55,7 +59,8 @@ export function runFlutterApkDebugBuild(
   execSync("flutter build apk --debug", {
     cwd,
     stdio: "inherit",
-    timeout: timeoutMs
+    timeout: timeoutMs,
+    env: buildCleanToolEnv(),
   });
   console.log("✅ flutter build apk 通过");
 }

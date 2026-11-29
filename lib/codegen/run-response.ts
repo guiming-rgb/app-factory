@@ -4,6 +4,55 @@ import {
   shouldUseMacGithubDownload
 } from "@/lib/codegen/mac-download";
 import type { CodegenRunRow } from "@/lib/codegen/runs";
+import { shouldExposePrivateGhaUrls } from "@/lib/github/desktop-gha-config";
+
+/** 从面向租户的 metadata 副本中剥离内部私有仓库 GitHub Actions URL（H-11） */
+export function sanitizeRunMetadataForClient(
+  metadata: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== "object") return metadata ?? null;
+  if (shouldExposePrivateGhaUrls()) return metadata;
+
+  const clone: Record<string, unknown> = { ...metadata };
+  delete clone.desktopMacGithubUrl;
+
+  if (clone.desktopGha && typeof clone.desktopGha === "object") {
+    const gha = { ...(clone.desktopGha as Record<string, unknown>) };
+    delete gha.htmlUrl;
+    delete gha.desktopMacGithubUrl;
+    clone.desktopGha = gha;
+  }
+
+  if (clone.desktopBuild && typeof clone.desktopBuild === "object") {
+    const db = { ...(clone.desktopBuild as Record<string, unknown>) };
+    if (db.macos && typeof db.macos === "object") {
+      const mac = { ...(db.macos as Record<string, unknown>) };
+      delete mac.url;
+      db.macos = mac;
+    }
+    clone.desktopBuild = db;
+  }
+
+  if (clone.forgeRemoteGha && typeof clone.forgeRemoteGha === "object") {
+    const fr = { ...(clone.forgeRemoteGha as Record<string, unknown>) };
+    if (fr.rounds && typeof fr.rounds === "object") {
+      const cleanRounds: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(fr.rounds as Record<string, unknown>)) {
+        if (v && typeof v === "object") {
+          const rec = { ...(v as Record<string, unknown>) };
+          delete rec.htmlUrl;
+          cleanRounds[k] = rec;
+        } else {
+          cleanRounds[k] = v;
+        }
+      }
+      fr.rounds = cleanRounds;
+    }
+    clone.forgeRemoteGha = fr;
+  }
+
+  return clone;
+}
 
 export type CodegenRunView = CodegenRunRow & {
   downloadUrl: string | null;
@@ -67,6 +116,7 @@ export async function enrichCodegenRun(
 
   return {
     ...run,
+    metadata: sanitizeRunMetadataForClient(run.metadata),
     downloadUrl: exists.artifact ? base : null,
     downloadMacUrl: hasMac ? `${base}?kind=macos` : null,
     downloadMacGithubUrl: showMacGithub ? macGithubUrl : null,

@@ -14,6 +14,9 @@
 #
 name: 提交 App Store
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -91,8 +94,8 @@ jobs:
       project-path: /tmp/generated-app
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -139,23 +142,28 @@ jobs:
 
       - name: 生成商店提交素材
         run: |
+          set -euo pipefail
+          STORE_PLATFORM="android"
+          if [ "$PLATFORM" = "flutter_ios" ]; then
+            STORE_PLATFORM="ios"
+          fi
           node scripts/prepare-app-store-submission.mjs \
             --project /tmp/generated-app \
-            --store "${{ inputs.platform == 'flutter_ios' && 'ios' || 'android' }}" \
+            --store "$STORE_PLATFORM" \
             --name "$APP_NAME" \
             --desc "$APP_DESC" \
             --color "$PRIMARY_COLOR" \
             --out /tmp/store-assets
 
       - name: 上传素材产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: store-assets-${{ inputs.app_name }}
           path: /tmp/store-assets
           retention-days: 7
 
       - name: 上传项目代码
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: generated-app-${{ inputs.app_name }}
           path: /tmp/generated-app
@@ -179,28 +187,28 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
           flutter-version: "3.44.8"
           channel: stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@ec02537da5712d66d4d50a0f33b7eb52773b5ed1 # v1.190.0
         with:
           ruby-version: "3.3"
           bundler-cache: true
 
       - name: 下载项目代码
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: generated-app-${{ inputs.app_name }}
           path: /tmp/generated-app
 
       - name: 下载 Store Assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: store-assets-${{ inputs.app_name }}
           path: /tmp/store-assets
@@ -217,7 +225,7 @@ jobs:
           IOS_PROV_PROFILE_BASE64: ${{ secrets.IOS_PROV_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: store-submit-${{ github.run_id }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           echo "$IOS_CERT_BASE64" | base64 -d > /tmp/dist.p12
           security create-keychain -p "$KEYCHAIN_PASSWORD" /tmp/publish.keychain
           security default-keychain -s /tmp/publish.keychain
@@ -272,7 +280,7 @@ jobs:
           flutter test || echo "⚠ 部分测试失败（继续流程）"
 
       - name: 上传 IPA 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ios-ipa-${{ inputs.app_name }}
           path: /tmp/generated-app/build/ios/ipa/*.ipa
@@ -296,7 +304,7 @@ jobs:
           fi
 
           SUBMIT_FLAGS=""
-          if [ "${{ inputs.store }}" = "testflight" ]; then
+          if [ "$STORE" = "testflight" ]; then
             SUBMIT_FLAGS="--distribute_only true --skip_waiting_for_build_processing false"
           else
             SUBMIT_FLAGS="--distribute_only true --skip_waiting_for_build_processing true"
@@ -312,19 +320,19 @@ jobs:
           }
 
       - name: 评论提交状态
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
             const message = [
               `## 🍏 iOS 提交流程完成`,
               ``,
-              `**App**: ${{ inputs.app_name }}`,
-              `**版本**: ${{ env.VERSION }} (build ${{ env.BUILD_NUMBER }})`,
-              `**目标**: ${{ inputs.store }}`,
-              `**更新说明**: ${{ inputs.changelog }}`,
+              `**App**: ${process.env.APP_NAME}`,
+              `**版本**: ${process.env.VERSION} (build ${process.env.BUILD_NUMBER})`,
+              `**目标**: ${process.env.STORE}`,
+              `**更新说明**: ${process.env.CHANGELOG}`,
               ``,
-              `[查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`,
-              `[下载产物](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts)`,
+              `[查看运行日志](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})`,
+              `[下载产物](https://github.com/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/artifacts)`,
             ].join('\n');
             github.rest.issues.createComment({
               issue_number: context.issue.number || context.sha,
@@ -346,28 +354,28 @@ jobs:
         shell: bash
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
           flutter-version: "3.44.8"
           channel: stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
         with:
           distribution: "zulu"
           java-version: "17"
 
       - name: 下载项目代码
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: generated-app-${{ inputs.app_name }}
           path: /tmp/generated-app
 
       - name: 下载 Store Assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           name: store-assets-${{ inputs.app_name }}
           path: /tmp/store-assets
@@ -402,7 +410,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > /tmp/generated-app/android/app/upload-keystore.jks
             cat > /tmp/generated-app/android/key.properties << EOF
@@ -429,7 +437,7 @@ jobs:
           flutter test || echo "⚠ 部分测试失败（继续流程）"
 
       - name: 上传 AAB 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-aab-${{ inputs.app_name }}
           path: /tmp/generated-app/build/app/outputs/bundle/release/app-release.aab
@@ -451,7 +459,7 @@ jobs:
 
           TRACK="internal"
           RELEASE_STATUS="draft"
-          if [ "${{ inputs.store }}" = "production" ]; then
+          if [ "$STORE" = "production" ]; then
             TRACK="production"
             RELEASE_STATUS="draft"
           fi
@@ -472,19 +480,19 @@ jobs:
           }
 
       - name: 评论提交状态
-        uses: actions/github-script@v7
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
         with:
           script: |
             const message = [
               `## 🤖 Android 提交流程完成`,
               ``,
-              `**App**: ${{ inputs.app_name }}`,
-              `**版本**: ${{ env.VERSION }} (build ${{ env.BUILD_NUMBER }})`,
-              `**目标**: ${{ inputs.store }}`,
-              `**更新说明**: ${{ inputs.changelog }}`,
+              `**App**: ${process.env.APP_NAME}`,
+              `**版本**: ${process.env.VERSION} (build ${process.env.BUILD_NUMBER})`,
+              `**目标**: ${process.env.STORE}`,
+              `**更新说明**: ${process.env.CHANGELOG}`,
               ``,
-              `[查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`,
-              `[下载产物](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts)`,
+              `[查看运行日志](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})`,
+              `[下载产物](https://github.com/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}/artifacts)`,
             ].join('\n');
             github.rest.issues.createComment({
               issue_number: context.issue.number || context.sha,

@@ -24,10 +24,10 @@ async function ensureRepository(
   owner: string,
   repoName: string,
   description: string
-): Promise<string> {
+): Promise<{ branch: string; existed: boolean }> {
   try {
     const { data } = await octokit.rest.repos.get({ owner, repo: repoName });
-    return data.default_branch || "main";
+    return { branch: data.default_branch || "main", existed: true };
   } catch (err: unknown) {
     const status = (err as { status?: number })?.status;
     if (status !== 404) {
@@ -41,7 +41,7 @@ async function ensureRepository(
     auto_init: true,
     description
   });
-  return data.default_branch || "main";
+  return { branch: data.default_branch || "main", existed: false };
 }
 
 async function getBranchHeadSha(
@@ -69,11 +69,13 @@ export async function pushDirectoryToGitHub(input: {
   sourceDir: string;
   commitMessage: string;
   description?: string;
+  /** 仅显式传 overwrite: true 时才脱离既有仓库 base_tree 全量覆盖，默认保留既有仓库无关文件 */
+  overwrite?: boolean;
 }): Promise<GitHubPushResult> {
   // 每个请求 30 秒超时，GitHub 卡住时不会一直挂着
   const octokit = new Octokit({ auth: input.accessToken, request: { timeout: 30_000 } });
   const repoName = sanitizeRepoName(input.repoName);
-  const branch = await ensureRepository(
+  const { branch, existed } = await ensureRepository(
     octokit,
     input.owner,
     repoName,
@@ -116,9 +118,21 @@ export async function pushDirectoryToGitHub(input: {
     branch
   );
 
+  // 推送同名既有仓库时默认继承原默认分支最新 commit 的 base_tree，防止无 base_tree 静默清空用户已有文件
+  let baseTreeSha: string | undefined;
+  if (existed && parentSha && !input.overwrite) {
+    const { data: parentCommit } = await octokit.rest.git.getCommit({
+      owner: input.owner,
+      repo: repoName,
+      commit_sha: parentSha
+    });
+    baseTreeSha = parentCommit.tree.sha;
+  }
+
   const { data: tree } = await octokit.rest.git.createTree({
     owner: input.owner,
     repo: repoName,
+    ...(baseTreeSha ? { base_tree: baseTreeSha } : {}),
     tree: treeItems
   });
 
@@ -187,6 +201,7 @@ export async function pushArtifactZipToGitHub(input: {
   zipBuffer: Buffer;
   commitMessage: string;
   description?: string;
+  overwrite?: boolean;
 }): Promise<GitHubPushResult> {
   const sourceDir = await unzipArtifactToDirectory(input.zipBuffer, "push");
   try {
@@ -196,7 +211,8 @@ export async function pushArtifactZipToGitHub(input: {
       repoName: input.repoName,
       sourceDir,
       commitMessage: input.commitMessage,
-      description: input.description
+      description: input.description,
+      overwrite: input.overwrite
     });
   } finally {
     await removeTempDirectory(sourceDir);

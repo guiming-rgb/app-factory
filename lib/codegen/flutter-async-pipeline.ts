@@ -41,6 +41,7 @@ import {
   isFeatureForgeEnabled,
   loadForgeBundleStage,
   loadForgePlanStage,
+  loadForgeSpecSnapshot,
   loadForgeStageManifest,
   planCustomFeatures,
   readForgeCache,
@@ -49,6 +50,7 @@ import {
   saveForgeBundleStage,
   saveForgeCandidateZip,
   saveForgePlanStage,
+  saveForgeSpecSnapshot,
   saveForgeStageManifest,
   sha256Hex,
   syncCustomEntitiesDdl,
@@ -72,6 +74,7 @@ import {
 import {
   createDefaultForgeGhaClient,
   extractFailingFeatureIdsFromMachineAnalyze,
+  getForgeRemoteGhaConfig,
   getForgeRemoteRepairMaxRounds,
   isForgeRemoteGhaEnabled,
   type ForgeGhaClient,
@@ -230,9 +233,53 @@ async function resolveProjectAndSpec(
 }
 
 /**
+ * 优先读取 Step 1 冻结落盘的 `spec.json` 快照，防跨步期间用户修改 spec_override 造成 Spec 漂移；
+ * 仅在历史/局部调用未产生快照时回退重新解析，且强制核对 specFingerprint。
+ */
+async function loadFrozenOrResolvedSpec(
+  runId: string,
+  projectId: string,
+  expectedFingerprint: string,
+  deps?: FlutterAsyncPipelineDeps
+): Promise<{
+  projectTitle: string;
+  spec: AppSpec;
+  specSource: string;
+  specWarning?: string;
+}> {
+  const snapshot = await loadForgeSpecSnapshot(
+    runId,
+    expectedFingerprint,
+    deps?.stageStorage
+  );
+  if (snapshot) {
+    return {
+      projectTitle: snapshot.projectTitle,
+      spec: snapshot.spec,
+      specSource: snapshot.specSource,
+      specWarning: snapshot.specWarning,
+    };
+  }
+  const resolved = await resolveProjectAndSpec(projectId, deps);
+  const actualFp = fingerprintAppSpec(resolved.spec);
+  if (actualFp !== expectedFingerprint) {
+    throw new NonRetriableError(
+      `跨步 App Spec 指纹漂移（期望 ${expectedFingerprint}，实际 ${actualFp}）`
+    );
+  }
+  return {
+    projectTitle: resolved.project.title,
+    spec: resolved.spec,
+    specSource: resolved.specSource,
+    specWarning: resolved.specWarning,
+  };
+}
+
+/**
  * 全路径清理远端编译资源（成功、超时、取消、onFailure 均调用）：
- * 1. 尽力取消所有未结束的远程 GHA workflow run（防止白烧私有仓库分钟数）；
- * 2. 立即删除 Storage 中的 `<runId>/forge/candidate-flutter.zip`（令 15 分钟签发短链即刻 404）。
+ * 1. 尽力取消所有未结束的远程 GHA workflow run（不受 CODEGEN_FORGE_REMOTE_GHA_ENABLED=0 急停开关阻断，
+ *    只要具备 GHA 凭据就允许取消在途运行，防运维关闸后继续白烧私有仓库分钟数）；
+ * 2. 立即删除 Storage 中的全部轮次候选包 `<runId>/forge/candidate-r*.zip`（令 15 分钟签发短链即刻 404）。
  */
 export async function cleanupForgeRemoteResources(
   runId: string,
@@ -245,9 +292,10 @@ export async function cleanupForgeRemoteResources(
       | { rounds?: Record<string, RemoteRoundRecord> }
       | undefined;
     const rounds = remoteMeta?.rounds ?? {};
+    // 急停开关 CODEGEN_FORGE_REMOTE_GHA_ENABLED=0 只阻断新派发，绝不阻断取消已有远端 GHA 运行
     const gha =
       deps?.ghaClient ??
-      (isForgeRemoteGhaEnabled() ? createDefaultForgeGhaClient() : null);
+      (getForgeRemoteGhaConfig() !== null ? createDefaultForgeGhaClient() : null);
 
     if (gha) {
       for (const rec of Object.values(rounds)) {
@@ -582,11 +630,25 @@ export async function runFlutterAsyncPipeline(input: {
       updatedAt: new Date().toISOString(),
     });
 
-    const { spec, specSource, specWarning } = await resolveProjectAndSpec(
+    const { project, spec, specSource, specWarning } = await resolveProjectAndSpec(
       projectId,
       deps
     );
     const specFingerprint = fingerprintAppSpec(spec);
+    // Step 1 立即冻结 spec.json 快照，防止跨步期间项目 spec_override 被修改引起 Spec/骨架漂移
+    await saveForgeSpecSnapshot(
+      {
+        runId,
+        projectId,
+        projectTitle: project.title,
+        specFingerprint,
+        specSource,
+        ...(specWarning ? { specWarning } : {}),
+        spec,
+        createdAt: new Date().toISOString(),
+      },
+      deps?.stageStorage
+    );
     const cacheKey = buildForgeCacheKey({
       target: "flutter",
       specFingerprint,
@@ -831,10 +893,15 @@ export async function runFlutterAsyncPipeline(input: {
         await assertRunActiveOrAbort(runId, undefined, deps);
         const planDoc = await loadForgePlanStage(runId, deps?.stageStorage);
         const item = planDoc?.plan?.items.find((x) => x.featureId === featureId);
-        if (!item) {
+        if (!planDoc || !item) {
           throw new NonRetriableError(`跨步载体 plan.json 缺少功能项：${featureId}`);
         }
-        const { spec } = await resolveProjectAndSpec(projectId, deps);
+        const { spec } = await loadFrozenOrResolvedSpec(
+          runId,
+          projectId,
+          planDoc.specFingerprint,
+          deps
+        );
 
         let bundle = await generateCustomFeature({
           spec,
@@ -901,8 +968,14 @@ export async function runFlutterAsyncPipeline(input: {
       throw new NonRetriableError("跨步载体 plan.json 缺失");
     }
 
-    const { project, spec, specSource, specWarning } =
-      await resolveProjectAndSpec(projectId, deps);
+    const { projectTitle, spec, specSource, specWarning } =
+      await loadFrozenOrResolvedSpec(
+        runId,
+        projectId,
+        planDoc.specFingerprint,
+        deps
+      );
+    const project = { title: projectTitle };
     const skeleton = await generateFreshFlutterSkeleton(spec);
 
     try {
@@ -1457,7 +1530,7 @@ export async function runFlutterAsyncPipeline(input: {
         };
       }
 
-      // 分支 D：remote-gha 后端 — 覆盖候选代码 + 双哈希复核 + 上传 candidate-flutter.zip（绝不标 completed）
+      // 分支 D：remote-gha 后端 — 覆盖候选代码 + 双哈希复核 + 上传轮次不可变 candidate-r0.zip（绝不标 completed）
       const activeItems = activeBundles.map((b) => b.item);
       for (const bundle of activeBundles) {
         await applyFeatureBundleToDir(skeleton.outputDir, bundle);
@@ -1473,7 +1546,7 @@ export async function runFlutterAsyncPipeline(input: {
         skeleton.outputDir
       );
       const { key: candidateKey, sha256: candidateSha256 } =
-        await saveForgeCandidateZip(runId, candidateBuf, deps?.stageStorage);
+        await saveForgeCandidateZip(runId, candidateBuf, deps?.stageStorage, 0);
 
       const manifest: ForgeStageManifestDoc = {
         runId,
@@ -1542,14 +1615,21 @@ export async function runFlutterAsyncPipeline(input: {
           };
         }
 
-        const manifest = await loadForgeStageManifest(runId, deps?.stageStorage);
+        const manifest = await loadForgeStageManifest(
+          runId,
+          deps?.stageStorage,
+          round
+        );
         if (!manifest) {
-          throw new NonRetriableError("stage-manifest.json 缺失，无法派发远程验证");
+          throw new NonRetriableError(
+            `manifest-r${round}.json 缺失，无法派发远程验证`
+          );
         }
         const candidateUrl = await createForgeCandidateSignedUrl(
           runId,
           900,
-          deps?.stageStorage
+          deps?.stageStorage,
+          round
         );
         const trig = await gha.trigger({
           runId,
@@ -1637,17 +1717,27 @@ export async function runFlutterAsyncPipeline(input: {
         await step.sleep(`wait-forge-gha-r${round}-${p}`, FORGE_GHA_POLL_INTERVAL);
       }
 
-      // 4.3 裁决与资源回收子步（无论通过/失败/超时均即刻销毁 candidate-flutter.zip）
+      // 4.3 裁决与资源回收子步（仅销毁本轮不可变候选包 candidate-r${round}.zip，防重试误删下一轮候选包）
       const verdict = await step.run(`remote-judge-r${round}`, async () => {
         await assertRunActiveOrAbort(runId, undefined, deps);
-        await deleteForgeCandidateZip(runId, deps?.stageStorage);
+        await deleteForgeCandidateZip(runId, deps?.stageStorage, round);
 
-        const manifest = await loadForgeStageManifest(runId, deps?.stageStorage);
+        const manifest = await loadForgeStageManifest(
+          runId,
+          deps?.stageStorage,
+          round
+        );
         if (!manifest) {
-          throw new NonRetriableError("stage-manifest.json 缺失");
+          throw new NonRetriableError(`manifest-r${round}.json 缺失`);
         }
-        const { project, spec, specSource, specWarning } =
-          await resolveProjectAndSpec(projectId, deps);
+        const { projectTitle, spec, specSource, specWarning } =
+          await loadFrozenOrResolvedSpec(
+            runId,
+            projectId,
+            manifest.specFingerprint,
+            deps
+          );
+        const project = { title: projectTitle };
 
         const buildDeterministicFallback = async (
           fallbackReason: string,
@@ -1733,148 +1823,162 @@ export async function runFlutterAsyncPipeline(input: {
           (!buildWeb || reportData.webBuildStatus !== "failed");
 
         if (remotePassed) {
-          // 绝不回灌 GHA 源码：工厂在全新 /tmp 重新确定性组装已验证 bundles 并复验安全守卫
+          // 绝不回灌 GHA 源码：工厂在全新 /tmp 用冻结 Spec 重新确定性组装已验证 bundles 并校验双哈希一致
           const webZip = buildWeb
             ? await gha
                 .downloadWebBuildZip(dispatched.workflowRunId, runId, round)
                 .catch(() => null)
             : null;
           const skel = await generateFreshFlutterSkeleton(spec);
+          let hashDriftDetected = false;
           try {
             const hashes = await computeSkeletonGuardHashes(skel.outputDir);
-            const appliedItems: FeatureForgePlannedItem[] = [];
-            const verifiedBundles: ForgedFeatureBundle[] = [];
-            let fileCount = 0;
-
-            for (const bundle of manifest.activeBundles) {
-              const check = validateForgedFeatureBundle(bundle, fileCount);
-              if (!check.ok) continue;
-              await applyFeatureBundleToDir(skel.outputDir, bundle);
-              verifiedBundles.push(bundle);
-              appliedItems.push(bundle.item);
-              fileCount += bundle.files.length;
+            if (
+              hashes.pubspecSha256 !== manifest.pubspecSha256 ||
+              hashes.analysisOptionsSha256 !== manifest.analysisOptionsSha256
+            ) {
+              hashDriftDetected = true;
             }
-            await writeCustomFeaturesRegistry(skel.outputDir, appliedItems);
-            const ddlSync = await syncCustomEntitiesDdl(
-              skel.outputDir,
-              spec,
-              appliedItems
-            );
-            await assertSkeletonGuardHashesUnchanged(skel.outputDir, hashes);
+            if (!hashDriftDetected) {
+              const appliedItems: FeatureForgePlannedItem[] = [];
+              const verifiedBundles: ForgedFeatureBundle[] = [];
+              let fileCount = 0;
 
-            const outcomes: FeatureForgeItemOutcome[] = [];
-            for (const d of manifest.plan.flowDecisions) {
-              if (d.disposition === "covered_by_template") {
+              for (const bundle of manifest.activeBundles) {
+                const check = validateForgedFeatureBundle(bundle, fileCount);
+                if (!check.ok) continue;
+                await applyFeatureBundleToDir(skel.outputDir, bundle);
+                verifiedBundles.push(bundle);
+                appliedItems.push(bundle.item);
+                fileCount += bundle.files.length;
+              }
+              await writeCustomFeaturesRegistry(skel.outputDir, appliedItems);
+              const ddlSync = await syncCustomEntitiesDdl(
+                skel.outputDir,
+                spec,
+                appliedItems
+              );
+              await assertSkeletonGuardHashesUnchanged(skel.outputDir, hashes);
+
+              const outcomes: FeatureForgeItemOutcome[] = [];
+              for (const d of manifest.plan.flowDecisions) {
+                if (d.disposition === "covered_by_template") {
+                  outcomes.push({
+                    status: "covered_by_template",
+                    sourceFlowId: d.flowId,
+                    title: d.title,
+                    reason: d.reason,
+                  });
+                } else if (d.disposition === "unsupported_external") {
+                  outcomes.push({
+                    status: "unsupported_external",
+                    sourceFlowId: d.flowId,
+                    title: d.title,
+                    reason: d.reason,
+                  });
+                }
+              }
+              for (const b of verifiedBundles) {
                 outcomes.push({
-                  status: "covered_by_template",
-                  sourceFlowId: d.flowId,
-                  title: d.title,
-                  reason: d.reason,
-                });
-              } else if (d.disposition === "unsupported_external") {
-                outcomes.push({
-                  status: "unsupported_external",
-                  sourceFlowId: d.flowId,
-                  title: d.title,
-                  reason: d.reason,
+                  status: "forged_passed",
+                  sourceFlowId: b.item.sourceFlowId,
+                  title: b.item.title,
+                  featureId: b.item.featureId,
+                  routePath: b.item.routePath,
+                  files: b.files.map((f) => f.relativePath),
+                  repairRounds: round,
+                  reason:
+                    round > 0
+                      ? `第 ${round} 轮远程修错后通过 GHA Linux dart analyze`
+                      : "首次通过 GHA Linux 远程编译验证",
                 });
               }
-            }
-            for (const b of verifiedBundles) {
-              outcomes.push({
-                status: "forged_passed",
-                sourceFlowId: b.item.sourceFlowId,
-                title: b.item.title,
-                featureId: b.item.featureId,
-                routePath: b.item.routePath,
-                files: b.files.map((f) => f.relativePath),
-                repairRounds: round,
-                reason:
-                  round > 0
-                    ? `第 ${round} 轮远程修错后通过 GHA Linux dart analyze`
-                    : "首次通过 GHA Linux 远程编译验证",
-              });
-            }
-            for (const d of manifest.droppedItems) {
-              outcomes.push({
-                status: "forged_dropped",
-                sourceFlowId: d.item.sourceFlowId,
-                title: d.item.title,
-                featureId: d.item.featureId,
-                routePath: d.item.routePath,
-                reason: d.reason,
-                securityErrors: d.securityErrors,
-                analyzeErrors: d.analyzeErrors,
-                repairRounds: d.repairRounds,
-              });
-            }
+              for (const d of manifest.droppedItems) {
+                outcomes.push({
+                  status: "forged_dropped",
+                  sourceFlowId: d.item.sourceFlowId,
+                  title: d.item.title,
+                  featureId: d.item.featureId,
+                  routePath: d.item.routePath,
+                  reason: d.reason,
+                  securityErrors: d.securityErrors,
+                  analyzeErrors: d.analyzeErrors,
+                  repairRounds: d.repairRounds,
+                });
+              }
 
-            const report: FeatureForgeReport = {
-              status:
-                verifiedBundles.length === 0
-                  ? "all_dropped"
-                  : manifest.droppedItems.length > 0
-                    ? "partial"
-                    : "applied",
-              specFingerprint: manifest.specFingerprint,
-              maxFeatures: manifest.maxFeatures,
-              maxRepairRounds: maxRemoteRepairRounds,
-              forgedCount: verifiedBundles.length,
-              droppedCount: manifest.droppedItems.length,
-              addedTables: ddlSync.addedTables,
-              items: outcomes,
-            };
-            await writeFeatureForgeReport(skel.outputDir, report);
-
-            const packaged = await packager({
-              runId,
-              projectId,
-              userId,
-              appDir: skel.outputDir,
-              appName: skel.appName,
-              displayName: skel.displayName,
-              spec,
-              specSource,
-              specWarning,
-              analyzeStatus: "passed",
-              analyzeEnvironment: "gha-ubuntu-remote",
-              analyzeOutput: reportData.analyzeOutput,
-              remoteWebBuildZip: webZip,
-              featureForgeMeta: summarizeReportForMetadata(report, {
-                compileBackend: "remote-gha",
-              }),
-            });
-
-            if (verifiedBundles.length > 0) {
-              await writeForgeCache({
-                projectId,
+              const report: FeatureForgeReport = {
+                status:
+                  verifiedBundles.length === 0
+                    ? "all_dropped"
+                    : manifest.droppedItems.length > 0
+                      ? "partial"
+                      : "applied",
                 specFingerprint: manifest.specFingerprint,
-                target: "flutter",
                 maxFeatures: manifest.maxFeatures,
-                plan: manifest.plan,
-                bundles: verifiedBundles,
+                maxRepairRounds: maxRemoteRepairRounds,
+                forgedCount: verifiedBundles.length,
+                droppedCount: manifest.droppedItems.length,
                 addedTables: ddlSync.addedTables,
-                storage: deps?.cacheStorage,
-              }).catch((err) =>
-                console.warn("[flutter-async-pipeline] writeForgeCache skipped:", err)
-              );
-            }
+                items: outcomes,
+              };
+              await writeFeatureForgeReport(skel.outputDir, report);
 
-            return {
-              done: true as const,
-              finalized: {
-                artifactPath: packaged.artifactPath,
-                fileName: packaged.fileName,
-                specSource: packaged.specSource,
+              const packaged = await packager({
+                runId,
+                projectId,
+                userId,
+                appDir: skel.outputDir,
                 appName: skel.appName,
-                projectTitle: project.title,
-                metadata: packaged.metadata,
-              },
-            };
+                displayName: skel.displayName,
+                spec,
+                specSource,
+                specWarning,
+                analyzeStatus: "passed",
+                analyzeEnvironment: "gha-ubuntu-remote",
+                analyzeOutput: reportData.analyzeOutput,
+                remoteWebBuildZip: webZip,
+                featureForgeMeta: summarizeReportForMetadata(report, {
+                  compileBackend: "remote-gha",
+                }),
+              });
+
+              if (verifiedBundles.length > 0) {
+                await writeForgeCache({
+                  projectId,
+                  specFingerprint: manifest.specFingerprint,
+                  target: "flutter",
+                  maxFeatures: manifest.maxFeatures,
+                  plan: manifest.plan,
+                  bundles: verifiedBundles,
+                  addedTables: ddlSync.addedTables,
+                  storage: deps?.cacheStorage,
+                }).catch((err) =>
+                  console.warn("[flutter-async-pipeline] writeForgeCache skipped:", err)
+                );
+              }
+
+              return {
+                done: true as const,
+                finalized: {
+                  artifactPath: packaged.artifactPath,
+                  fileName: packaged.fileName,
+                  specSource: packaged.specSource,
+                  appName: skel.appName,
+                  projectTitle: project.title,
+                  metadata: packaged.metadata,
+                },
+              };
+            }
           } finally {
             await fs
               .rm(skel.cleanupRoot, { recursive: true, force: true })
               .catch(() => {});
+          }
+          if (hashDriftDetected) {
+            return buildDeterministicFallback(
+              "最终重组骨架双哈希（pubspec/analysis_options）与已验证 manifest 不一致，已安全回退交付确定性骨架"
+            );
           }
         }
 
@@ -1954,7 +2058,12 @@ export async function runFlutterAsyncPipeline(input: {
                 skel.outputDir
               );
               const { key: candidateKey, sha256: candidateSha256 } =
-                await saveForgeCandidateZip(runId, candBuf, deps?.stageStorage);
+                await saveForgeCandidateZip(
+                  runId,
+                  candBuf,
+                  deps?.stageStorage,
+                  round + 1
+                );
 
               await saveForgeStageManifest(
                 {
@@ -2084,7 +2193,12 @@ export async function runFlutterAsyncPipeline(input: {
     if (meta.afterCompleteRan === true) return { skipped: true };
 
     try {
-      const { spec } = await resolveProjectAndSpec(projectId, deps);
+      const { spec } = await loadFrozenOrResolvedSpec(
+        runId,
+        projectId,
+        planStep.specFingerprint,
+        deps
+      );
       await (deps?.afterCompleteHook ?? defaultAfterCompleteHook)({
         projectId,
         runId,

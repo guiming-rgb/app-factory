@@ -1,4 +1,5 @@
 import { spawnSync } from "child_process";
+import { buildCleanToolEnv } from "@/lib/codegen/verify-artifact";
 
 /**
  * P1: Flutter Web 构建
@@ -16,10 +17,12 @@ export type WebBuildResult = {
  * 若 Flutter SDK 不可用则优雅降级，返回 success: false。
  */
 export function tryBuildFlutterWeb(appDir: string): WebBuildResult {
+  const cleanEnv = buildCleanToolEnv();
   // 先检查 Flutter 是否可用
   const check = spawnSync("flutter", ["--version"], {
     encoding: "utf8",
-    timeout: 10000
+    timeout: 10000,
+    env: cleanEnv
   });
 
   if (check.status !== 0) {
@@ -33,7 +36,7 @@ export function tryBuildFlutterWeb(appDir: string): WebBuildResult {
     cwd: appDir,
     encoding: "utf8",
     timeout: 120000,
-    env: process.env
+    env: cleanEnv
   });
 
   if (r.status !== 0) {

@@ -25,16 +25,16 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
           flutter-version: "3.44.8"
           channel: stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
-      - name: 解码 Spec 并生成 macOS 发行包
+      - name: 解码 Spec 并构建 macOS 发行包（隔离构建步，零签名密钥注入）
         env:
           SPEC_B64: ${{ inputs.spec_b64 }}
         run: |
@@ -49,44 +49,59 @@ jobs:
           flutter build macos --release
           APP="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)"
           test -n "$APP"
-          cd "$(dirname "$APP")"
-          # 条件性签名 + 公证（需要 GitHub Secrets）
+          echo "app_path=$PWD/$APP" >> "$GITHUB_OUTPUT"
+        id: build_mac
+      - name: 条件性签名、公证并打包 macOS 发行包
+        env:
+          APP_PATH: ${{ steps.build_mac.outputs.app_path }}
+          APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          MACOS_CERT_BASE64: ${{ secrets.MACOS_CERT_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: macos-sign-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cleanup_sign_tmp() {
+            rm -f /tmp/cert.p12 /tmp/app-notarize.zip
+            security delete-keychain /tmp/build.keychain >/dev/null 2>&1 || true
+          }
+          trap cleanup_sign_tmp EXIT
+
+          cd "$(dirname "$APP_PATH")"
+          APP_NAME_DIR="$(basename "$APP_PATH")"
           if [ -n "${APPLE_DEVELOPER_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_ID_PASSWORD:-}" ] && [ -n "${MACOS_CERT_BASE64:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
             echo "🔏 检测到 Apple 签名凭据，执行签名与公证..."
-            # 解码并导入证书
             echo "$MACOS_CERT_BASE64" | base64 -d > /tmp/cert.p12
-            security create-keychain -p temp /tmp/build.keychain
+            security create-keychain -p "$KEYCHAIN_PASSWORD" /tmp/build.keychain
             security default-keychain -s /tmp/build.keychain
-            security unlock-keychain -p temp /tmp/build.keychain
+            security unlock-keychain -p "$KEYCHAIN_PASSWORD" /tmp/build.keychain
             security import /tmp/cert.p12 -k /tmp/build.keychain -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k temp /tmp/build.keychain
-            # codesign（hardened runtime + entitlements）
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" /tmp/build.keychain
             /usr/bin/codesign --force --verify --verbose \
               --sign "$APPLE_DEVELOPER_ID" \
               --options runtime \
               --entitlements /tmp/flutter-app/macos/Runner/Release.entitlements \
-              "$(basename "$APP")"
+              "$APP_NAME_DIR"
             echo "✅ codesign 完成"
-            # 公证
             ZIP_FOR_NOTARY="/tmp/app-notarize.zip"
-            ditto -c -k --sequesterRsrc --keepParent "$(basename "$APP")" "$ZIP_FOR_NOTARY"
+            ditto -c -k --sequesterRsrc --keepParent "$APP_NAME_DIR" "$ZIP_FOR_NOTARY"
             xcrun notarytool submit "$ZIP_FOR_NOTARY" \
-              --apple-id "app-factory@factory.dev" \
+              --apple-id "${APPLE_ID:-app-factory@factory.dev}" \
               --team-id "$APPLE_TEAM_ID" \
               --password "$APPLE_ID_PASSWORD" \
               --wait
             echo "✅ notarize 完成"
-            # stapler
-            xcrun stapler staple "$(basename "$APP")"
+            xcrun stapler staple "$APP_NAME_DIR"
             echo "✅ stapler 完成"
-            # 验证
-            spctl -a -v "$(basename "$APP")"
+            spctl -a -v "$APP_NAME_DIR"
           else
             echo "⚠️ 未配置 Apple 签名凭据，跳过签名与公证（构建产物未签名）"
             echo "   设置 GitHub Secrets：APPLE_DEVELOPER_ID, APPLE_TEAM_ID, APPLE_ID_PASSWORD, MACOS_CERT_BASE64, MACOS_CERT_PASSWORD"
           fi
-          zip -r "$GITHUB_WORKSPACE/macos-desktop.zip" "$(basename "$APP")"
-      - uses: actions/upload-artifact@v4
+          zip -r "$GITHUB_WORKSPACE/macos-desktop.zip" "$APP_NAME_DIR"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-${{ inputs.run_id }}
           path: macos-desktop.zip
@@ -96,12 +111,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
         with:
           flutter-version: "3.44.8"
           channel: stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -126,28 +141,38 @@ jobs:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
+          $ErrorActionPreference = "Stop"
           $release = Join-Path $env:RUNNER_TEMP "flutter-app\build\windows\x64\runner\Release"
           if (-not (Test-Path $release)) {
             throw "Release 目录不存在: $release"
           }
-          # 条件性 Authenticode 签名
-          if ($env:WINDOWS_CERT_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
-            Write-Host "🔏 检测到 Windows 签名凭据，执行签名..."
-            $certPath = Join-Path $env:RUNNER_TEMP "cert.pfx"
-            [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
-            $exeFiles = Get-ChildItem -Path $release -Filter "*.exe" -Recurse
-            foreach ($exe in $exeFiles) {
-              & "signtool" sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERT_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $exe.FullName
-              Write-Host "✅ 已签名: $($exe.Name)"
+          $certPath = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          try {
+            # 条件性 Authenticode 签名（HTTPS 时间戳 + 强校验 $LASTEXITCODE）
+            if ($env:WINDOWS_CERT_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
+              Write-Host "🔏 检测到 Windows 签名凭据，执行签名..."
+              [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+              $exeFiles = Get-ChildItem -Path $release -Filter "*.exe" -Recurse
+              foreach ($exe in $exeFiles) {
+                & "signtool" sign /fd SHA256 /f $certPath /p $env:WINDOWS_CERT_PASSWORD /tr https://timestamp.digicert.com /td SHA256 $exe.FullName
+                if ($LASTEXITCODE -ne 0) {
+                  throw "signtool 签名失败 ($($exe.Name))，退出码: $LASTEXITCODE"
+                }
+                Write-Host "✅ 已签名: $($exe.Name)"
+              }
+            } else {
+              Write-Host "⚠️ 未配置 Windows 签名凭据，跳过签名"
+              Write-Host "   设置 GitHub Secrets：WINDOWS_CERT_BASE64, WINDOWS_CERT_PASSWORD"
             }
-          } else {
-            Write-Host "⚠️ 未配置 Windows 签名凭据，跳过签名"
-            Write-Host "   设置 GitHub Secrets：WINDOWS_CERT_BASE64, WINDOWS_CERT_PASSWORD"
+          } finally {
+            if (Test-Path $certPath) {
+              Remove-Item $certPath -Force -ErrorAction SilentlyContinue
+            }
           }
           $zip = Join-Path $env:GITHUB_WORKSPACE "windows-desktop.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zip -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-${{ inputs.run_id }}
           path: windows-desktop.zip

@@ -9,6 +9,7 @@ import {
 } from "@/lib/codegen/merge-run-metadata";
 import { resolveMacGithubUrl } from "@/lib/codegen/mac-download";
 import type { CodegenRunRow } from "@/lib/codegen/runs";
+import { cancelDesktopGhaWorkflow } from "@/lib/github/desktop-gha";
 import {
   githubActionsRunArtifactsUrl,
   isDesktopGhaEnabled
@@ -18,6 +19,8 @@ type DesktopGhaMeta = {
   status?: string;
   workflowRunId?: number;
   htmlUrl?: string;
+  startedAt?: string;
+  finalizingAt?: string;
 };
 
 function resolveAppName(metadata: Record<string, unknown>): string {
@@ -33,9 +36,9 @@ async function hasStoredArtifact(path: string | null | undefined): Promise<boole
   return artifactExists(path);
 }
 
-/** 刷新列表时：若 GHA 已跑完而 Inngest 未回传，则从 GitHub 拉产物并写入下载路径 */
-/** 桌面构建最多等这么久 */
-export const DESKTOP_GHA_TIMEOUT_MS = 60 * 60 * 1000;
+/** 桌面构建超时阈值：与 Inngest 40 分钟轮询（80×30s）及 GHA timeout-minutes: 35 对齐 */
+export const DESKTOP_GHA_TIMEOUT_MS = 40 * 60 * 1000;
+const FINALIZE_LEASE_MS = 5 * 60 * 1000;
 
 export async function syncDesktopGhaIfNeeded(run: CodegenRunRow): Promise<boolean> {
   if (!isDesktopGhaEnabled()) return false;
@@ -111,15 +114,24 @@ export async function syncDesktopGhaIfNeeded(run: CodegenRunRow): Promise<boolea
     return false;
   }
 
+  // 终态互斥：另一并发请求或 Inngest 正在回拉产物时直接跳过，避免并发双下载
+  if (status === "finalizing") {
+    const leaseTs = Date.parse(String(gha.finalizingAt ?? ""));
+    if (Number.isFinite(leaseTs) && Date.now() - leaseTs < FINALIZE_LEASE_MS) {
+      return false;
+    }
+  }
+
   const state = await pollDesktopGhaOnce(workflowRunId);
   if (state === "pending") {
-    // 一直没有结果（GitHub 卡住、同步出错）：超过 60 分钟落成失败，前端就不会无限轮询下去
-    const startedAt = Date.parse(String((gha as { startedAt?: string }).startedAt ?? run.created_at ?? ""));
+    // 超过 40 分钟仍未结束：主动取消远端 10x macOS Run 并落成失败
+    const startedAt = Date.parse(String(gha.startedAt ?? run.created_at ?? ""));
     if (Number.isFinite(startedAt) && Date.now() - startedAt > DESKTOP_GHA_TIMEOUT_MS) {
+      await cancelDesktopGhaWorkflow(workflowRunId);
       await mergeCodegenRunNestedMetadata(run.id, "desktopGha", {
         status: "failed",
         workflowRunId,
-        message: "GitHub Actions 桌面构建超过 60 分钟没有结果，已停止等待"
+        message: "GitHub Actions 桌面构建超过 40 分钟没有结果，已取消远端任务并停止等待"
       });
       return true;
     }
