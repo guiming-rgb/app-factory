@@ -16,7 +16,15 @@ import {
   updateComponent,
   deleteComponent,
 } from "@/lib/marketplace/component-registry";
+import type { MarketplaceComponentType } from "@/lib/marketplace/component-registry";
 import { validateMarketplaceFiles } from "@/lib/marketplace/validate-files";
+
+const VALID_COMPONENT_TYPES: MarketplaceComponentType[] = [
+  "widget",
+  "page",
+  "service",
+  "template",
+];
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -89,7 +97,10 @@ export async function PUT(
   try {
     await requireOwner(params.id);
 
-    const body = await req.json();
+    const rawBody = await req.json();
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return NextResponse.json({ error: "请求体必须是 JSON 对象" }, { status: 400 });
+    }
     const {
       name,
       version,
@@ -99,7 +110,7 @@ export async function PUT(
       tags,
       files,
       previewImage,
-    } = body as Record<string, unknown>;
+    } = rawBody as Record<string, unknown>;
 
     const updates: Record<string, unknown> = {};
     if (name !== undefined) {
@@ -110,7 +121,18 @@ export async function PUT(
     }
     if (version !== undefined) updates.version = String(version);
     if (industry !== undefined) updates.industry = String(industry);
-    if (type !== undefined) updates.type = String(type);
+    if (type !== undefined) {
+      if (
+        typeof type !== "string" ||
+        !VALID_COMPONENT_TYPES.includes(type as MarketplaceComponentType)
+      ) {
+        return NextResponse.json(
+          { error: "组件类型无效，必须为 widget/page/service/template 之一" },
+          { status: 400 },
+        );
+      }
+      updates.type = type;
+    }
     if (description !== undefined) updates.description = String(description).trim() || null;
     if (tags !== undefined) updates.tags = Array.isArray(tags) ? tags.map(String) : [];
     if (files !== undefined) {

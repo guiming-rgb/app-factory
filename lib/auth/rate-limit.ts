@@ -38,67 +38,148 @@ function isValidIpv4(ip: string): boolean {
   return true;
 }
 
-function isValidIpv6(ip: string): boolean {
+function stripIpDecorators(raw: string): string {
+  return raw.trim().replace(/^\[|\]$/g, "").split("%")[0]?.trim() ?? "";
+}
+
+function expandIpv6ToHextets(ip: string): number[] | null {
   if (!ip.includes(":") || ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) {
-    return false;
+    return null;
   }
   const doubleColonParts = ip.split("::");
-  if (doubleColonParts.length > 2) return false;
+  if (doubleColonParts.length > 2) return null;
 
-  const parseSide = (side: string, allowTrailingV4: boolean): number | null => {
-    if (!side) return 0;
+  const parseSide = (side: string, allowTrailingV4: boolean): number[] | null => {
+    if (!side) return [];
     const groups = side.split(":");
-    let count = 0;
+    const out: number[] = [];
     for (let i = 0; i < groups.length; i++) {
       const g = groups[i]!;
       if (allowTrailingV4 && i === groups.length - 1 && g.includes(".")) {
         if (!isValidIpv4(g)) return null;
-        count += 2;
+        const octets = g.split(".").map(Number);
+        out.push(((octets[0]! << 8) | octets[1]!) >>> 0);
+        out.push(((octets[2]! << 8) | octets[3]!) >>> 0);
       } else if (/^[0-9a-fA-F]{1,4}$/.test(g)) {
-        count += 1;
+        out.push(Number.parseInt(g, 16));
       } else {
         return null;
       }
     }
-    return count;
+    return out;
   };
 
   if (doubleColonParts.length === 1) {
-    const total = parseSide(doubleColonParts[0]!, true);
-    return total === 8;
+    const groups = parseSide(doubleColonParts[0]!, true);
+    return groups && groups.length === 8 ? groups : null;
   }
   const left = parseSide(doubleColonParts[0]!, false);
   const right = parseSide(doubleColonParts[1]!, true);
-  return left !== null && right !== null && left + right < 8;
+  if (!left || !right || left.length + right.length >= 8) return null;
+  const zeros = new Array<number>(8 - left.length - right.length).fill(0);
+  return [...left, ...zeros, ...right];
+}
+
+function formatCanonicalIpv6(hextets: number[]): string {
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  for (let i = 0; i < 8; i++) {
+    if (hextets[i] === 0) {
+      if (curStart === -1) curStart = i;
+      const curLen = i - curStart + 1;
+      if (curLen >= 2 && curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+    }
+  }
+  const hex = hextets.map((h) => h.toString(16));
+  if (bestStart === -1) {
+    return hex.join(":");
+  }
+  const left = hex.slice(0, bestStart).join(":");
+  const right = hex.slice(bestStart + bestLen).join(":");
+  return `${left}::${right}`;
+}
+
+function isIpv4MappedHextets(hextets: number[]): boolean {
+  return (
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0xffff
+  );
+}
+
+function isPrivateIpv4Octets(a: number, b: number): boolean {
+  return (
+    a === 10 ||
+    a === 127 ||
+    a === 0 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  );
 }
 
 /** 严格 IPv4 / IPv6 语法校验（Edge Runtime 零 Node 依赖，去除方括号与 IPv6 zone-id），拒绝非法伪造字符 */
 export function isValidIpAddress(raw: string): boolean {
-  const cleaned = raw.trim().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const cleaned = stripIpDecorators(raw);
   if (!cleaned) return false;
-  return isValidIpv4(cleaned) || isValidIpv6(cleaned);
+  return isValidIpv4(cleaned) || expandIpv6ToHextets(cleaned) !== null;
 }
 
-/** 内网、本机、链路本地地址：反向代理、负载均衡通常是这些 */
-export function isPrivateAddress(ip: string): boolean {
-  const cleaned = ip.trim().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
-  if (!isValidIpAddress(cleaned)) return false;
-  const value = cleaned.toLowerCase().replace(/^::ffff:/, "");
-  if (isValidIpv4(value)) {
-    const [a, b] = value.split(".").map(Number);
-    return a === 10 || a === 127 || a === 0
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 169 && b === 254)
-      || (a === 100 && b >= 64 && b <= 127);
+/** 将合法 IPv4 / IPv6（含方括号、zone-id、大小写、十六进制/展开形式 IPv4-mapped IPv6）规范化，防同 IP 变体分桶绕过（R11-5） */
+export function normalizeIpAddress(raw: string): string | null {
+  const cleaned = stripIpDecorators(raw);
+  if (!cleaned) return null;
+  if (isValidIpv4(cleaned)) return cleaned;
+  const hextets = expandIpv6ToHextets(cleaned);
+  if (!hextets) return null;
+  if (isIpv4MappedHextets(hextets)) {
+    const a = (hextets[6]! >> 8) & 0xff;
+    const b = hextets[6]! & 0xff;
+    const c = (hextets[7]! >> 8) & 0xff;
+    const d = hextets[7]! & 0xff;
+    return `${a}.${b}.${c}.${d}`;
   }
-  return (
-    value === "::1" ||
-    value === "::" ||
-    value.startsWith("fc") ||
-    value.startsWith("fd") ||
-    /^fe[89ab][0-9a-f]:/.test(value)
-  );
+  return formatCanonicalIpv6(hextets);
+}
+
+/** 内网、本机、链路本地地址（完整覆盖未压缩回环与十六进制/展开形式 IPv4-mapped IPv6）：反向代理、负载均衡通常是这些 */
+export function isPrivateAddress(ip: string): boolean {
+  const cleaned = stripIpDecorators(ip);
+  if (!cleaned) return false;
+  if (isValidIpv4(cleaned)) {
+    const [a, b] = cleaned.split(".").map(Number);
+    return isPrivateIpv4Octets(a!, b!);
+  }
+  const hextets = expandIpv6ToHextets(cleaned);
+  if (!hextets) return false;
+  const allFirstSevenZero =
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0 &&
+    hextets[6] === 0;
+  if (allFirstSevenZero && (hextets[7] === 0 || hextets[7] === 1)) {
+    return true;
+  }
+  if (isIpv4MappedHextets(hextets)) {
+    const a = (hextets[6]! >> 8) & 0xff;
+    const b = hextets[6]! & 0xff;
+    return isPrivateIpv4Octets(a, b);
+  }
+  // ULA fc00::/7 (fc00..fdff) 与链路本地 fe80::/10 (fe80..febf)
+  return (hextets[0]! & 0xfe00) === 0xfc00 || (hextets[0]! & 0xffc0) === 0xfe80;
 }
 
 /**
@@ -106,30 +187,33 @@ export function isPrivateAddress(ip: string): boolean {
  * 其余部署从 X-Forwarded-For 右边往左找：仅接受合法 IP，跳过内网地址（自己的代理），
  * 再跳过 RATE_LIMIT_TRUSTED_PROXIES 个公网可信代理（CDN，默认 0），第一个就是客户端。
  * 若整条链路均为私网地址，回退取最右侧（离入口代理最近、客户端不可伪造的）有效 IP（H-06）。
+ * 返回前统一做规范化（去方括号/%zone/小写/IPv4-mapped 归一化），防止变体分桶绕过（R11-5）。
  */
 export function getClientIp(req: NextRequest): string {
   if (process.env.VERCEL === "1") {
     const platform = (req as NextRequest & { ip?: string }).ip
       ?? req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
-    if (platform && isValidIpAddress(platform)) return platform;
+    const normalizedPlatform = platform ? normalizeIpAddress(platform) : null;
+    if (normalizedPlatform) return normalizedPlatform;
   }
   const forwarded = (req.headers.get("x-forwarded-for") ?? "")
     .split(",")
-    .map((part) => part.trim())
-    .filter((part) => isValidIpAddress(part));
+    .map((part) => normalizeIpAddress(part))
+    .filter((part): part is string => part !== null);
   let trusted = Math.max(0, Math.floor(Number(process.env.RATE_LIMIT_TRUSTED_PROXIES ?? "0")) || 0);
   for (let index = forwarded.length - 1; index >= 0; index--) {
-    if (isPrivateAddress(forwarded[index])) continue;
+    if (isPrivateAddress(forwarded[index]!)) continue;
     if (trusted > 0) {
       trusted--;
       continue;
     }
-    return forwarded[index];
+    return forwarded[index]!;
   }
   const rightmostPrivate = forwarded[forwarded.length - 1];
   if (rightmostPrivate) return rightmostPrivate;
   const realIp = req.headers.get("x-real-ip")?.trim();
-  if (realIp && isValidIpAddress(realIp)) return realIp;
+  const normalizedRealIp = realIp ? normalizeIpAddress(realIp) : null;
+  if (normalizedRealIp) return normalizedRealIp;
   return "unknown";
 }
 

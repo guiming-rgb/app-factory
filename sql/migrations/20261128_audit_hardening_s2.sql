@@ -237,7 +237,15 @@ BEGIN
 
     CREATE POLICY "mr_auth_insert_own" ON public.marketplace_reviews
       FOR INSERT TO authenticated
-      WITH CHECK (user_id = auth.uid());
+      WITH CHECK (
+        user_id = auth.uid()
+        AND EXISTS (
+          SELECT 1
+          FROM public.marketplace_components mc
+          WHERE mc.id = component_id
+            AND mc.approved = true
+        )
+      );
 
     CREATE POLICY "mr_owner_delete_own" ON public.marketplace_reviews
       FOR DELETE TO authenticated
@@ -246,6 +254,10 @@ BEGIN
     CREATE POLICY "mr_service_role_all" ON public.marketplace_reviews
       FOR ALL TO service_role
       USING (true) WITH CHECK (true);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_mr_component_user_unique
+      ON public.marketplace_reviews (component_id, user_id)
+      WHERE user_id IS NOT NULL;
   END IF;
 
   -- ── 2.3 user_tokens / push_topics / sync_queue ─────────────
@@ -379,24 +391,31 @@ BEGIN
     FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'workspaces' LOOP
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.workspaces', pol.policyname);
     END LOOP;
-    REVOKE ALL ON public.workspaces FROM anon;
+
+    -- R11-1：严禁 authenticated 直连 INSERT/DELETE 或改写 owner_id/subscription_tier/member_count，
+    -- 仅放行只读 SELECT 与受控安全元数据列的列级 UPDATE（工作区创建/删除/转让均走服务端 service_role）
+    REVOKE ALL ON public.workspaces FROM anon, authenticated;
+    GRANT SELECT ON public.workspaces TO authenticated;
+
+    SELECT string_agg(format('%I', column_name), ', ')
+    INTO col_list
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'workspaces'
+      AND column_name IN ('name', 'description', 'logo_url', 'updated_at');
+
+    IF col_list IS NOT NULL AND length(col_list) > 0 THEN
+      EXECUTE format('GRANT UPDATE (%s) ON public.workspaces TO authenticated', col_list);
+    END IF;
 
     CREATE POLICY "workspaces_select_member" ON public.workspaces
       FOR SELECT TO authenticated
       USING (public.is_workspace_member(id));
 
-    CREATE POLICY "workspaces_insert_owner" ON public.workspaces
-      FOR INSERT TO authenticated
-      WITH CHECK (owner_id = auth.uid());
-
     CREATE POLICY "workspaces_update_admin" ON public.workspaces
       FOR UPDATE TO authenticated
       USING (public.has_workspace_role(id, ARRAY['owner', 'admin']))
       WITH CHECK (public.has_workspace_role(id, ARRAY['owner', 'admin']));
-
-    CREATE POLICY "workspaces_delete_owner" ON public.workspaces
-      FOR DELETE TO authenticated
-      USING (owner_id = auth.uid());
 
     CREATE POLICY "workspaces_service_all" ON public.workspaces
       FOR ALL TO service_role
@@ -408,36 +427,14 @@ BEGIN
     FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'workspace_members' LOOP
       EXECUTE format('DROP POLICY IF EXISTS %I ON public.workspace_members', pol.policyname);
     END LOOP;
-    REVOKE ALL ON public.workspace_members FROM anon;
+
+    -- R11-1：成员增删改统一经 team-service.ts (service_role) 校验席位上限与计费，收回 authenticated 直写权
+    REVOKE ALL ON public.workspace_members FROM anon, authenticated;
+    GRANT SELECT ON public.workspace_members TO authenticated;
 
     CREATE POLICY "workspace_members_select_member" ON public.workspace_members
       FOR SELECT TO authenticated
       USING (public.is_workspace_member(workspace_id));
-
-    CREATE POLICY "workspace_members_insert_admin" ON public.workspace_members
-      FOR INSERT TO authenticated
-      WITH CHECK (
-        public.has_workspace_role(workspace_id, ARRAY['owner', 'admin'])
-        AND role <> 'owner'
-      );
-
-    CREATE POLICY "workspace_members_update_admin" ON public.workspace_members
-      FOR UPDATE TO authenticated
-      USING (
-        public.has_workspace_role(workspace_id, ARRAY['owner', 'admin'])
-        AND role <> 'owner'
-      )
-      WITH CHECK (
-        public.has_workspace_role(workspace_id, ARRAY['owner', 'admin'])
-        AND role <> 'owner'
-      );
-
-    CREATE POLICY "workspace_members_delete_admin_or_self" ON public.workspace_members
-      FOR DELETE TO authenticated
-      USING (
-        (user_id = auth.uid() AND role <> 'owner')
-        OR (public.has_workspace_role(workspace_id, ARRAY['owner', 'admin']) AND role <> 'owner')
-      );
 
     CREATE POLICY "workspace_members_service_all" ON public.workspace_members
       FOR ALL TO service_role
@@ -780,22 +777,437 @@ BEGIN
       USING (true) WITH CHECK (true);
   END IF;
 
-  -- ── 2.12 兜底收权：服务端专用表确保已收回 anon/authenticated ──
+  -- ── 2.12 R11-2 补齐遗漏敏感表白名单收口 ────────────────────
+  -- custom_templates：清除 20260620 USING (true) 泄露草稿，且禁客户端自刷 downloads
+  IF to_regclass('public.custom_templates') IS NOT NULL THEN
+    ALTER TABLE public.custom_templates ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'custom_templates' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.custom_templates', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.custom_templates FROM anon;
+    GRANT SELECT ON public.custom_templates TO anon;
+
+    CREATE POLICY "custom_templates_public_read_published" ON public.custom_templates
+      FOR SELECT TO anon, authenticated
+      USING (status = 'published');
+
+    CREATE POLICY "custom_templates_owner_read_own" ON public.custom_templates
+      FOR SELECT TO authenticated
+      USING (user_id = auth.uid());
+
+    CREATE POLICY "custom_templates_owner_insert" ON public.custom_templates
+      FOR INSERT TO authenticated
+      WITH CHECK (user_id = auth.uid() AND COALESCE(downloads, 0) = 0);
+
+    CREATE POLICY "custom_templates_owner_update" ON public.custom_templates
+      FOR UPDATE TO authenticated
+      USING (user_id = auth.uid())
+      WITH CHECK (user_id = auth.uid());
+
+    CREATE POLICY "custom_templates_owner_delete" ON public.custom_templates
+      FOR DELETE TO authenticated
+      USING (user_id = auth.uid());
+
+    CREATE POLICY "custom_templates_service_all" ON public.custom_templates
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  -- api_keys & user_github_connections：仅服务端 service_role 访问，封堵自签 * scope 与明文 OAuth token 直读
+  IF to_regclass('public.api_keys') IS NOT NULL THEN
+    ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'api_keys' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.api_keys', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.api_keys FROM anon, authenticated;
+
+    CREATE POLICY "api_keys_service_all" ON public.api_keys
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  IF to_regclass('public.user_github_connections') IS NOT NULL THEN
+    ALTER TABLE public.user_github_connections ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'user_github_connections' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.user_github_connections', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.user_github_connections FROM anon, authenticated;
+
+    CREATE POLICY "user_github_connections_service_all" ON public.user_github_connections
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  -- 企业工作区配置与事件表：成员仅只读 SELECT，写操作统一收敛至服务端 service_role（封堵免费工作区抢注 sso_users.email DoS）
+  IF to_regclass('public.sso_users') IS NOT NULL THEN
+    ALTER TABLE public.sso_users ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'sso_users' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.sso_users', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.sso_users FROM anon, authenticated;
+    GRANT SELECT ON public.sso_users TO authenticated;
+
+    CREATE POLICY "sso_users_select_member" ON public.sso_users
+      FOR SELECT TO authenticated
+      USING (public.is_workspace_member(workspace_id));
+
+    CREATE POLICY "sso_users_service_all" ON public.sso_users
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  IF to_regclass('public.sla_incidents') IS NOT NULL THEN
+    ALTER TABLE public.sla_incidents ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'sla_incidents' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.sla_incidents', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.sla_incidents FROM anon, authenticated;
+    GRANT SELECT ON public.sla_incidents TO authenticated;
+
+    CREATE POLICY "sla_incidents_select_member" ON public.sla_incidents
+      FOR SELECT TO authenticated
+      USING (public.is_workspace_member(workspace_id));
+
+    CREATE POLICY "sla_incidents_service_all" ON public.sla_incidents
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  IF to_regclass('public.sla_configs') IS NOT NULL THEN
+    ALTER TABLE public.sla_configs ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'sla_configs' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.sla_configs', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.sla_configs FROM anon, authenticated;
+    GRANT SELECT ON public.sla_configs TO authenticated;
+
+    CREATE POLICY "sla_configs_select_member" ON public.sla_configs
+      FOR SELECT TO authenticated
+      USING (public.is_workspace_member(workspace_id));
+
+    CREATE POLICY "sla_configs_service_all" ON public.sla_configs
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  IF to_regclass('public.white_label_configs') IS NOT NULL THEN
+    ALTER TABLE public.white_label_configs ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'white_label_configs' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.white_label_configs', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.white_label_configs FROM anon, authenticated;
+    GRANT SELECT ON public.white_label_configs TO authenticated;
+
+    CREATE POLICY "white_label_configs_select_member" ON public.white_label_configs
+      FOR SELECT TO authenticated
+      USING (public.is_workspace_member(workspace_id));
+
+    CREATE POLICY "white_label_configs_service_all" ON public.white_label_configs
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  -- 合伙人与返佣表：全收回 anon/authenticated，仅 service_role 管理
+  IF to_regclass('public.partners') IS NOT NULL THEN
+    ALTER TABLE public.partners ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'partners' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.partners', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.partners FROM anon, authenticated;
+
+    CREATE POLICY "partners_service_all" ON public.partners
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  IF to_regclass('public.referrals') IS NOT NULL THEN
+    ALTER TABLE public.referrals ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'referrals' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.referrals', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.referrals FROM anon, authenticated;
+
+    CREATE POLICY "referrals_service_all" ON public.referrals
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  IF to_regclass('public.partner_payouts') IS NOT NULL THEN
+    ALTER TABLE public.partner_payouts ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'partner_payouts' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.partner_payouts', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.partner_payouts FROM anon, authenticated;
+
+    CREATE POLICY "partner_payouts_service_all" ON public.partner_payouts
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  -- user_profiles：动态适配真实主键列名 user_id / id，清 20260620 列名错配遗留策略并收回 anon
+  IF to_regclass('public.user_profiles') IS NOT NULL THEN
+    ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'user_profiles' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.user_profiles', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.user_profiles FROM anon;
+
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'user_profiles' AND column_name = 'user_id'
+    ) THEN
+      CREATE POLICY "user_profiles_own_all" ON public.user_profiles
+        FOR ALL TO authenticated
+        USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
+    ELSIF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'user_profiles' AND column_name = 'id'
+    ) THEN
+      CREATE POLICY "user_profiles_own_all" ON public.user_profiles
+        FOR ALL TO authenticated
+        USING (id = auth.uid()) WITH CHECK (id = auth.uid());
+    END IF;
+
+    CREATE POLICY "user_profiles_service_all" ON public.user_profiles
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  -- evals：对齐权威项目只读权限，收回 anon 与客户端写权
+  IF to_regclass('public.evals') IS NOT NULL THEN
+    ALTER TABLE public.evals ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'evals' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.evals', pol.policyname);
+    END LOOP;
+    REVOKE ALL ON public.evals FROM anon, authenticated;
+    GRANT SELECT ON public.evals TO authenticated;
+
+    CREATE POLICY "evals_select_authorized" ON public.evals
+      FOR SELECT TO authenticated
+      USING (public.can_read_project(project_id));
+
+    CREATE POLICY "evals_service_all" ON public.evals
+      FOR ALL TO service_role
+      USING (true) WITH CHECK (true);
+  END IF;
+
+  -- ── 2.13 兜底收权：服务端专用表清空全部旧策略并收回 anon/authenticated ──
   IF to_regclass('public.analytics_events') IS NOT NULL THEN
     ALTER TABLE public.analytics_events ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'analytics_events' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.analytics_events', pol.policyname);
+    END LOOP;
     REVOKE ALL ON public.analytics_events FROM anon, authenticated;
+    CREATE POLICY "analytics_events_service_all" ON public.analytics_events
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
   END IF;
   IF to_regclass('public.analytics_sessions') IS NOT NULL THEN
     ALTER TABLE public.analytics_sessions ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'analytics_sessions' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.analytics_sessions', pol.policyname);
+    END LOOP;
     REVOKE ALL ON public.analytics_sessions FROM anon, authenticated;
+    CREATE POLICY "analytics_sessions_service_all" ON public.analytics_sessions
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
   END IF;
   IF to_regclass('public.analytics_daily_summary') IS NOT NULL THEN
     ALTER TABLE public.analytics_daily_summary ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'analytics_daily_summary' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.analytics_daily_summary', pol.policyname);
+    END LOOP;
     REVOKE ALL ON public.analytics_daily_summary FROM anon, authenticated;
+    CREATE POLICY "analytics_daily_summary_service_all" ON public.analytics_daily_summary
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
   END IF;
   IF to_regclass('public.stripe_events') IS NOT NULL THEN
     ALTER TABLE public.stripe_events ENABLE ROW LEVEL SECURITY;
+    FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'stripe_events' LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.stripe_events', pol.policyname);
+    END LOOP;
     REVOKE ALL ON public.stripe_events FROM anon, authenticated;
+    CREATE POLICY "stripe_events_service_all" ON public.stripe_events
+      FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+END $$;
+
+-- ════════════════════════════════════════════════════════════
+-- 2.14 R11-1 & R11-2 客户端直连 PostgREST 列级与配额防护触发器
+-- ════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE FUNCTION public.extract_managed_backend_json(p_spec jsonb)
+RETURNS jsonb
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT COALESCE(
+    (
+      SELECT jsonb_object_agg(k, v)
+      FROM jsonb_each(
+        CASE
+          WHEN p_spec IS NOT NULL
+           AND jsonb_typeof(p_spec) = 'object'
+           AND jsonb_typeof(p_spec->'targets') = 'object'
+           AND jsonb_typeof(p_spec->'targets'->'backend') = 'object'
+          THEN p_spec->'targets'->'backend'
+          ELSE '{}'::jsonb
+        END
+      ) AS t(k, v)
+      WHERE k IN ('projectRef', 'url', 'anonKey', 'provisionStatus', 'provisionedAt')
+        AND v IS NOT NULL
+        AND v <> 'null'::jsonb
+        AND v <> '""'::jsonb
+    ),
+    '{}'::jsonb
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.strip_managed_backend_json(p_spec jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+  v_backend jsonb;
+BEGIN
+  IF p_spec IS NULL
+     OR jsonb_typeof(p_spec) <> 'object'
+     OR jsonb_typeof(p_spec->'targets') <> 'object'
+     OR jsonb_typeof(p_spec->'targets'->'backend') <> 'object'
+  THEN
+    RETURN p_spec;
+  END IF;
+
+  v_backend := (p_spec->'targets'->'backend')
+    - 'projectRef'
+    - 'url'
+    - 'anonKey'
+    - 'provisionStatus'
+    - 'provisionedAt';
+
+  RETURN jsonb_set(p_spec, '{targets,backend}', v_backend, false);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_projects_client_write()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_caller_role text;
+  v_limit integer := 3;
+  v_existing bigint := 0;
+BEGIN
+  -- 注意：在 SECURITY DEFINER 触发器中 current_user 恒为函数属主 postgres，
+  -- 必须通过 current_setting('role', true)（PostgREST SET LOCAL ROLE）回退 session_user 识别真实调用角色！
+  v_caller_role := COALESCE(
+    NULLIF(NULLIF(current_setting('role', true), ''), 'none'),
+    session_user
+  );
+  IF v_caller_role IN ('postgres', 'supabase_admin', 'service_role') THEN
+    RETURN NEW;
+  END IF;
+
+  IF length(coalesce(NEW.idea, '')) > 5000 THEN
+    RAISE EXCEPTION 'idea exceeds 5000 character limit' USING ERRCODE = '22001';
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    -- 强制剥离客户端直连 INSERT 携带的托管后端凭据/projectRef（防 A-06 跨层绕过）
+    NEW.spec_override := public.strip_managed_backend_json(NEW.spec_override);
+
+    -- 个人项目直连建项校验真实存量上限（使用实有行数 < projects_limit，与 POST /api/projects 预扣配额零冲突）
+    IF NEW.workspace_id IS NULL AND NEW.owner_id IS NOT NULL THEN
+      IF to_regclass('public.user_quotas') IS NOT NULL THEN
+        SELECT COALESCE(uq.projects_limit, 3)
+        INTO v_limit
+        FROM public.user_quotas uq
+        WHERE uq.user_id = NEW.owner_id;
+        IF NOT FOUND THEN
+          v_limit := 3;
+        END IF;
+      END IF;
+
+      IF v_limit >= 0 THEN
+        SELECT COUNT(*)
+        INTO v_existing
+        FROM public.projects p
+        WHERE p.owner_id = NEW.owner_id
+          AND p.workspace_id IS NULL;
+
+        IF v_existing >= v_limit THEN
+          RAISE EXCEPTION 'project quota exceeded' USING ERRCODE = '42501';
+        END IF;
+      END IF;
+    END IF;
+
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    -- 禁止直连 PostgREST 篡改归属工作区或所有者（防工作区 editor 剥离团队项目窃取删库）
+    IF NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
+       OR NEW.owner_id IS DISTINCT FROM OLD.owner_id
+    THEN
+      RAISE EXCEPTION 'cannot reassign project ownership or workspace directly' USING ERRCODE = '42501';
+    END IF;
+
+    -- 锁死托管后端受保护键（projectRef/url/anonKey/provisionStatus/provisionedAt）禁止客户端直改或抹除
+    IF public.extract_managed_backend_json(NEW.spec_override)
+       IS DISTINCT FROM public.extract_managed_backend_json(OLD.spec_override)
+    THEN
+      RAISE EXCEPTION 'cannot modify managed backend state directly' USING ERRCODE = '42501';
+    END IF;
+
+    RETURN NEW;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_custom_templates_downloads()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_caller_role text;
+BEGIN
+  v_caller_role := COALESCE(
+    NULLIF(NULLIF(current_setting('role', true), ''), 'none'),
+    session_user
+  );
+  IF v_caller_role IN ('postgres', 'supabase_admin', 'service_role') THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.downloads IS DISTINCT FROM OLD.downloads THEN
+    RAISE EXCEPTION 'cannot modify downloads directly' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DO $$
+BEGIN
+  IF to_regclass('public.projects') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS trg_guard_projects_client_write ON public.projects;
+    CREATE TRIGGER trg_guard_projects_client_write
+      BEFORE INSERT OR UPDATE ON public.projects
+      FOR EACH ROW
+      EXECUTE FUNCTION public.guard_projects_client_write();
+  END IF;
+
+  IF to_regclass('public.custom_templates') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS trg_guard_custom_templates_downloads ON public.custom_templates;
+    CREATE TRIGGER trg_guard_custom_templates_downloads
+      BEFORE UPDATE ON public.custom_templates
+      FOR EACH ROW
+      EXECUTE FUNCTION public.guard_custom_templates_downloads();
   END IF;
 END $$;
 
@@ -1155,10 +1567,33 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_inserted text;
-  v_amount integer := GREATEST(COALESCE(p_amount, 1), 1);
+  v_amount integer := COALESCE(p_amount, 0);
 BEGIN
   IF p_run_id IS NULL OR btrim(p_run_id) = '' THEN
     RAISE EXCEPTION 'p_run_id 不能为空';
+  END IF;
+
+  -- R11-4：非正数量或计费归属全空直接无害返回 (false, false)
+  IF v_amount <= 0 OR (p_workspace_id IS NULL AND p_owner_id IS NULL) THEN
+    RETURN QUERY SELECT false, false;
+    RETURN;
+  END IF;
+
+  -- 写账本与子表前先校验工作区/用户仍存在，避免并发删工作区或销户触发 23503 外键异常导致重试死循环
+  IF p_workspace_id IS NOT NULL THEN
+    IF to_regclass('public.workspaces') IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM public.workspaces WHERE id = p_workspace_id
+    ) THEN
+      RETURN QUERY SELECT false, false;
+      RETURN;
+    END IF;
+  ELSIF p_owner_id IS NOT NULL THEN
+    IF to_regclass('auth.users') IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM auth.users WHERE id = p_owner_id
+    ) THEN
+      RETURN QUERY SELECT false, false;
+      RETURN;
+    END IF;
   END IF;
 
   INSERT INTO public.codegen_billing_ledger (run_id, workspace_id, owner_id, amount)
@@ -1233,10 +1668,23 @@ BEGIN
   VALUES (uid, 'free', 3, 0, 10, 0, 100, current_date + interval '30 days')
   ON CONFLICT (user_id) DO NOTHING;
 
+  -- R11-4：若已到期未及定时重置（消除 00:00~08:05 UTC 时区空窗），在同条原子 UPDATE 内先行惰性归零再自增 1
   UPDATE public.user_quotas
-  SET codegen_used = codegen_used + 1, updated_at = now()
+  SET
+    codegen_used = CASE
+      WHEN reset_date <= current_date THEN 1
+      ELSE codegen_used + 1
+    END,
+    reset_date = CASE
+      WHEN reset_date <= current_date THEN current_date + interval '30 days'
+      ELSE reset_date
+    END,
+    updated_at = now()
   WHERE user_id = uid
-    AND (codegen_limit < 0 OR codegen_used < codegen_limit);
+    AND (
+      codegen_limit < 0
+      OR (CASE WHEN reset_date <= current_date THEN 0 ELSE codegen_used END) < codegen_limit
+    );
 
   RETURN FOUND;
 END;

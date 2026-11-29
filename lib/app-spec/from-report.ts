@@ -2,6 +2,7 @@ import { callLLM } from "@/lib/llm";
 
 import { formatValidationErrorsForLlm } from "./format-validation-errors";
 import { buildMinimalSpecFromProject } from "./from-project";
+import { stripManagedBackendFields } from "./managed-backend";
 import { mergeSpecWithMinimal } from "./merge-spec";
 import { parseJsonFromLlmText } from "./parse-json";
 import {
@@ -90,15 +91,17 @@ async function extractSpecFromReportOnce(
     throw new Error(`App Spec 校验失败：${validation.errors.join("; ")}`);
   }
 
-  const spec: AppSpec = absorbResearchFromIdea({
-    ...validation.spec,
-    sourceProjectId: project.id,
-    metadata: {
-      ...(validation.spec.metadata ?? {}),
-      generatedBy: "app-factory-report-to-spec",
-      locale: "zh-CN"
-    }
-  }, project.idea, project.title);
+  const spec: AppSpec = stripManagedBackendFields(
+    absorbResearchFromIdea({
+      ...validation.spec,
+      sourceProjectId: project.id,
+      metadata: {
+        ...(validation.spec.metadata ?? {}),
+        generatedBy: "app-factory-report-to-spec",
+        locale: "zh-CN"
+      }
+    }, project.idea, project.title),
+  );
 
   return { spec, source: "report-llm" };
 }

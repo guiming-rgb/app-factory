@@ -67,7 +67,7 @@ CREATE POLICY "users_view_own_app_events" ON security_audit_log
   USING (
     auth.role() = 'authenticated'
     AND app_id IN (
-      SELECT id::text FROM projects WHERE user_id = auth.uid()
+      SELECT id::text FROM projects WHERE owner_id = auth.uid()
     )
   );
 
@@ -78,23 +78,24 @@ CREATE POLICY "users_view_own_app_events" ON security_audit_log
 CREATE OR REPLACE FUNCTION clean_old_audit_logs()
 RETURNS INTEGER AS $$
 DECLARE
-  deleted_count INTEGER;
+  deleted_low INTEGER := 0;
+  deleted_high INTEGER := 0;
 BEGIN
   -- 清理 90 天前的 low 级别事件
   DELETE FROM security_audit_log
   WHERE severity = 'low'
     AND created_at < now() - INTERVAL '90 days';
 
-  GET DIAGNOSTICS deleted_count = ROW_COUNT;
+  GET DIAGNOSTICS deleted_low = ROW_COUNT;
 
   -- 清理 365 天前的 medium+ 级别事件
   DELETE FROM security_audit_log
   WHERE severity IN ('medium', 'high', 'critical')
     AND created_at < now() - INTERVAL '365 days';
 
-  GET DIAGNOSTICS deleted_count = deleted_count + ROW_COUNT;
+  GET DIAGNOSTICS deleted_high = ROW_COUNT;
 
-  RETURN deleted_count;
+  RETURN deleted_low + deleted_high;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
 

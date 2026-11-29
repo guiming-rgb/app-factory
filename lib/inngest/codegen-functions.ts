@@ -144,7 +144,7 @@ function createCodegenFunction(cfg: (typeof SYNC_EXECUTOR_CODECONFIG)[number]) {
       id: cfg.fnId,
       name: cfg.fnName,
       concurrency: { limit: 3 },
-      retries: 0,
+      retries: 2,
       triggers: [{ event: cfg.event }],
       onFailure: ({ event, error }) => handleCodegenFailure({ event, error }),
     },
@@ -317,11 +317,19 @@ export const cleanupArtifactsDaily = inngest.createFunction(
   },
 );
 
-/** 每日执行一次到期的月度代码生成配额重置与过期工作区邀请清理（H-13，铁律 16 调度闭环） */
+const DAILY_MAINTENANCE_CLEANUP_RPCS = [
+  "clean_analytics_events",
+  "clean_old_audit_logs",
+  "clean_synced_queue",
+  "clean_publish_history",
+  "clean_old_versions",
+] as const;
+
+/** 每日执行一次到期的月度代码生成配额重置、过期邀请与巡检清理（H-13，铁律 16 调度闭环） */
 export const resetMonthlyQuotasDaily = inngest.createFunction(
   {
     id: "reset-monthly-quotas-daily",
-    name: "Reset due monthly codegen quotas and expire stale invites",
+    name: "Reset due monthly codegen quotas and run daily maintenance cleanups",
     retries: 1,
     triggers: [{ cron: "TZ=America/Los_Angeles 5 0 * * *" }],
   },
@@ -343,7 +351,36 @@ export const resetMonthlyQuotasDaily = inngest.createFunction(
       }
       return { cleaned: Number(data ?? 0) };
     });
-    return { quotaReset, invitesExpired };
+    const maintenanceCleanups = await step.run(
+      "run-daily-maintenance-cleanups",
+      async () => {
+        const { getSupabaseAdmin } = await import("@/lib/supabase");
+        const admin = getSupabaseAdmin();
+        const summary: Record<string, { ok: boolean; cleaned: number }> = {};
+        for (const rpcName of DAILY_MAINTENANCE_CLEANUP_RPCS) {
+          try {
+            const { data, error } = await admin.rpc(rpcName);
+            if (error) {
+              console.warn(
+                `[resetMonthlyQuotasDaily] ${rpcName} skipped:`,
+                error.message,
+              );
+              summary[rpcName] = { ok: false, cleaned: 0 };
+            } else {
+              summary[rpcName] = { ok: true, cleaned: Number(data ?? 0) };
+            }
+          } catch (err) {
+            console.warn(
+              `[resetMonthlyQuotasDaily] ${rpcName} threw:`,
+              err instanceof Error ? err.message : err,
+            );
+            summary[rpcName] = { ok: false, cleaned: 0 };
+          }
+        }
+        return summary;
+      },
+    );
+    return { quotaReset, invitesExpired, maintenanceCleanups };
   },
 );
 

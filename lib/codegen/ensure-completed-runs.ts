@@ -70,7 +70,11 @@ export async function ensureCompletedCodegenRun(input: {
       `${input.target} codegen 未 completed：${done?.log ?? done?.status ?? "unknown"}`
     );
   }
-  await recordProjectCodegenUsage(entitlement);
+  await recordProjectCodegenUsage(
+    entitlement,
+    1,
+    typeof done.id === "string" && done.id.trim().length > 0 ? [done.id] : undefined,
+  );
   return done;
 }
 

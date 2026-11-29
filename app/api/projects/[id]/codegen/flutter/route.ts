@@ -98,7 +98,13 @@ export async function POST(
       run.executionClaimed === false ||
       run.status === "queued" ||
       run.status === "running";
-    if (!active && run.status === "completed") await recordProjectCodegenUsage(entitlement);
+    if (!active && run.status === "completed") {
+      await recordProjectCodegenUsage(
+        entitlement,
+        1,
+        typeof run.id === "string" && run.id.trim().length > 0 ? [run.id] : undefined,
+      );
+    }
     const message =
       active
         ? "已有 Flutter 生成任务进行中，本次请求未重复启动 executor"

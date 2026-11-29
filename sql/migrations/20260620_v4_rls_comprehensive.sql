@@ -34,14 +34,14 @@ drop policy if exists "user_profiles_select_own" on public.user_profiles;
 create policy "user_profiles_select_own"
   on public.user_profiles for select
   to authenticated
-  using (id = auth.uid());
+  using (user_id = auth.uid());
 
 drop policy if exists "user_profiles_update_own" on public.user_profiles;
 create policy "user_profiles_update_own"
   on public.user_profiles for update
   to authenticated
-  using (id = auth.uid())
-  with check (id = auth.uid());
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
 -- ═══ 项目归属表（通过 project_id 关联） ═══
 
@@ -89,8 +89,7 @@ create policy "share_links_select_owner"
   on share_links for select
   to authenticated
   using (
-    created_by = auth.uid()
-    or exists (select 1 from projects p where p.id = share_links.project_id and p.owner_id = auth.uid())
+    exists (select 1 from projects p where p.id = share_links.project_id and p.owner_id = auth.uid())
   );
 
 alter table workspaces enable row level security;

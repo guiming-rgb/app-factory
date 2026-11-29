@@ -12,6 +12,7 @@ const U_EDITOR = "10000000-0000-4000-8000-000000000002";
 const U_VIEWER = "10000000-0000-4000-8000-000000000003";
 const U_EX_CREATOR = "10000000-0000-4000-8000-000000000004";
 const U_STRANGER = "10000000-0000-4000-8000-000000000005";
+const U_ADMIN = "10000000-0000-4000-8000-000000000006";
 
 const WS_MAIN = "20000000-0000-4000-8000-000000000001";
 const WS_CASCADE = "20000000-0000-4000-8000-000000000002";
@@ -120,6 +121,13 @@ create table public.codegen_feedback (
   created_at timestamptz default now()
 );
 
+create table public.evals (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid references public.projects(id) on delete cascade,
+  score integer default 90,
+  created_at timestamptz default now()
+);
+
 create table public.skills (
   id uuid primary key default gen_random_uuid(),
   slug text not null unique,
@@ -134,7 +142,8 @@ insert into auth.users (id, email) values
   ('${U_EDITOR}', 'editor@example.com'),
   ('${U_VIEWER}', 'viewer@example.com'),
   ('${U_EX_CREATOR}', 'ex-creator@example.com'),
-  ('${U_STRANGER}', 'stranger@example.com');
+  ('${U_STRANGER}', 'stranger@example.com'),
+  ('${U_ADMIN}', 'admin@example.com');
 `;
 
 function stripNotify(sql: string): string {
@@ -163,15 +172,18 @@ async function asRole<T>(
   }
 }
 
-async function expectDenied(run: () => Promise<unknown>): Promise<void> {
+async function expectDenied(
+  run: () => Promise<unknown>,
+  pattern: RegExp = /permission denied|row-level security policy/i,
+): Promise<void> {
   let err: unknown = null;
   try {
     await run();
   } catch (e) {
     err = e;
   }
-  expect(err, "预期数据库拒绝该越权操作（permission denied 或 RLS 42501）").not.toBeNull();
-  expect(String(err)).toMatch(/permission denied|row-level security policy/i);
+  expect(err, "预期数据库拒绝该越权操作（permission denied / RLS / 触发器 42501）").not.toBeNull();
+  expect(String(err)).toMatch(pattern);
 }
 
 describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂等实测", () => {
@@ -181,23 +193,28 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
     db = new PGlite();
     await db.exec(SUPABASE_PGLITE_STUB);
 
-    // 按真实历史顺序加载遗留迁移（含原高危宽泛 RLS 与自连接恒真策略）
-    // 注：sql/migrations/20260601_workspaces.sql 原文件 L9 在建表前引用 workspace_members，
-    // 先加载 supabase/migrations/20260625_q5_workspace.sql 建好团队表，再补齐 projects.workspace_id 无级联外键与旧版恒真策略以还原真实线上状态
+    // 按真实历史顺序原样加载全部遗留迁移（含原高危宽泛 RLS、自连接恒真策略与已修复空库重放的 q3_security / q4_marketplace）
     const legacyMigrations: Array<["supabase/migrations" | "sql/migrations", string]> = [
       ["supabase/migrations", "20260625_q5_workspace.sql"],
+      ["sql/migrations", "20260528_v5_user_profiles.sql"],
+      ["sql/migrations", "20260531_c4_github_connections.sql"],
+      ["sql/migrations", "20260601_api_keys.sql"],
+      ["sql/migrations", "20260601_template_market.sql"],
       ["sql/migrations", "20260601_share_links.sql"],
       ["sql/migrations", "20260601_project_collaboration.sql"],
       ["sql/migrations", "20260601_quotas_billing.sql"],
       ["sql/migrations", "20260601_rpc_functions.sql"],
       ["sql/migrations", "20260702_atomic_quota_rpc.sql"],
       ["supabase/migrations", "20260625_q2_m3_push_offline.sql"],
+      ["supabase/migrations", "20260625_q3_security.sql"],
       ["supabase/migrations", "20260625_q4_analytics.sql"],
       ["supabase/migrations", "20260625_q4_marketplace.sql"],
       ["supabase/migrations", "20260625_q4_publishing_abtest.sql"],
       ["supabase/migrations", "20260625_q5_versioning.sql"],
       ["supabase/migrations", "20260625_q6_billing.sql"],
       ["supabase/migrations", "20260625_q6_enterprise.sql"],
+      ["sql/migrations", "20260620_v4_rls_comprehensive.sql"],
+      ["supabase/migrations", "20260705_audit_rls_fixes.sql"],
       ["supabase/migrations", "20261106_audit_rls_hardening.sql"],
       ["supabase/migrations", "20261110_audit_security.sql"],
       ["supabase/migrations", "20261110_audit_billing.sql"],
@@ -205,14 +222,7 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
     ];
 
     for (const [dir, file] of legacyMigrations) {
-      let sql = stripNotify(readSql(dir, file));
-      if (file === "20260625_q4_marketplace.sql") {
-        // PG17 将 array_to_string 标为 STABLE，仅测试夹具加载旧表时把 GENERATED 列改为普通列，保留其全部原 RLS 策略与函数
-        sql = sql.replace(
-          /ALTER TABLE marketplace_components ADD COLUMN IF NOT EXISTS fts TSVECTOR[\s\S]*?STORED;/,
-          "ALTER TABLE marketplace_components ADD COLUMN IF NOT EXISTS fts TSVECTOR;",
-        );
-      }
+      const sql = stripNotify(readSql(dir, file));
       await db.exec(sql);
       if (file === "20260625_q5_workspace.sql") {
         // 复现 20260601_workspaces.sql L24 恒真自连接策略 + L28 无 ON DELETE CASCADE 的 workspace_id 外键
@@ -224,22 +234,6 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
         `);
       }
     }
-
-    // 加载 security_audit_log 表与原高危 FOR ALL USING (true) 策略（跳过旧文件第 95 行 PG 语法错函数体，验证 S2 重建修复）
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS public.security_audit_log (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        app_id TEXT NOT NULL,
-        event_type TEXT NOT NULL,
-        severity TEXT NOT NULL DEFAULT 'low',
-        user_id TEXT,
-        ip_address TEXT,
-        details JSONB DEFAULT '{}',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-      );
-      ALTER TABLE public.security_audit_log ENABLE ROW LEVEL SECURITY;
-      CREATE POLICY "service_role_full_access" ON public.security_audit_log FOR ALL USING (true) WITH CHECK (true);
-    `);
 
     // 连续执行两遍 S2 迁移，验证 100% 幂等且零报错
     const s2Sql = stripNotify(readSql("supabase/migrations", "20261128_audit_hardening_s2.sql"));
@@ -255,15 +249,16 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
 
         INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES
           ('${WS_MAIN}', '${U_OWNER}', 'owner'),
+          ('${WS_MAIN}', '${U_ADMIN}', 'admin'),
           ('${WS_MAIN}', '${U_EDITOR}', 'editor'),
           ('${WS_MAIN}', '${U_VIEWER}', 'viewer'),
           ('${WS_CASCADE}', '${U_OWNER}', 'owner');
 
         -- PROJ_WS 原创建者是 U_EX_CREATOR，但已被移出 WS_MAIN
-        INSERT INTO public.projects (id, title, owner_id, workspace_id) VALUES
-          ('${PROJ_WS}', 'Team Secret Project', '${U_EX_CREATOR}', '${WS_MAIN}'),
-          ('${PROJ_PERSONAL}', 'Owner Personal Project', '${U_OWNER}', NULL),
-          ('${PROJ_CASCADE}', 'Will Cascade Project', '${U_OWNER}', '${WS_CASCADE}');
+        INSERT INTO public.projects (id, title, owner_id, workspace_id, spec_override) VALUES
+          ('${PROJ_WS}', 'Team Secret Project', '${U_EX_CREATOR}', '${WS_MAIN}', '{"targets":{"backend":{"provider":"supabase","projectRef":"realwsref12345","anonKey":"ws-anon-key","provisionStatus":"ready"}}}'::jsonb),
+          ('${PROJ_PERSONAL}', 'Owner Personal Project', '${U_OWNER}', NULL, '{"targets":{"backend":{"provider":"supabase","projectRef":"realpersref123","anonKey":"pers-anon-key","provisionStatus":"ready"}}}'::jsonb),
+          ('${PROJ_CASCADE}', 'Will Cascade Project', '${U_OWNER}', '${WS_CASCADE}', NULL);
 
         INSERT INTO public.agent_runs (project_id, agent_name) VALUES ('${PROJ_WS}', 'pm');
         INSERT INTO public.codegen_runs (project_id, target) VALUES ('${PROJ_WS}', 'flutter');
@@ -272,9 +267,19 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
         INSERT INTO public.spec_versions (project_id, spec) VALUES ('${PROJ_WS}', '{"v":1}');
         INSERT INTO public.codegen_versions (project_id, run_id, platform, spec_snapshot) VALUES ('${PROJ_WS}', 'run-cv-1', 'flutter', '{}');
         INSERT INTO public.codegen_feedback (project_id, rating, comment) VALUES ('${PROJ_WS}', 5, 'great');
+        INSERT INTO public.evals (project_id, score) VALUES ('${PROJ_WS}', 95);
 
         INSERT INTO public.share_links (project_id, token) VALUES ('${PROJ_WS}', 'tok-super-secret-share');
         INSERT INTO public.project_members (project_id, user_id, role) VALUES ('${PROJ_WS}', '${U_OWNER}', 'editor');
+
+        INSERT INTO public.user_profiles (user_id, display_name) VALUES ('${U_OWNER}', 'Owner Profile');
+        INSERT INTO public.user_github_connections (user_id, github_user_id, github_login, access_token) VALUES
+          ('${U_OWNER}', 12345, 'owner-gh', 'gho_super_secret_token');
+        INSERT INTO public.api_keys (user_id, name, key_hash, prefix, scopes) VALUES
+          ('${U_OWNER}', 'CI Key', 'hash-secret-1', 'af_live_', ARRAY['read']);
+        INSERT INTO public.custom_templates (id, user_id, name, platform, screen_type, code_content, status, downloads) VALUES
+          ('60000000-0000-4000-8000-000000000001', '${U_OWNER}', 'Published Tpl', 'flutter', 'list', 'class Pub {}', 'published', 3),
+          ('60000000-0000-4000-8000-000000000002', '${U_OWNER}', 'Secret Draft Tpl', 'flutter', 'list', 'class SecretDraft {}', 'draft', 0);
 
         INSERT INTO public.skills (slug, name, status, content) VALUES
           ('pub-skill', 'Published Skill', 'published', 'ok'),
@@ -282,6 +287,20 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
 
         INSERT INTO public.sso_configs (workspace_id, provider, enabled, metadata_url, domain, client_id, client_secret_encrypted) VALUES
           ('${WS_MAIN}', 'oidc', true, 'https://idp.example.com/.well-known/openid-configuration', 'corp.example.com', 'cid-1', 'enc:top-secret-key');
+        INSERT INTO public.sso_users (email, display_name, workspace_id) VALUES
+          ('ceo@corp.example.com', 'CEO', '${WS_MAIN}');
+        INSERT INTO public.sla_configs (workspace_id, uptime_target, response_time_ms, support_level) VALUES
+          ('${WS_MAIN}', 99.9, 1800000, 'dedicated');
+        INSERT INTO public.sla_incidents (workspace_id, type, description, started_at) VALUES
+          ('${WS_MAIN}', 'degraded', 'latency spike', now() - interval '1 hour');
+        INSERT INTO public.white_label_configs (workspace_id, brand_name, primary_color) VALUES
+          ('${WS_MAIN}', 'Acme Cloud', '#0D9488');
+        INSERT INTO public.partners (id, name, type, email, referral_code, status) VALUES
+          ('70000000-0000-4000-8000-000000000001', 'Agency One', 'agency', 'partner@agency.test', 'REF-ONE', 'active');
+        INSERT INTO public.referrals (partner_id, referral_code) VALUES
+          ('70000000-0000-4000-8000-000000000001', 'REF-ONE');
+        INSERT INTO public.partner_payouts (partner_id, amount, currency, status) VALUES
+          ('70000000-0000-4000-8000-000000000001', 500.00, 'USD', 'completed');
 
         INSERT INTO public.user_tokens (user_id, token, platform) VALUES
           ('${U_OWNER}', 'tok-owner', 'ios');
@@ -614,23 +633,51 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
       );
       expect(editorQuota.rows[0]!.codegen_used).toBe(1);
 
-      // 3. 付费档（pro）按上限封顶，禁止无限透支；reset_monthly_quotas 仅重置 codegen_used 保留 projects_used
+      // 3. 付费档（pro）在当期按上限封顶，禁止无限透支；到期时 try_increment_codegen_used 惰性归零；reset_monthly_quotas 仅重置 codegen_used 保留 projects_used
       await db.exec(`
         INSERT INTO public.user_quotas (user_id, tier, projects_limit, projects_used, codegen_limit, codegen_used, reset_date)
-        VALUES ('${U_OWNER}', 'pro', 50, 49, 500, 499, current_date - interval '1 day')
+        VALUES ('${U_OWNER}', 'pro', 50, 49, 500, 499, current_date + interval '15 days')
         ON CONFLICT (user_id) DO UPDATE
-        SET tier = 'pro', projects_limit = 50, projects_used = 49, codegen_limit = 500, codegen_used = 499, reset_date = current_date - interval '1 day';
+        SET tier = 'pro', projects_limit = 50, projects_used = 49, codegen_limit = 500, codegen_used = 499, reset_date = current_date + interval '15 days';
       `);
       expect((await db.query<{ ok: boolean }>(`SELECT public.try_increment_projects_used('${U_OWNER}') AS ok`)).rows[0]!.ok).toBe(true);
       expect((await db.query<{ ok: boolean }>(`SELECT public.try_increment_projects_used('${U_OWNER}') AS ok`)).rows[0]!.ok).toBe(false);
       expect((await db.query<{ ok: boolean }>(`SELECT public.try_increment_codegen_used('${U_OWNER}') AS ok`)).rows[0]!.ok).toBe(true);
       expect((await db.query<{ ok: boolean }>(`SELECT public.try_increment_codegen_used('${U_OWNER}') AS ok`)).rows[0]!.ok).toBe(false);
 
+      // R11-4 惰性月度重置：reset_date <= current_date 时单事务归零并记本次 1 次，消除跨时区空窗
+      await db.exec(`UPDATE public.user_quotas SET reset_date = current_date - interval '1 day' WHERE user_id = '${U_OWNER}'`);
+      expect((await db.query<{ ok: boolean }>(`SELECT public.try_increment_codegen_used('${U_OWNER}') AS ok`)).rows[0]!.ok).toBe(true);
+      const afterLazy = await db.query<{ codegen_used: number; future_reset: boolean }>(
+        `SELECT codegen_used, (reset_date > current_date) AS future_reset FROM public.user_quotas WHERE user_id = '${U_OWNER}'`,
+      );
+      expect(afterLazy.rows[0]).toEqual({ codegen_used: 1, future_reset: true });
+
+      // R11-4 reset_monthly_quotas 对已到期行仅重置 codegen_used 保留 projects_used
+      await db.exec(`UPDATE public.user_quotas SET codegen_used = 123, reset_date = current_date - interval '1 day' WHERE user_id = '${U_OWNER}'`);
       await db.query("SELECT public.reset_monthly_quotas()");
       const afterReset = await db.query<{ projects_used: number; codegen_used: number }>(
         `SELECT projects_used, codegen_used FROM public.user_quotas WHERE user_id = '${U_OWNER}'`,
       );
       expect(afterReset.rows[0]).toEqual({ projects_used: 50, codegen_used: 0 });
+
+      // R11-4 台账边界与并发删工作区/销户防 23503 外键报错
+      const zeroAmt = (await db.query<{ billed: boolean; already_recorded: boolean }>(
+        `SELECT billed, already_recorded FROM public.record_codegen_run_billing('run-zero', '${WS_MAIN}', NULL, 0)`,
+      )).rows[0]!;
+      expect(zeroAmt).toEqual({ billed: false, already_recorded: false });
+      const nullTargets = (await db.query<{ billed: boolean; already_recorded: boolean }>(
+        `SELECT billed, already_recorded FROM public.record_codegen_run_billing('run-null', NULL, NULL, 1)`,
+      )).rows[0]!;
+      expect(nullTargets).toEqual({ billed: false, already_recorded: false });
+      const deletedWs = (await db.query<{ billed: boolean; already_recorded: boolean }>(
+        `SELECT billed, already_recorded FROM public.record_codegen_run_billing('run-deleted-ws', '99999999-0000-4000-8000-000000000099', NULL, 1)`,
+      )).rows[0]!;
+      expect(deletedWs).toEqual({ billed: false, already_recorded: false });
+      const deletedUser = (await db.query<{ billed: boolean; already_recorded: boolean }>(
+        `SELECT billed, already_recorded FROM public.record_codegen_run_billing('run-deleted-user', NULL, '99999999-0000-4000-8000-000000000098', 1)`,
+      )).rows[0]!;
+      expect(deletedUser).toEqual({ billed: false, already_recorded: false });
 
       // 显式 -1 无限额度放行
       await db.exec(`UPDATE public.user_quotas SET projects_limit = -1 WHERE user_id = '${U_OWNER}'`);
@@ -655,5 +702,200 @@ describe("批次 S2 数据库加固迁移 · 真实 PGlite 四身份 + 双遍幂
       expect(w2.allowed).toBe(false);
       expect(w2.retry_after_sec).toBeGreaterThan(0);
     });
+  });
+
+  it("R11-1：封堵 authenticated 直连 PostgREST 篡改 projects.spec_override 托管凭据、editor 窃取工作区项目、超配额建项、workspaces 篡位与 workspace_members 越权写入", async () => {
+    // 1. 个人项目 owner 尝试直连 UPDATE 伪造 managed backend projectRef → 触发器拒绝
+    await expectDenied(
+      () =>
+        asRole(db, "authenticated", U_OWNER, () =>
+          db.query(`
+            UPDATE public.projects
+            SET spec_override = '{"targets":{"backend":{"provider":"supabase","projectRef":"victim-ref-999","anonKey":"evil"}}}'::jsonb
+            WHERE id = '${PROJ_PERSONAL}'
+          `),
+        ),
+      /cannot modify managed backend state directly/i,
+    );
+
+    // 保留原 managed backend 不变、仅改其他 spec 字段时合法更新通过
+    const okSpecUpd = await asRole(db, "authenticated", U_OWNER, () =>
+      db.query<{ title: string }>(`
+        UPDATE public.projects
+        SET title = 'Personal Updated',
+            spec_override = jsonb_set(spec_override, '{appName}', '"my_app"'::jsonb, true)
+        WHERE id = '${PROJ_PERSONAL}'
+        RETURNING title
+      `),
+    );
+    expect(okSpecUpd.rows).toEqual([{ title: "Personal Updated" }]);
+
+    // 2. 工作区 editor 尝试直连把团队项目剥离据为己有（workspace_id=NULL, owner_id=U_EDITOR）→ 触发器拒绝
+    await expectDenied(
+      () =>
+        asRole(db, "authenticated", U_EDITOR, () =>
+          db.query(`
+            UPDATE public.projects
+            SET workspace_id = NULL, owner_id = '${U_EDITOR}'
+            WHERE id = '${PROJ_WS}'
+          `),
+        ),
+      /cannot reassign project ownership or workspace directly/i,
+    );
+
+    // 3. authenticated 直连 INSERT 注入 projectRef 自动剥离 + 超过 5000 字 idea 拒绝 + 超 3 个免费个人项目拒绝
+    const longIdea = "a".repeat(5001);
+    await expectDenied(
+      () =>
+        asRole(db, "authenticated", U_STRANGER, () =>
+          db.query(`
+            INSERT INTO public.projects (title, idea, owner_id)
+            VALUES ('TooLong', '${longIdea}', '${U_STRANGER}')
+          `),
+        ),
+      /idea exceeds 5000 character limit/i,
+    );
+
+    const inserted1 = await asRole(db, "authenticated", U_STRANGER, () =>
+      db.query<{ spec_override: { targets?: { backend?: Record<string, unknown> } } }>(`
+        INSERT INTO public.projects (title, idea, owner_id, spec_override)
+        VALUES ('P1', 'ok', '${U_STRANGER}', '{"targets":{"backend":{"provider":"supabase","projectRef":"injected-ref","anonKey":"bad"}}}'::jsonb)
+        RETURNING spec_override
+      `),
+    );
+    expect(inserted1.rows[0]!.spec_override?.targets?.backend?.projectRef).toBeUndefined();
+    expect(inserted1.rows[0]!.spec_override?.targets?.backend?.anonKey).toBeUndefined();
+
+    // 插入第 2、3 个个人项目成功，第 4 个命中 projects_limit = 3 触发器拒绝
+    await asRole(db, "authenticated", U_STRANGER, () =>
+      db.query(`INSERT INTO public.projects (title, idea, owner_id) VALUES ('P2', 'ok', '${U_STRANGER}'), ('P3', 'ok', '${U_STRANGER}')`),
+    );
+    await expectDenied(
+      () =>
+        asRole(db, "authenticated", U_STRANGER, () =>
+          db.query(`INSERT INTO public.projects (title, idea, owner_id) VALUES ('P4', 'ok', '${U_STRANGER}')`),
+        ),
+      /project quota exceeded/i,
+    );
+
+    // 4. workspaces：admin 尝试直连改 owner_id、直接 DELETE、直接 INSERT workspace_members 全拒；仅可改白名单基础列 name
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_ADMIN, () =>
+        db.query(`UPDATE public.workspaces SET owner_id = '${U_ADMIN}' WHERE id = '${WS_MAIN}'`),
+      ),
+    );
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_ADMIN, () =>
+        db.query(`DELETE FROM public.workspaces WHERE id = '${WS_MAIN}'`),
+      ),
+    );
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_OWNER, () =>
+        db.query(`INSERT INTO public.workspaces (name, owner_id) VALUES ('DirectWS', '${U_OWNER}')`),
+      ),
+    );
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_ADMIN, () =>
+        db.query(`INSERT INTO public.workspace_members (workspace_id, user_id, role) VALUES ('${WS_MAIN}', '${U_STRANGER}', 'editor')`),
+      ),
+    );
+    const renameWs = await asRole(db, "authenticated", U_ADMIN, () =>
+      db.query<{ name: string }>(`UPDATE public.workspaces SET name = 'Core Team Renamed' WHERE id = '${WS_MAIN}' RETURNING name`),
+    );
+    expect(renameWs.rows).toEqual([{ name: "Core Team Renamed" }]);
+  });
+
+  it("R11-2：补全 custom_templates / api_keys / user_github_connections / 企业与合伙人表 / user_profiles / evals 最小白名单与 marketplace_reviews 唯一/已过审约束", async () => {
+    // 1. custom_templates：20260620 USING(true) 已彻底清除，陌生人仅见 published 不见他人 draft，作者禁刷 downloads
+    const strangerTpls = await asRole(db, "authenticated", U_STRANGER, () =>
+      db.query<{ name: string }>("SELECT name FROM public.custom_templates"),
+    );
+    expect(strangerTpls.rows.map((r) => r.name)).toEqual(["Published Tpl"]);
+
+    await expectDenied(
+      () =>
+        asRole(db, "authenticated", U_OWNER, () =>
+          db.query(`UPDATE public.custom_templates SET downloads = 9999 WHERE id = '60000000-0000-4000-8000-000000000001'`),
+        ),
+      /cannot modify downloads directly/i,
+    );
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_OWNER, () =>
+        db.query(`
+          INSERT INTO public.custom_templates (user_id, name, platform, screen_type, code_content, downloads)
+          VALUES ('${U_OWNER}', 'FakePopular', 'flutter', 'list', 'class X {}', 100)
+        `),
+      ),
+    );
+
+    // 2. api_keys & user_github_connections & partners/referrals/partner_payouts：anon 与 authenticated（含本人）全拒
+    for (const table of [
+      "api_keys",
+      "user_github_connections",
+      "partners",
+      "referrals",
+      "partner_payouts",
+    ]) {
+      await expectDenied(() => asRole(db, "anon", null, () => db.query(`SELECT * FROM public.${table}`)));
+      await expectDenied(() => asRole(db, "authenticated", U_OWNER, () => db.query(`SELECT * FROM public.${table}`)));
+      expect((await asRole(db, "service_role", null, () => db.query(`SELECT * FROM public.${table}`))).rows.length).toBeGreaterThanOrEqual(1);
+    }
+
+    // 3. sso_users / sla_configs / sla_incidents / white_label_configs：成员只读，禁止任意 authenticated 写入（防抢注 sso_users.email）
+    for (const table of ["sso_users", "sla_configs", "sla_incidents", "white_label_configs"]) {
+      await expectDenied(() => asRole(db, "anon", null, () => db.query(`SELECT * FROM public.${table}`)));
+      expect((await asRole(db, "authenticated", U_STRANGER, () => db.query(`SELECT * FROM public.${table}`))).rows).toHaveLength(0);
+      expect((await asRole(db, "authenticated", U_VIEWER, () => db.query(`SELECT * FROM public.${table}`))).rows).toHaveLength(1);
+    }
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_ADMIN, () =>
+        db.query(`INSERT INTO public.sso_users (email, workspace_id) VALUES ('victim@enterprise.test', '${WS_MAIN}')`),
+      ),
+    );
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_ADMIN, () =>
+        db.query(`UPDATE public.white_label_configs SET brand_name = 'Hijacked' WHERE workspace_id = '${WS_MAIN}'`),
+      ),
+    );
+
+    // 4. user_profiles & evals：禁 anon + 严格租户隔离
+    await expectDenied(() => asRole(db, "anon", null, () => db.query("SELECT * FROM public.user_profiles")));
+    expect((await asRole(db, "authenticated", U_STRANGER, () => db.query("SELECT * FROM public.user_profiles"))).rows).toHaveLength(0);
+    expect((await asRole(db, "authenticated", U_OWNER, () => db.query("SELECT * FROM public.user_profiles"))).rows).toHaveLength(1);
+
+    await expectDenied(() => asRole(db, "anon", null, () => db.query("SELECT * FROM public.evals")));
+    expect((await asRole(db, "authenticated", U_EX_CREATOR, () => db.query("SELECT * FROM public.evals"))).rows).toHaveLength(0);
+    expect((await asRole(db, "authenticated", U_VIEWER, () => db.query("SELECT * FROM public.evals"))).rows).toHaveLength(1);
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_OWNER, () => db.query(`INSERT INTO public.evals (project_id, score) VALUES ('${PROJ_WS}', 100)`)),
+    );
+
+    // 5. marketplace_reviews：拒绝评价未过审组件 + 拒绝同一用户重复刷评
+    const draftComp = await asRole(db, "service_role", null, () =>
+      db.query<{ id: string }>(`
+        INSERT INTO public.marketplace_components (name, industry, type, author_id, author_name, approved, files)
+        VALUES ('UnapprovedCard', 'social', 'widget', '${U_OWNER}', 'Owner', false, '[{"path":"lib/u.dart","content":"class U {}"}]')
+        RETURNING id
+      `),
+    );
+    const unapprovedId = draftComp.rows[0]!.id;
+    await expectDenied(() =>
+      asRole(db, "authenticated", U_EDITOR, () =>
+        db.query(`INSERT INTO public.marketplace_reviews (component_id, user_id, rating) VALUES ('${unapprovedId}', '${U_EDITOR}', 5)`),
+      ),
+    );
+
+    // 同一用户对已过审组件二次插评触发唯一索引冲突
+    const approvedComp = await asRole(db, "service_role", null, () =>
+      db.query<{ id: string }>(`SELECT id FROM public.marketplace_components WHERE approved = true LIMIT 1`),
+    );
+    const approvedId = approvedComp.rows[0]!.id;
+    await expectDenied(
+      () =>
+        asRole(db, "authenticated", U_STRANGER, () =>
+          db.query(`INSERT INTO public.marketplace_reviews (component_id, user_id, rating) VALUES ('${approvedId}', '${U_STRANGER}', 5)`),
+        ),
+      /duplicate key value violates unique constraint/i,
+    );
   });
 });

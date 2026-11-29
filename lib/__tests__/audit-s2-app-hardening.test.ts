@@ -53,6 +53,8 @@ const state = vi.hoisted(() => ({
   marketplaceRegistered: [] as Array<Record<string, unknown>>,
   marketplaceUpdated: [] as Array<Record<string, unknown>>,
   marketplaceDownloads: 0,
+  provisionLockSelectError: null as { message: string } | null,
+  rateLimitCounterCleanupCutoffs: [] as string[],
 }));
 
 vi.mock("@/lib/auth-config", () => ({
@@ -181,6 +183,22 @@ vi.mock("@/lib/supabase", () => ({
       }
       if (table === "project_provision_locks") {
         return {
+          select: () => ({
+            eq: (_c1: string, projectId: string) => ({
+              eq: (_c2: string, token: string) => ({
+                maybeSingle: async () => {
+                  if (state.provisionLockSelectError) {
+                    return { data: null, error: state.provisionLockSelectError };
+                  }
+                  const cur = state.locks.get(projectId);
+                  if (cur && cur.lock_token === token) {
+                    return { data: { project_id: projectId }, error: null };
+                  }
+                  return { data: null, error: null };
+                },
+              }),
+            }),
+          }),
           insert: async (row: { project_id: string; lock_token?: string }) => {
             if (state.locks.has(row.project_id)) {
               return { error: { code: "23505", message: "duplicate key" } };
@@ -253,6 +271,16 @@ vi.mock("@/lib/supabase", () => ({
             state.userQuotas.set(uid, { ...row, projects_used: 0, codegen_used: 0 });
             return { error: null };
           },
+        };
+      }
+      if (table === "api_rate_limit_counters") {
+        return {
+          delete: () => ({
+            lt: async (_col: string, cutoff: string) => {
+              state.rateLimitCounterCleanupCutoffs.push(cutoff);
+              return { error: null };
+            },
+          }),
         };
       }
       if (table === "api_rate_limit_events") {
@@ -332,17 +360,40 @@ vi.mock("@/lib/supabase", () => ({
 }));
 
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
-import { preserveManagedBackendState } from "@/lib/app-spec/managed-backend";
+import {
+  isManagedBackendShell,
+  preserveManagedBackendState,
+} from "@/lib/app-spec/managed-backend";
+import { mergeSpecWithMinimal } from "@/lib/app-spec/merge-spec";
+import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { getTemplateById } from "@/lib/app-spec/template-library";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { resetAnalyticsIngestKeyCache } from "@/lib/analytics/ingest-auth";
-import { claimProvision, releaseProvision } from "@/lib/supabase/provision-lock";
+import {
+  claimProvision,
+  releaseProvision,
+  verifyProvisionLockHeld,
+} from "@/lib/supabase/provision-lock";
 import { getUserQuota, tryConsumeQuota } from "@/lib/auth/quota";
 import { getUsageReport } from "@/lib/billing/usage";
 import { recordCodegenRunBillingIdempotent } from "@/lib/billing/project-codegen-entitlement";
-import { consumeRateLimit, getClientIp } from "@/lib/auth/rate-limit";
-import { checkSupabaseRateLimitBucket } from "@/lib/auth/rate-limit-supabase";
-import { codegenInngestFunctions, resetMonthlyQuotasDaily } from "@/lib/inngest/codegen-functions";
+import {
+  consumeRateLimit,
+  getClientIp,
+  isPrivateAddress,
+  normalizeIpAddress,
+} from "@/lib/auth/rate-limit";
+import {
+  checkSupabaseRateLimitBucket,
+  cleanupOldRateLimitEvents,
+} from "@/lib/auth/rate-limit-supabase";
+import {
+  codegenInngestFunctions,
+  harmonyCodegen,
+  resetMonthlyQuotasDaily,
+  wechatCodegen,
+} from "@/lib/inngest/codegen-functions";
+import { validateMarketplaceFiles } from "@/lib/marketplace/validate-files";
 
 const VALID_SPEC_BASE = structuredClone(getTemplateById("fitness")!.spec);
 
@@ -366,6 +417,8 @@ beforeEach(() => {
   state.marketplaceRegistered.length = 0;
   state.marketplaceUpdated.length = 0;
   state.marketplaceDownloads = 0;
+  state.provisionLockSelectError = null;
+  state.rateLimitCounterCleanupCutoffs.length = 0;
 });
 
 afterEach(() => {
@@ -760,15 +813,250 @@ describe("批次 S2 应用层对抗回归（A-06, A-07, H-06, H-12, H-13, M-03, 
     expect(restored.targets?.backend?.projectRef).toBe("srvrealref1234567890");
     expect(restored.targets?.backend?.anonKey).toBe("srv-anon-secret");
 
-    // 3. 验证 wechatCodegen / harmonyCodegen 源码确已接入 record-billing-once 与 recordCodegenRunBillingIdempotent
-    const { readFileSync } = await import("fs");
-    const pathMod = await import("path");
-    const fnSrc = readFileSync(
-      pathMod.join(process.cwd(), "lib/inngest/codegen-functions.ts"),
-      "utf8",
+    // 3. 验证 wechatCodegen / harmonyCodegen 均已提升至 retries: 2 且每日清理 Cron 挂载全部 5 个维护 RPC
+    expect((wechatCodegen as unknown as { opts: { retries: number } }).opts.retries).toBe(2);
+    expect((harmonyCodegen as unknown as { opts: { retries: number } }).opts.retries).toBe(2);
+
+    const calledRpcs: string[] = [];
+    state.rpcHandler = async (fn) => {
+      calledRpcs.push(fn);
+      if (fn === "clean_old_audit_logs") {
+        return { data: null, error: { message: "optional table unavailable" } };
+      }
+      return { data: 2, error: null };
+    };
+    const cronFn = (
+      resetMonthlyQuotasDaily as unknown as {
+        fn: (ctx: {
+          step: { run: <T>(id: string, cb: () => Promise<T>) => Promise<T> };
+        }) => Promise<Record<string, unknown>>;
+      }
+    ).fn;
+    const cronResult = await cronFn({
+      step: { run: async (_id, cb) => cb() },
+    });
+    expect(calledRpcs).toEqual([
+      "reset_monthly_quotas",
+      "clean_expired_invites",
+      "clean_analytics_events",
+      "clean_old_audit_logs",
+      "clean_synced_queue",
+      "clean_publish_history",
+      "clean_old_versions",
+    ]);
+    expect(
+      (cronResult.maintenanceCleanups as Record<string, { ok: boolean; cleaned: number }>)
+        .clean_old_audit_logs,
+    ).toEqual({ ok: false, cleaned: 0 });
+    expect(
+      (cronResult.maintenanceCleanups as Record<string, { ok: boolean; cleaned: number }>)
+        .clean_old_versions,
+    ).toEqual({ ok: true, cleaned: 2 });
+  });
+
+  it("R11-3：DELETE /spec 保留受保护托管壳 + resolveSpecForCodegen 无警告恢复绑定 + mergeSpecWithMinimal 剥离 LLM projectRef + verifyProvisionLockHeld 续期防篡改", async () => {
+    // 1. DELETE /spec 对已托管项目不置 null，而是写入 __managedBackendOnly 壳保留云库绑定
+    const { DELETE: deleteSpec } = await import("@/app/api/projects/[id]/spec/route");
+    const delRes = await deleteSpec(
+      new NextRequest("http://localhost/api/projects/p1/spec", { method: "DELETE" }),
+      { params: { id: "p1" } },
     );
-    expect(fnSrc).toContain('await step.run("record-billing-once"');
-    expect(fnSrc).toContain("recordCodegenRunBillingIdempotent");
-    expect(fnSrc).toContain('rpc("reset_monthly_quotas")');
+    expect(delRes.status).toBe(200);
+    const savedShell = state.updatedProjects[0]!.spec_override;
+    expect(isManagedBackendShell(savedShell)).toBe(true);
+    expect(
+      (savedShell as { targets?: { backend?: Record<string, unknown> } }).targets?.backend
+        ?.projectRef,
+    ).toBe("srvrealref1234567890");
+    expect(
+      (savedShell as { targets?: { backend?: Record<string, unknown> } }).targets?.backend
+        ?.anonKey,
+    ).toBe("srv-anon-secret");
+
+    // 对未建库项目 DELETE /spec 保持写入 null
+    const prevOverride = state.projectRow.spec_override;
+    try {
+      state.projectRow.spec_override = null;
+      state.updatedProjects.length = 0;
+      const delNullRes = await deleteSpec(
+        new NextRequest("http://localhost/api/projects/p1/spec", { method: "DELETE" }),
+        { params: { id: "p1" } },
+      );
+      expect(delNullRes.status).toBe(200);
+      expect(state.updatedProjects[0]!.spec_override).toBeNull();
+    } finally {
+      state.projectRow.spec_override = prevOverride;
+    }
+
+    // 2. resolveSpecForCodegen 识别 __managedBackendOnly 壳：零校验告警，同时保留云库 projectRef/anonKey
+    const resolved = await resolveSpecForCodegen({
+      id: "p1",
+      title: "Demo App",
+      idea: "做一个专注打卡与目标管理工具",
+      final_report: null,
+      spec_override: savedShell,
+    });
+    expect(resolved.warning).toBeUndefined();
+    const resolvedBackend = resolved.spec.targets?.backend as Record<string, unknown> | undefined;
+    expect(resolvedBackend?.projectRef).toBe("srvrealref1234567890");
+    expect(resolvedBackend?.anonKey).toBe("srv-anon-secret");
+
+    // 3. mergeSpecWithMinimal 彻底剥离 LLM 幻觉/提示词注入产生的 projectRef/anonKey
+    const merged = mergeSpecWithMinimal(
+      {
+        ...VALID_SPEC_BASE,
+        targets: {
+          ...VALID_SPEC_BASE.targets,
+          backend: {
+            provider: "supabase",
+            projectRef: "llm-injected-victim-ref",
+            url: "https://llm-injected-victim-ref.supabase.co",
+            anonKey: "llm-fake-key",
+            provisionStatus: "ready",
+          },
+        },
+      },
+      VALID_SPEC_BASE,
+    );
+    const mergedBackend = merged.targets?.backend as Record<string, unknown> | undefined;
+    expect(mergedBackend?.projectRef).toBeUndefined();
+    expect(mergedBackend?.url).toBeUndefined();
+    expect(mergedBackend?.anonKey).toBeUndefined();
+    expect(mergedBackend?.provisionStatus).toBeUndefined();
+
+    // 4. verifyProvisionLockHeld（匹配 true、被接管 false、DB 异常 Fail-Closed false）与 releaseProvision 拒绝空 token 盲删
+    const token1 = await claimProvision("p-fence");
+    expect(token1).toBeTruthy();
+    expect(await verifyProvisionLockHeld("p-fence", token1!)).toBe(true);
+    expect(await verifyProvisionLockHeld("p-fence", "other-token")).toBe(false);
+    expect(await verifyProvisionLockHeld("p-fence", "")).toBe(false);
+
+    // 传入空 token 时 releaseProvision 拒绝盲删
+    await releaseProvision("p-fence", "");
+    expect(state.locks.has("p-fence")).toBe(true);
+
+    // DB 查询异常时 verifyProvisionLockHeld Fail-Closed 抛错中止
+    state.provisionLockSelectError = { message: "connection reset" };
+    await expect(verifyProvisionLockHeld("p-fence", token1!)).rejects.toThrow(
+      /校验部署锁归属失败/,
+    );
+    state.provisionLockSelectError = null;
+
+    // 锁被超时接管后旧 token 校验返回 false
+    state.locks.get("p-fence")!.claimed_at = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    const token2 = await claimProvision("p-fence");
+    expect(token2).toBeTruthy();
+    expect(await verifyProvisionLockHeld("p-fence", token1!)).toBe(false);
+    expect(await verifyProvisionLockHeld("p-fence", token2!)).toBe(true);
+  });
+
+  it("R11-5：共享限流表 2 小时清理窗口防误删活跃 1 小时计数 + IPv6 映射/归一化防分桶绕过 + 组件市场深度路径/混淆拦截与埋点 null 防护", async () => {
+    // 1. cleanupOldRateLimitEvents 保留窗口 >= 2 小时（约 120 分钟），绝不误删 10 分钟前的 1 小时活跃计数
+    const beforeMs = Date.now();
+    await cleanupOldRateLimitEvents();
+    expect(state.rateLimitCounterCleanupCutoffs).toHaveLength(1);
+    const cutoffMs = Date.parse(state.rateLimitCounterCleanupCutoffs[0]!);
+    const retentionMs = beforeMs - cutoffMs;
+    expect(retentionMs).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000 - 5_000);
+    expect(retentionMs).toBeLessThanOrEqual(2 * 60 * 60 * 1000 + 5_000);
+
+    // 2. isPrivateAddress 覆盖十六进制/展开 IPv4-mapped IPv6 与未压缩回环；getClientIp / normalizeIpAddress 统一分桶
+    expect(isPrivateAddress("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateAddress("0:0:0:0:0:ffff:10.0.0.1")).toBe(true);
+    expect(isPrivateAddress("0:0:0:0:0:ffff:0a00:0001")).toBe(true);
+    expect(isPrivateAddress("0:0:0:0:0:0:0:1")).toBe(true);
+    expect(isPrivateAddress("fe80::1%eth0")).toBe(true);
+    expect(isPrivateAddress("fd12::1")).toBe(true);
+    expect(isPrivateAddress("::ffff:203.0.113.7")).toBe(false);
+
+    expect(normalizeIpAddress("[::FFFF:203.0.113.7]")).toBe("203.0.113.7");
+    expect(normalizeIpAddress("0:0:0:0:0:ffff:cb00:7107")).toBe("203.0.113.7");
+    expect(normalizeIpAddress("[2001:0DB8:0000:0000:0000:0000:0000:0001%eth0]")).toBe("2001:db8::1");
+
+    const reqHexMappedProxy = new NextRequest("http://localhost/api/x", {
+      headers: { "x-forwarded-for": "[::FFFF:203.0.113.7], ::ffff:7f00:1, 0:0:0:0:0:0:0:1" },
+    });
+    expect(getClientIp(reqHexMappedProxy)).toBe("203.0.113.7");
+
+    const reqIpv6Variants = [
+      new NextRequest("http://localhost/api/x", {
+        headers: { "x-forwarded-for": "[2001:0DB8::1%eth0]" },
+      }),
+      new NextRequest("http://localhost/api/x", {
+        headers: { "x-forwarded-for": "2001:db8:0:0:0:0:0:1" },
+      }),
+    ];
+    expect(getClientIp(reqIpv6Variants[0]!)).toBe("2001:db8::1");
+    expect(getClientIp(reqIpv6Variants[1]!)).toBe("2001:db8::1");
+
+    // 3. validateMarketplaceFiles 阻断任意层级隐藏目录、高危构建目录/入口文件、无 new Function() 与转义/拼接 import
+    const r11BadFiles = [
+      [{ path: "sub/.github/workflows/ci.yml", content: "name: evil" }],
+      [{ path: "bin/run.dart", content: "void main() {}" }],
+      [{ path: "scripts/post.js", content: "console.log(1)" }],
+      [{ path: "web/index.js", content: "console.log(1)" }],
+      [{ path: "pages/app.js", content: "App({})" }],
+      [{ path: "app.json", content: "{}" }],
+      [{ path: "project.config.json", content: "{}" }],
+      [{ path: "lib/x.js", content: "const f = Function('return 1'); f();" }],
+      [{ path: "lib/x.dart", content: "import 'dart:\\x69o'; class X {}" }],
+      [{ path: "lib/y.dart", content: "import 'dart:' 'io'; class Y {}" }],
+    ];
+    for (const files of r11BadFiles) {
+      const checked = validateMarketplaceFiles(files);
+      expect(checked.ok, `预期拒绝危险文件 ${JSON.stringify(files)}`).toBe(false);
+    }
+
+    // 4. PUT /api/marketplace/components/[id] 拒绝非法 type 与 null body（400）
+    const { PUT: updateComp } = await import("@/app/api/marketplace/components/[id]/route");
+    const badTypeRes = await updateComp(
+      new NextRequest("http://localhost/api/marketplace/components/c1", {
+        method: "PUT",
+        body: JSON.stringify({ type: "arbitrary_exploit_type" }),
+      }),
+      { params: { id: "c1" } },
+    );
+    expect(badTypeRes.status).toBe(400);
+
+    const nullPutRes = await updateComp(
+      new NextRequest("http://localhost/api/marketplace/components/c1", {
+        method: "PUT",
+        body: "null",
+      }),
+      { params: { id: "c1" } },
+    );
+    expect(nullPutRes.status).toBe(400);
+
+    // 5. POST /api/analytics/events 遇到 body: null 返回 400（不 500），数组含 null 元素记入 rejected（不 500）
+    vi.stubEnv("ANALYTICS_INGEST_KEYS", "app-demo:secret-ingest-key");
+    resetAnalyticsIngestKeyCache();
+    state.rpcHandler = async (fn) =>
+      fn === "rate_limit_hit" ? { data: true, error: null } : { data: null, error: null };
+    const { POST: postAnalytics } = await import("@/app/api/analytics/events/route");
+
+    const nullBodyRes = await postAnalytics(
+      new NextRequest("http://localhost/api/analytics/events", {
+        method: "POST",
+        headers: { "x-analytics-key": "secret-ingest-key", "content-type": "application/json" },
+        body: "null",
+      }),
+    );
+    expect(nullBodyRes.status).toBe(400);
+
+    const nullItemRes = await postAnalytics(
+      new NextRequest("http://localhost/api/analytics/events", {
+        method: "POST",
+        headers: { "x-analytics-key": "secret-ingest-key", "content-type": "application/json" },
+        body: JSON.stringify({
+          events: [
+            null,
+            { app_id: "app-demo", event_type: "screen_view", event_name: "home" },
+          ],
+        }),
+      }),
+    );
+    expect(nullItemRes.status).toBe(200);
+    const nullItemJson = await nullItemRes.json();
+    expect(nullItemJson).toEqual({ accepted: 1, rejected: 1 });
   });
 });

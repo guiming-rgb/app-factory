@@ -160,13 +160,22 @@ export async function POST(
     const hasActive = rawRuns.some(
       (run) => run.status === "queued" || run.status === "running",
     );
-    const billableRuns = rawRuns.filter(
+    const billableRunItems = rawRuns.filter(
       (run) =>
         run.claimed !== false &&
         run.status === "completed",
-    ).length;
-    if (entitlement && billableRuns > 0) {
-      await recordProjectCodegenUsage(entitlement, billableRuns);
+    );
+    const billableRunIds = billableRunItems
+      .map((run) => run.runId)
+      .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+    if (entitlement && billableRunItems.length > 0) {
+      await recordProjectCodegenUsage(
+        entitlement,
+        billableRunItems.length,
+        billableRunIds.length === billableRunItems.length
+          ? billableRunIds
+          : undefined,
+      );
     }
 
     return NextResponse.json(

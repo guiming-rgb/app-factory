@@ -64,7 +64,11 @@ export async function POST(
       run.status === "queued" ||
       run.status === "running";
     if (!active && run.status === "completed") {
-      await recordProjectCodegenUsage(entitlement);
+      await recordProjectCodegenUsage(
+        entitlement,
+        1,
+        typeof run.id === "string" && run.id.trim().length > 0 ? [run.id] : undefined,
+      );
     }
 
     return NextResponse.json({

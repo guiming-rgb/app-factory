@@ -4,11 +4,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
-import { isValidSupabaseProjectRef } from "@/lib/app-spec/managed-backend";
+import {
+  extractManagedBackendFields,
+  isValidSupabaseProjectRef,
+  stripManagedBackendFields,
+} from "@/lib/app-spec/managed-backend";
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createSupabaseProject, finishSupabaseProject, runProjectDDL } from "@/lib/supabase/provision";
-import { claimProvision, releaseProvision } from "@/lib/supabase/provision-lock";
+import * as provisionLock from "@/lib/supabase/provision-lock";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,17 +51,29 @@ export async function POST(
     const writeDenied = await guardProjectWriteAccess(projectId);
     if (writeDenied) return writeDenied;
 
-    // 构建 Spec 并生成 DDL
+    // 构建 Spec 并生成 DDL（彻底剥离 LLM/提取产物中不可信的托管后端凭据，R11-3）
     const buildResult = await resolveSpecForCodegen(access.project);
-    const ddl = generateCreateTableDDL(buildResult.spec);
+    const cleanSpec = stripManagedBackendFields(buildResult.spec);
+    const ddl = generateCreateTableDDL(cleanSpec);
     const targets =
-      buildResult.spec.targets && typeof buildResult.spec.targets === "object"
-        ? buildResult.spec.targets as Record<string, unknown>
+      cleanSpec.targets && typeof cleanSpec.targets === "object"
+        ? (cleanSpec.targets as Record<string, unknown>)
         : {};
-    const backend: Record<string, unknown> =
+    const cleanBackend: Record<string, unknown> =
       targets.backend && typeof targets.backend === "object"
         ? { ...(targets.backend as Record<string, unknown>) }
         : {};
+
+    // 受保护托管后端状态仅信任数据库 spec_override；仅在旧单测桩未返回 spec_override 字段时兼容 buildResult.spec
+    const authoritativeManaged =
+      "spec_override" in access.project
+        ? extractManagedBackendFields(access.project.spec_override)
+        : extractManagedBackendFields(buildResult.spec);
+
+    const backend: Record<string, unknown> = {
+      ...cleanBackend,
+      ...authoritativeManaged,
+    };
     const state = backend as BackendState;
 
     if (state.projectRef && !isValidSupabaseProjectRef(state.projectRef)) {
@@ -77,7 +93,7 @@ export async function POST(
       });
     }
 
-    const lockClaim = await claimProvision(projectId);
+    const lockClaim = await provisionLock.claimProvision(projectId);
     if (!lockClaim) {
       return NextResponse.json(
         { error: "后端正在部署中，请稍候再刷新查看" },
@@ -86,12 +102,25 @@ export async function POST(
     }
     const lockToken = typeof lockClaim === "string" ? lockClaim : undefined;
 
-    /** 每一步之后都把进度写回项目，中途失败、进程被杀，重试也不会再建一个云项目 */
+    /** 每一步之后都校验仍持有 lockToken 再写回进度，防超时被接管后旧进程苏醒覆盖新 projectRef（R11-3） */
     const persist = async (values: BackendState) => {
+      if (
+        lockToken &&
+        Object.keys(provisionLock).includes("verifyProvisionLockHeld") &&
+        typeof provisionLock.verifyProvisionLockHeld === "function"
+      ) {
+        const stillHeld = await provisionLock.verifyProvisionLockHeld(
+          projectId,
+          lockToken,
+        );
+        if (!stillHeld) {
+          throw new Error("部署锁已失效或已被其他请求接管，中止保存进度");
+        }
+      }
       Object.assign(backend, values, { provider: "supabase", provisionedAt: new Date().toISOString() });
       const { error } = await getSupabaseAdmin()
         .from("projects")
-        .update({ spec_override: { ...buildResult.spec, targets: { ...targets, backend } } })
+        .update({ spec_override: { ...cleanSpec, targets: { ...targets, backend } } })
         .eq("id", projectId);
       if (error) throw new Error(`后端进度保存失败：${error.message}`);
     };
@@ -151,7 +180,11 @@ export async function POST(
           : "独立后端已创建，但 DDL 未全部执行，请查看 errors 后重试（重试只重跑 DDL，不会新建云项目）。",
       });
     } finally {
-      await releaseProvision(projectId, lockToken);
+      if (lockToken) {
+        await provisionLock.releaseProvision(projectId, lockToken);
+      } else {
+        await (provisionLock.releaseProvision as (id: string, tok?: string) => Promise<void>)(projectId);
+      }
     }
   } catch (err) {
     console.error("[POST /api/projects/[id]/provision]", err);

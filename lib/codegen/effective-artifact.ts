@@ -75,7 +75,13 @@ export async function ensureEffectiveCodegenArtifact(input: {
   if (run.executionClaimed === false || run.status === "queued" || run.status === "running") {
     return { status: "active", run };
   }
-  await recordProjectCodegenUsage(entitlement);
+  if (run.status === "completed") {
+    await recordProjectCodegenUsage(
+      entitlement,
+      1,
+      typeof run.id === "string" && run.id.trim().length > 0 ? [run.id] : undefined,
+    );
+  }
 
   const generated = await tryReadLatestCompletedArtifact({
     projectId: input.projectId,

@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
-import { preserveManagedBackendState } from "@/lib/app-spec/managed-backend";
+import {
+  buildManagedBackendShell,
+  preserveManagedBackendState,
+} from "@/lib/app-spec/managed-backend";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { assessSpecQuality } from "@/lib/app-spec/spec-quality";
 import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
@@ -153,7 +156,8 @@ export async function DELETE(
 
     const access = await fetchProjectWithAccess<{
       id: string;
-    }>(projectId, "id");
+      spec_override?: unknown;
+    }>(projectId, "id, spec_override");
     if (!access.ok) {
       return access.response;
     }
@@ -163,10 +167,13 @@ export async function DELETE(
       return writeDenied;
     }
 
+    // 若项目已部署托管云库，仅清除用户编辑内容而保留服务端托管绑定壳，防再次部署产生孤儿付费云库（R11-3）
+    const nextOverride = buildManagedBackendShell(access.project.spec_override);
+
     const { error } = await getSupabaseAdmin()
       .from("projects")
       .update({
-        spec_override: null,
+        spec_override: nextOverride,
         updated_at: new Date().toISOString()
       })
       .eq("id", projectId);

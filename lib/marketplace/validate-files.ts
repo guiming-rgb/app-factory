@@ -7,13 +7,17 @@ const MAX_TOTAL_BYTES = 512 * 1024;
 const SAFE_REL_PATH_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/;
 const ALLOWED_EXT_RE = /\.(dart|json|md|txt|arb|yaml|yml|js|wxml|wxss|ets)$/i;
 
-/** 严禁组件包覆盖构建配置、原生宿主脚本或构建钩子（白名单优先 + 高危路径阻断，M-13） */
+/** 严禁组件包覆盖构建配置、原生宿主脚本或构建钩子（白名单优先 + 高危路径阻断，M-13 / R11-5） */
 const BLOCKED_PATH_PREFIXES = [
   ".github/",
   "hook/",
   "hooks/",
   "tool/",
   "tools/",
+  "bin/",
+  "scripts/",
+  "web/",
+  "build/",
   "android/",
   "ios/",
   "macos/",
@@ -30,18 +34,33 @@ const BLOCKED_EXACT_NAMES = new Set([
   "package-lock.json",
   "vercel.json",
   "dockerfile",
+  "app.js",
+  "app.json",
+  "project.config.json",
+  "sitemap.json",
+  "oh-package.json5",
+  "build-profile.json5",
 ]);
 
-/** 阻断明显危险的系统执行/逃逸/XSS 原语 */
+/** 阻断明显危险的系统执行/逃逸/XSS 原语（含无 new 的 Function() 与转义/拼接混淆 import） */
 const DANGEROUS_CONTENT_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
   { pattern: /\0/, label: "空字节（NUL）" },
-  { pattern: /\bdart:io\b/, label: "dart:io 系统调用" },
-  { pattern: /\bdart:ffi\b/, label: "dart:ffi 本地外部接口" },
-  { pattern: /\bdart:mirrors\b/, label: "dart:mirrors 反射" },
+  { pattern: /\bdart\s*:\s*io\b/i, label: "dart:io 系统调用" },
+  { pattern: /\bdart\s*:\s*ffi\b/i, label: "dart:ffi 本地外部接口" },
+  { pattern: /\bdart\s*:\s*mirrors\b/i, label: "dart:mirrors 反射" },
+  {
+    pattern:
+      /\b(?:import|export|part)\s+['"][^'"]*\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]+\})/i,
+    label: "转义混淆的 import/export/part 指令",
+  },
+  {
+    pattern: /\b(?:import|export|part)\s+['"][^'"]*['"]\s+['"]/i,
+    label: "字符串拼接混淆的 import/export/part 指令",
+  },
   { pattern: /\bProcess\.(run|runSync|start)\b/, label: "Process 外部进程执行" },
   { pattern: /\bchild_process\b/, label: "child_process 系统命令执行" },
   { pattern: /(?:^|[^\w$.])eval\s*\(/, label: "eval 动态代码执行" },
-  { pattern: /\bnew\s+Function\s*\(/, label: "Function 动态构造执行" },
+  { pattern: /\bFunction\s*\(/, label: "Function 动态构造执行" },
   { pattern: /<\s*script\b/i, label: "内联 script 脚本标签" },
 ];
 
@@ -93,6 +112,9 @@ export function validateMarketplaceFiles(
     const segments = filePath.split("/");
     if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
       return { ok: false, error: `禁止路径穿越：${filePath}` };
+    }
+    if (segments.some((seg) => seg.startsWith("."))) {
+      return { ok: false, error: `禁止隐藏文件或隐藏目录：${filePath}` };
     }
 
     const lowerPath = filePath.toLowerCase();

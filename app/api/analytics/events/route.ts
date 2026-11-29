@@ -118,15 +118,22 @@ export async function POST(req: NextRequest) {
     }
 
     // ---- 2. 解析 Body ----
-    let body: PostBody;
+    let rawBody: unknown;
     try {
-      body = (await req.json()) as PostBody;
+      rawBody = await req.json();
     } catch {
       return NextResponse.json(
         { error: "Invalid JSON body" },
         { status: 400 }
       );
     }
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return NextResponse.json(
+        { error: "JSON body must be an object" },
+        { status: 400 }
+      );
+    }
+    const body = rawBody as PostBody;
 
     const events = body.events;
     if (!Array.isArray(events) || events.length === 0) {
@@ -182,7 +189,14 @@ export async function POST(req: NextRequest) {
       const batch = events.slice(i, i + BATCH_SIZE);
 
       const validBatch = batch
-        .filter((e) => e.app_id === appId && VALID_EVENT_TYPES.has(e.event_type))
+        .filter(
+          (e): e is AnalyticsEvent =>
+            Boolean(e) &&
+            typeof e === "object" &&
+            !Array.isArray(e) &&
+            e.app_id === appId &&
+            VALID_EVENT_TYPES.has(e.event_type),
+        )
         .map((e) => ({
           app_id: e.app_id,
           event_type: e.event_type,

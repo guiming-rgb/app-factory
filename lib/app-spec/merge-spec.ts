@@ -1,4 +1,5 @@
 import { CURRENT_APP_SPEC_VERSION, type AppSpec } from "./types";
+import { stripManagedBackendFields } from "./managed-backend";
 import { normalizeSpecNavigation } from "./normalize-navigation";
 import { normalizeSpecScreens } from "./normalize-screens";
 import { normalizeWechatMiniProgramTarget } from "./normalize-wechat-target";
@@ -20,13 +21,14 @@ export function mergeSpecWithMinimal(
   const minWechat = asRecord(minTargets.wechatMiniProgram);
   const minBackend = asRecord(minTargets.backend);
 
-  const targets = asRecord(partial.targets);
+  const sanitizedPartial = stripManagedBackendFields(partial) as Record<string, unknown>;
+  const targets = asRecord(sanitizedPartial.targets);
   const flutter = asRecord(targets.flutter);
   const harmony = asRecord(targets.harmony);
   const wechat = asRecord(targets.wechatMiniProgram);
   const backend = asRecord(targets.backend);
-  const requirements = asRecord(partial.requirements);
-  const delivery = asRecord(partial.delivery);
+  const requirements = asRecord(sanitizedPartial.requirements);
+  const delivery = asRecord(sanitizedPartial.delivery);
 
   const screens = normalizeSpecScreens(partial.screens, minimal);
   const navigation = normalizeSpecNavigation(

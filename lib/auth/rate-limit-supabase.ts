@@ -9,6 +9,8 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 
 const DEFAULT_WINDOW_MS = 60_000;
 const DEFAULT_API_LIMIT = 120;
+/** 共享表 api_rate_limit_counters 同时承载 60 秒 API 与 3600 秒 generate/codegen 限流，清理窗口须 >= 2 小时防误删活跃长窗口（R11-5） */
+const COUNTER_RETENTION_MS = 2 * 60 * 60 * 1000;
 
 type BucketOptions = {
   limit?: number;
@@ -89,7 +91,7 @@ export async function checkSupabaseRateLimit(
 export async function cleanupOldRateLimitEvents(): Promise<void> {
   try {
     const supabase = getSupabaseAdmin();
-    const cutoff = new Date(Date.now() - 2 * DEFAULT_WINDOW_MS).toISOString();
+    const cutoff = new Date(Date.now() - COUNTER_RETENTION_MS).toISOString();
     await supabase.from("api_rate_limit_counters").delete().lt("window_start", cutoff);
   } catch {
     // 静默忽略

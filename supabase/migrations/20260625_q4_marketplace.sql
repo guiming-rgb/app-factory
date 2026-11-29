@@ -69,16 +69,28 @@ CREATE INDEX IF NOT EXISTS idx_mr_component  ON marketplace_reviews (component_i
 CREATE INDEX IF NOT EXISTS idx_mr_user       ON marketplace_reviews (user_id);
 
 -- ═══════════════════════════════════════════
--- 4. 全文搜索物化列
+-- 4. 全文搜索物化列（IMMUTABLE 包装函数兼容 PostgreSQL 17+，R11-2）
 -- ── listComponents / searchComponents 使用 textSearch('fts', query)
 -- ═══════════════════════════════════════════
+CREATE OR REPLACE FUNCTION public.marketplace_component_fts(
+  p_name TEXT,
+  p_description TEXT,
+  p_tags TEXT[]
+)
+RETURNS TSVECTOR
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT to_tsvector('english',
+    coalesce(p_name, '') || ' ' ||
+    coalesce(p_description, '') || ' ' ||
+    coalesce(array_to_string(p_tags, ' '), '')
+  );
+$$;
+
 ALTER TABLE marketplace_components ADD COLUMN IF NOT EXISTS fts TSVECTOR
   GENERATED ALWAYS AS (
-    to_tsvector('english',
-      coalesce(name, '') || ' ' ||
-      coalesce(description, '') || ' ' ||
-      coalesce(array_to_string(tags, ' '), '')
-    )
+    public.marketplace_component_fts(name, description, tags)
   ) STORED;
 
 CREATE INDEX IF NOT EXISTS idx_mc_fts_stored ON marketplace_components USING GIN (fts);

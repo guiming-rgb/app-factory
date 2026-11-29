@@ -1,5 +1,9 @@
 import { validateAppSpec } from "./validate";
 import { buildSpecForProject, type SpecBuildResult } from "./from-report";
+import {
+  isManagedBackendShell,
+  preserveManagedBackendState,
+} from "./managed-backend";
 import { normalizeAppSpecToCurrent } from "./migrate";
 import { absorbResearchFromIdea } from "@/lib/research/inject-spec";
 
@@ -23,6 +27,19 @@ export async function resolveSpecForCodegen(project: {
   final_report?: string | null;
   spec_override?: unknown;
 }): Promise<SpecBuildResult> {
+  // DELETE /spec 留存的纯托管后端绑定壳：正常走无警告自动提取，并合并保留服务端托管绑定（R11-3）
+  if (project.spec_override != null && isManagedBackendShell(project.spec_override)) {
+    const fresh = normalizeBuildResult(
+      await buildSpecForProject(project),
+      project.idea,
+      project.title,
+    );
+    return {
+      ...fresh,
+      spec: preserveManagedBackendState(fresh.spec, project.spec_override),
+    };
+  }
+
   // 优先使用用户编辑的 Spec
   if (project.spec_override != null) {
     const validation = validateAppSpec(project.spec_override);
@@ -32,10 +49,11 @@ export async function resolveSpecForCodegen(project: {
         source: "user-edited"
       };
     }
-    // 用户 Spec 校验失败，回退到 LLM 提取并附带警告
+    // 用户 Spec 校验失败，回退到 LLM 提取并附带警告，同时保留服务端托管绑定
     const fallback = normalizeBuildResult(await buildSpecForProject(project), project.idea, project.title);
     return {
       ...fallback,
+      spec: preserveManagedBackendState(fallback.spec, project.spec_override),
       warning: [
         fallback.warning,
         `用户编辑的 Spec 校验失败（${validation.errors.join("; ")}），已回退到自动提取`
