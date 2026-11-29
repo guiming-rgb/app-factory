@@ -117,10 +117,15 @@ jobs:
                   elif parts[0] not in allowed_top_dirs:
                       raise SystemExit(f"顶层目录不在白名单: {norm}")
 
-                  data = zf.read(info)
+                  max_total_bytes = 20 * 1024 * 1024
+                  if info.file_size > max_total_bytes or total_size + info.file_size > max_total_bytes:
+                      raise SystemExit(f"ZIP 条目声明解压体积超限: {norm} ({info.file_size})")
+                  remaining = max_total_bytes - total_size
+                  with zf.open(info, "r") as fp:
+                      data = fp.read(remaining + 1)
+                  if len(data) > remaining:
+                      raise SystemExit(f"解压体积超限: >{max_total_bytes}")
                   total_size += len(data)
-                  if total_size > 20 * 1024 * 1024:
-                      raise SystemExit(f"解压体积超限: {total_size}")
 
                   dest = os.path.realpath(os.path.join(target_root, norm))
                   if not (dest == target_root or dest.startswith(target_root + os.sep)):

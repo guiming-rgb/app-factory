@@ -35,6 +35,10 @@ export async function findActiveCodegenRuns(
     throw err;
   }
 
+  // 先清理该项目的过期僵尸任务（闭环 R6-1），避免 2 小时前未消费 queued 永久短路返回 202
+  const { cleanupStaleCodegenRuns } = await import("@/lib/codegen/stale-runs");
+  await cleanupStaleCodegenRuns({ projectId });
+
   const query = supabase.from("codegen_runs").select("*");
   if (
     !query ||
@@ -69,6 +73,7 @@ export async function findActiveCodegenRuns(
 export async function createCodegenRun(input: {
   projectId: string;
   target: CodegenTarget;
+  initialMetadata?: Record<string, unknown>;
 }): Promise<ClaimedCodegenRun> {
   const { cleanupStaleCodegenRuns } = await import("@/lib/codegen/stale-runs");
   await cleanupStaleCodegenRuns({ projectId: input.projectId });
@@ -97,6 +102,7 @@ export async function createCodegenRun(input: {
       project_id: input.projectId,
       target: input.target,
       status: "queued",
+      ...(input.initialMetadata ? { metadata: input.initialMetadata } : {}),
     })
     .select("*")
     .single();

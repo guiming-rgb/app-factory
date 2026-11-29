@@ -60,6 +60,10 @@ async function countActiveCodegenRunsForScope(
     .filter((id): id is string => typeof id === "string" && id.length > 0);
   if (projectIds.length === 0) return 0;
 
+  // 跨项目统计活跃任务前先批量清理过期僵尸记录（闭环 R6-1），杜绝项目 A 的僵尸记录永久冻死项目 B 配额
+  const { cleanupStaleCodegenRuns } = await import("@/lib/codegen/stale-runs");
+  await cleanupStaleCodegenRuns({ projectIds });
+
   const runsBase = supabase
     .from("codegen_runs")
     .select("id", { count: "exact", head: true });

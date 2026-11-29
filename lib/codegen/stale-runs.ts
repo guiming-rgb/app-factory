@@ -24,6 +24,7 @@ const STALE_RUNNING_LOG =
 
 async function cleanupByStatus(options: {
   projectId?: string;
+  projectIds?: string[];
   status: "queued" | "running";
   maxAgeMs: number;
   dispatchedMaxAgeMs?: number;
@@ -31,16 +32,38 @@ async function cleanupByStatus(options: {
   log: string;
   dispatchedLog?: string;
 }): Promise<string[]> {
+  if (options.projectIds && options.projectIds.length === 0) {
+    return [];
+  }
+
   const now = Date.now();
   const cutoff = new Date(now - options.maxAgeMs).toISOString();
 
-  let query = getSupabaseAdmin()
-    .from("codegen_runs")
-    .select("id, created_at, metadata")
-    .eq("status", options.status)
-    .lt(options.staleColumn, cutoff);
+  const table = getSupabaseAdmin().from("codegen_runs");
+  const selected =
+    table && typeof (table as { select?: unknown }).select === "function"
+      ? table.select("id, created_at, metadata")
+      : null;
+  const byStatus =
+    selected && typeof (selected as { eq?: unknown }).eq === "function"
+      ? selected.eq("status", options.status)
+      : null;
+  if (!byStatus || typeof (byStatus as { lt?: unknown }).lt !== "function") {
+    return [];
+  }
 
-  if (options.projectId) {
+  let query = byStatus.lt(options.staleColumn, cutoff);
+
+  if (options.projectIds && options.projectIds.length > 0) {
+    if (options.projectIds.length === 1) {
+      if (typeof (query as { eq?: unknown }).eq !== "function") return [];
+      query = query.eq("project_id", options.projectIds[0]!);
+    } else {
+      if (typeof (query as { in?: unknown }).in !== "function") return [];
+      query = query.in("project_id", options.projectIds);
+    }
+  } else if (options.projectId) {
+    if (typeof (query as { eq?: unknown }).eq !== "function") return [];
     query = query.eq("project_id", options.projectId);
   }
 
@@ -59,7 +82,10 @@ async function cleanupByStatus(options: {
     let effectiveLog = options.log;
     if (options.status === "queued" && options.dispatchedMaxAgeMs) {
       const eventId = row.metadata?.inngestEventId;
-      if (typeof eventId === "string" && eventId.length > 0) {
+      const isInngestDispatched =
+        (typeof eventId === "string" && eventId.length > 0) ||
+        row.metadata?.executionMode === "inngest";
+      if (isInngestDispatched) {
         const createdMs = Date.parse(String(row.created_at ?? ""));
         if (
           Number.isFinite(createdMs) &&
@@ -96,13 +122,33 @@ async function cleanupByStatus(options: {
 
 export async function cleanupStaleCodegenRuns(options?: {
   projectId?: string;
+  projectIds?: string[];
   maxAgeMs?: number;
 }): Promise<{ cleaned: string[] }> {
+  if (options?.projectIds && options.projectIds.length === 0) {
+    return { cleaned: [] };
+  }
+
   const queuedMs = options?.maxAgeMs ?? CODEGEN_QUEUED_STALE_MS;
   const runningMs = CODEGEN_RUNNING_STALE_MS;
 
+  // 若批量项目数超过 100，分片避免过长 IN 子句
+  if (options?.projectIds && options.projectIds.length > 100) {
+    const cleanedAll: string[] = [];
+    for (let i = 0; i < options.projectIds.length; i += 100) {
+      const slice = options.projectIds.slice(i, i + 100);
+      const part = await cleanupStaleCodegenRuns({
+        projectIds: slice,
+        maxAgeMs: options.maxAgeMs,
+      });
+      cleanedAll.push(...part.cleaned);
+    }
+    return { cleaned: cleanedAll };
+  }
+
   const queued = await cleanupByStatus({
     projectId: options?.projectId,
+    projectIds: options?.projectIds,
     status: "queued",
     maxAgeMs: queuedMs,
     dispatchedMaxAgeMs: CODEGEN_QUEUED_DISPATCHED_STALE_MS,
@@ -112,6 +158,7 @@ export async function cleanupStaleCodegenRuns(options?: {
   });
   const running = await cleanupByStatus({
     projectId: options?.projectId,
+    projectIds: options?.projectIds,
     status: "running",
     maxAgeMs: runningMs,
     staleColumn: "updated_at",

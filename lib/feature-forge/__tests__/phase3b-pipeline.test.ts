@@ -51,13 +51,15 @@ const state = vi.hoisted(() => ({
   userQuotas: new Map<string, { tier: string; codegen_used: number; codegen_limit: number; projects_used: number; projects_limit: number }>(),
   /** 钩子：用于在 completeCodegenRunWithLock 读取后、CAS 更新前注入并发取消 */
   onBeforeRunUpdate: null as ((runId: string) => void) | null,
+  /** 钩子：用于在 inngest.send 执行瞬间断言 DB 中已原子落库的初始 metadata */
+  onInngestSend: null as ((evt: { name: string; data: Record<string, unknown> }) => void) | null,
   inngestSent: [] as Array<{ name: string; data: Record<string, unknown> }>,
   updatedAtCounter: 0,
 }));
 
 function nextIsoTimestamp(): string {
   state.updatedAtCounter += 1;
-  return new Date(Date.UTC(2026, 10, 28, 12, 0, state.updatedAtCounter)).toISOString();
+  return new Date(Date.now() + state.updatedAtCounter * 1000).toISOString();
 }
 
 vi.mock("@/lib/auth-config", () => ({
@@ -89,6 +91,7 @@ vi.mock("@/lib/inngest/client", async () => {
   const realClient = new Inngest({ id: "app-factory-test", name: "App Factory Test" });
   realClient.send = (async (evt: { name: string; data: Record<string, unknown> }) => {
     state.inngestSent.push(evt);
+    state.onInngestSend?.(evt);
     return { ids: [`evt_${state.inngestSent.length}`] };
   }) as typeof realClient.send;
   return { inngest: realClient };
@@ -271,6 +274,7 @@ import { assertInngestProjectAccess } from "@/lib/auth/inngest-project-auth";
 import { guardProjectCodegenWriteAccess } from "@/lib/auth/project-write-access";
 import { checkProjectCodegenEntitlement } from "@/lib/billing/project-codegen-entitlement";
 import { resolveArtifactPath } from "@/lib/codegen/artifacts";
+import { enqueueCodegenJob } from "@/lib/codegen/enqueue";
 import {
   packForgeVerificationCandidateZip,
   runFlutterAsyncPipeline,
@@ -289,6 +293,7 @@ import {
   buildForgeCacheKey,
   buildForgeCacheStorageKey,
   readForgeCache,
+  syncCustomEntitiesDdl,
   writeForgeCache,
   type ForgeCacheStorageAdapter,
   type ForgeStageStorageAdapter,
@@ -426,6 +431,7 @@ beforeEach(() => {
   state.rpcError = null;
   state.userQuotas.clear();
   state.onBeforeRunUpdate = null;
+  state.onInngestSend = null;
   state.inngestSent.length = 0;
   state.updatedAtCounter = 0;
   delete process.env.CODEGEN_ASYNC_INNGEST_ENABLED;
@@ -1460,5 +1466,595 @@ describe("Phase 3B P3B-5: Stale queued differentiation, cross-project active quo
     );
     expect(actionsSrc).toContain("startPolling(data.runId as string, (doneRun) =>");
     expect(actionsSrc).toContain("已转入后台异步生成");
+  });
+});
+
+describe("Phase 3B R6 adversarial regressions (zombie cleanup, SQL rollback purity, report identity & zip-bomb & repair fallback, atomic enqueue)", () => {
+  it("R6-1: cleans stale zombie queued runs in findActiveCodegenRuns and cross-project entitlement so zombies neither trap re-entry nor freeze sibling projects", async () => {
+    process.env.CODEGEN_ASYNC_INNGEST_ENABLED = "1";
+    process.env.INNGEST_EVENT_KEY = "test_event_key";
+    process.env.INNGEST_SIGNING_KEY = "test_signing_key";
+
+    state.projects.set("p_stale_a", {
+      id: "p_stale_a",
+      title: "僵尸项目A",
+      owner_id: "u_r6_free",
+      workspace_id: null,
+      idea: null,
+      final_report: null,
+      spec_override: null,
+    });
+    state.projects.set("p_fresh_b", {
+      id: "p_fresh_b",
+      title: "干净项目B",
+      owner_id: "u_r6_free",
+      workspace_id: null,
+      idea: null,
+      final_report: null,
+      spec_override: null,
+    });
+    state.userQuotas.set("u_r6_free", {
+      tier: "free",
+      codegen_used: 9,
+      codegen_limit: 10,
+      projects_used: 2,
+      projects_limit: 3,
+    });
+
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    state.runs.set("run_zombie_2h", {
+      id: "run_zombie_2h",
+      project_id: "p_stale_a",
+      target: "flutter",
+      status: "queued",
+      artifact_path: null,
+      log: null,
+      spec_source: null,
+      metadata: null,
+      created_at: twoHoursAgo,
+      updated_at: twoHoursAgo,
+    });
+
+    // [PROBE R6-1b] 跨项目配额校验必须先批量清理项目 A 的 2 小时僵尸任务，不得永久冻死项目 B
+    const entB = await checkProjectCodegenEntitlement("p_fresh_b", 1);
+    expect(entB.allowed).toBe(true);
+    expect(entB.activeRuns).toBe(0);
+    expect(state.runs.get("run_zombie_2h")?.status).toBe("failed");
+
+    // 重新塞回一条 2 小时未派发僵尸任务，测同项目 POST /codegen/flutter
+    state.runs.set("run_zombie_2h_re", {
+      id: "run_zombie_2h_re",
+      project_id: "p_stale_a",
+      target: "flutter",
+      status: "queued",
+      artifact_path: null,
+      log: null,
+      spec_source: null,
+      metadata: null,
+      created_at: twoHoursAgo,
+      updated_at: twoHoursAgo,
+    });
+
+    // [PROBE R6-1a] 同项目请求必须先清理僵尸并创建全新 run，绝不短路返回僵尸 runId
+    const { POST: flutterPost } = await import("@/app/api/projects/[id]/codegen/flutter/route");
+    const res = await flutterPost(
+      new NextRequest("http://localhost/api/projects/p_stale_a/codegen/flutter", {
+        method: "POST",
+      }),
+      { params: { id: "p_stale_a" } }
+    );
+    expect(res.status).toBe(202);
+    const body = await res.json();
+    expect(body.runId).toBeTruthy();
+    expect(body.runId).not.toBe("run_zombie_2h_re");
+    expect(state.runs.get("run_zombie_2h_re")?.status).toBe("failed");
+    expect(state.runs.get(body.runId)?.status).toBe("queued");
+  });
+
+  it("R6-2: prevents dropped custom features from leaking custom tables into 001_create_tables.sql and triggers whole-project final analyze rollback", async () => {
+    process.env.CODEGEN_FEATURE_FORGE_ENABLED = "1";
+    const spec = makeFitnessSpec("sql_purity_app", "SQL纯净验证");
+    const mem = makeMemoryStorage();
+
+    // 先验证 syncCustomEntitiesDdl(..., []) 幂等还原能力（先写入幽灵表，再以空数组还原）
+    const gen = await generateFlutterProject(spec, { keepOutput: true });
+    tempDirs.push(path.dirname(gen.outputDir));
+    const ghostItem = {
+      featureId: "leak_feat",
+      sourceFlowId: "calc_flow",
+      title: "自定义幽灵表功能",
+      summary: "带额外实体的测试功能",
+      routePath: "/custom/leak_feat",
+      entryWidgetClass: "CustomLeakFeatPage",
+      entryFile: "lib/features/custom/leak_feat/leak_feat_page.dart",
+      icon: "Icons.fitness_center_outlined",
+      entryPoint: "dashboard_card" as const,
+      extraEntities: [
+        {
+          name: "custom_ghost_records",
+          public: false,
+          fields: [{ name: "title", type: "string" as const, required: true }],
+        },
+      ],
+    };
+    const writtenGhost = await syncCustomEntitiesDdl(gen.outputDir, spec, [ghostItem]);
+    expect(writtenGhost.addedTables).toContain("custom_ghost_records");
+    expect(writtenGhost.fullSql).toContain("custom_ghost_records");
+
+    const restored = await syncCustomEntitiesDdl(gen.outputDir, spec, []);
+    expect(restored.addedTables).toEqual([]);
+    const diskSqlAfterRestore = await fs.readFile(
+      path.join(gen.outputDir, "supabase", "migrations", "001_create_tables.sql"),
+      "utf8"
+    );
+    expect(diskSqlAfterRestore).not.toContain("custom_ghost_records");
+
+    // [PROBE R6-2a] 异步流水线 local 分支：带 extraEntities 的功能编译失败被丢弃，最终产物 ZIP 与上传 SQL 均不得泄漏幽灵表
+    state.projects.set("p_r6_2a", {
+      id: "p_r6_2a",
+      title: "SQL防泄漏项目",
+      owner_id: "u_r6_2",
+      workspace_id: null,
+      idea: null,
+      final_report: null,
+      spec_override: spec,
+    });
+    const now = nextIsoTimestamp();
+    state.runs.set("run_r6_2a", {
+      id: "run_r6_2a",
+      project_id: "p_r6_2a",
+      target: "flutter",
+      status: "queued",
+      artifact_path: null,
+      log: null,
+      spec_source: null,
+      metadata: { executionMode: "inngest", billingEntitlement: { workspaceId: null, ownerId: "u_r6_2" } },
+      created_at: now,
+      updated_at: now,
+    });
+
+    const llmCaller = async ({ systemPrompt }: { systemPrompt: string; userPrompt: string }) => {
+      if (systemPrompt.includes("Planner")) {
+        return {
+          content: JSON.stringify({
+            flowDecisions: [
+              { flowId: "calc_flow", disposition: "planned_for_forge", reason: "定制功能", featureId: "leak_feat" },
+              { flowId: "timer_flow", disposition: "covered_by_template", reason: "已覆盖" },
+            ],
+            features: [
+              {
+                featureId: "leak_feat",
+                sourceFlowId: "calc_flow",
+                title: "自定义幽灵表功能",
+                summary: "带额外实体的测试功能",
+                icon: "Icons.fitness_center_outlined",
+                entryPoint: "dashboard_card",
+                extraEntities: ghostItem.extraEntities,
+              },
+            ],
+          }),
+          model: "test-model",
+          usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+          finishReason: "stop",
+        };
+      }
+      return {
+        content: JSON.stringify({
+          files: [
+            {
+              relativePath: "lib/features/custom/leak_feat/leak_feat_page.dart",
+              content: validDartPage("CustomLeakFeatPage", "幽灵功能"),
+            },
+          ],
+        }),
+        model: "test-model",
+        usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+        finishReason: "stop",
+      };
+    };
+
+    const writtenArtifacts2a = new Map<string, Buffer>();
+    const makeRealPackager =
+      (bucket: Map<string, Buffer>) =>
+      async (
+        pIn: Parameters<
+          typeof import("@/lib/codegen/flutter-post-package").packageFlutterArtifactsAndMeta
+        >[0]
+      ) => {
+        const { packageFlutterArtifactsAndMeta } = await import(
+          "@/lib/codegen/flutter-post-package"
+        );
+        return packageFlutterArtifactsAndMeta({
+          ...pIn,
+          artifactWriter: async (rId, name, buf) => {
+            const rel = `${rId}/${name}`;
+            bucket.set(rel, Buffer.from(buf));
+            return { relativePath: rel, storageUploaded: true };
+          },
+          previewWriter: async (rId, html) => {
+            const rel = `${rId}/preview/index.html`;
+            bucket.set(rel, Buffer.from(html, "utf8"));
+            return rel;
+          },
+          verifier: async (artPath) => ({
+            ok: bucket.has(artPath),
+            target: "flutter",
+            fileCount: 20,
+            hasPubspec: true,
+            hasRouter: true,
+            hasAuth: true,
+            hasSql: true,
+            hasAppJson: false,
+            hasProjectConfig: false,
+            hasWechatPages: false,
+            hasHarmonyMainPages: false,
+            hasHarmonyEntry: false,
+            hasHarmonyEtsPages: false,
+            dartAnalyze: "passed",
+            errors: [],
+          }),
+        });
+      };
+
+    let analyzerCalls = 0;
+    const { step: step2a } = createMemoizingStepHarness();
+    await runFlutterAsyncPipeline({
+      projectId: "p_r6_2a",
+      runId: "run_r6_2a",
+      userId: "u_r6_2",
+      step: step2a,
+      deps: {
+        forgeEnabled: () => true,
+        resolveBackend: () => "local" as const,
+        cacheStorage: mem.cacheAdapter,
+        stageStorage: mem.stageAdapter,
+        llmCaller,
+        localAnalyzer: async () => {
+          analyzerCalls += 1;
+          // 第 1 次基线通过；后续针对 leak_feat 的试编译均失败
+          if (analyzerCalls === 1) return { status: "passed", output: "" };
+          return { status: "failed", output: "ERROR|COMPILE|leak_feat_page.dart|1|1|1|bad" };
+        },
+        packager: makeRealPackager(writtenArtifacts2a),
+        afterCompleteHook: async () => {},
+      },
+    });
+
+    const uploadedSql2a = writtenArtifacts2a.get("run_r6_2a/supabase_migration.sql")?.toString("utf8") ?? "";
+    expect(uploadedSql2a.length).toBeGreaterThan(20);
+    expect(uploadedSql2a).not.toContain("custom_ghost_records");
+    const zipBuf2a = writtenArtifacts2a.get("run_r6_2a/sql_purity_app-flutter.zip");
+    expect(zipBuf2a).toBeDefined();
+    const zipSqlEntry2a = new AdmZip(zipBuf2a!)
+      .getEntries()
+      .find((e) => e.entryName.endsWith("supabase/migrations/001_create_tables.sql"));
+    expect(zipSqlEntry2a).toBeDefined();
+    expect(zipSqlEntry2a!.getData().toString("utf8")).not.toContain("custom_ghost_records");
+
+    const run2aMeta = (state.runs.get("run_r6_2a")?.metadata as Record<string, unknown>)
+      .featureForge as Record<string, unknown>;
+    expect(run2aMeta.status).toBe("all_dropped");
+    expect(run2aMeta.addedTables).toEqual([]);
+
+    // [PROBE R6-2b] 单功能试编译通过但整工程终检失败时，必须全部回滚且不写入幽灵表
+    state.runs.set("run_r6_2b", {
+      id: "run_r6_2b",
+      project_id: "p_r6_2a",
+      target: "flutter",
+      status: "queued",
+      artifact_path: null,
+      log: null,
+      spec_source: null,
+      metadata: { executionMode: "inngest", billingEntitlement: { workspaceId: null, ownerId: "u_r6_2" } },
+      created_at: now,
+      updated_at: now,
+    });
+    let finalCheckCalls = 0;
+    const writtenArtifacts2b = new Map<string, Buffer>();
+    const { step: step2b } = createMemoizingStepHarness();
+    await runFlutterAsyncPipeline({
+      projectId: "p_r6_2a",
+      runId: "run_r6_2b",
+      userId: "u_r6_2",
+      step: step2b,
+      deps: {
+        forgeEnabled: () => true,
+        resolveBackend: () => "local" as const,
+        cacheStorage: mem.cacheAdapter,
+        stageStorage: mem.stageAdapter,
+        llmCaller,
+        localAnalyzer: async () => {
+          finalCheckCalls += 1;
+          // 1: 基线过, 2: 单功能试编译过, 3: 整工程终检失败
+          if (finalCheckCalls <= 2) return { status: "passed", output: "" };
+          return { status: "failed", output: "ERROR|FINAL|whole project conflict" };
+        },
+        packager: makeRealPackager(writtenArtifacts2b),
+        afterCompleteHook: async () => {},
+      },
+    });
+    expect(finalCheckCalls).toBe(3);
+    const uploadedSql2b = writtenArtifacts2b.get("run_r6_2b/supabase_migration.sql")?.toString("utf8") ?? "";
+    expect(uploadedSql2b).not.toContain("custom_ghost_records");
+    const run2bMeta = (state.runs.get("run_r6_2b")?.metadata as Record<string, unknown>)
+      .featureForge as Record<string, unknown>;
+    expect(run2bMeta.status).toBe("all_dropped");
+  });
+
+  it("R6-3: rejects spoofed runId/round in verify-report.json, blocks zip-bomb before OOM in TS & live Python extractor, and falls back on empty webBuildError", async () => {
+    // [PROBE R6-3a] 报告内 runId 或 round 与期望不符必须直接抛错拒绝
+    const spoofRunZip = new AdmZip();
+    spoofRunZip.addFile(
+      "verify-report.json",
+      Buffer.from(
+        JSON.stringify({
+          runId: "wrong_other_run",
+          round: 1,
+          analyzeStatus: "passed",
+          analyzeOutput: "",
+          errorLines: [],
+          webBuildStatus: "passed",
+        }),
+        "utf8"
+      )
+    );
+    await expect(
+      parseForgeVerifyReportZip(spoofRunZip.toBuffer(), "expected_run_999", 1)
+    ).rejects.toThrow(/runId 不匹配/);
+
+    const spoofRoundZip = new AdmZip();
+    spoofRoundZip.addFile(
+      "verify-report.json",
+      Buffer.from(
+        JSON.stringify({
+          runId: "expected_run_999",
+          round: 0,
+          analyzeStatus: "passed",
+          analyzeOutput: "",
+          errorLines: [],
+          webBuildStatus: "passed",
+        }),
+        "utf8"
+      )
+    );
+    await expect(
+      parseForgeVerifyReportZip(spoofRoundZip.toBuffer(), "expected_run_999", 1)
+    ).rejects.toThrow(/round 不匹配/);
+
+    // [PROBE R6-3b] 高压缩比单文件炸弹：TS 解压前先看 header.size 拒收，Python 内嵌脚本同样在限流阈值拒收
+    const bombZip = new AdmZip();
+    bombZip.addFile("lib/bomb.dart", Buffer.alloc(128 * 1024, "A"));
+    const bombBuf = bombZip.toBuffer();
+    expect(bombBuf.length).toBeLessThan(2048); // 极小压缩包、巨大声明体积
+    await expect(
+      safeReadZipEntries(bombBuf, { maxEntries: 10, maxTotalBytes: 4096 })
+    ).rejects.toThrow(/声明解压体积超出上限/);
+
+    const forgeYml = await fs.readFile(
+      path.join(process.cwd(), ".github", "workflows", "flutter-forge-verify.yml"),
+      "utf8"
+    );
+    const pyMatch = forgeYml.match(/python3 - <<'PY'\n([\s\S]*?)\n\s*PY/);
+    expect(pyMatch).not.toBeNull();
+    const pyLines = pyMatch![1]!.split("\n");
+    const minIndent = Math.min(
+      ...pyLines.filter((l) => l.trim().length > 0).map((l) => l.match(/^ */)![0].length)
+    );
+    const pyCode = pyLines.map((l) => l.slice(minIndent)).join("\n");
+    const work = await makeTempDir("py-bomb-");
+    const bombPath = path.join(work, "bomb.zip");
+    const outDir = path.join(work, "out");
+    await fs.mkdir(outDir, { recursive: true });
+    await fs.writeFile(bombPath, bombBuf);
+    const patchedPy = pyCode
+      .replace('"/tmp/candidate.zip"', JSON.stringify(bombPath))
+      .replace('"/tmp/flutter-app"', JSON.stringify(outDir))
+      .replace("20 * 1024 * 1024", "4096");
+    const pyRes = spawnSync("python3", ["-c", patchedPy], { encoding: "utf8" });
+    expect(pyRes.status).not.toBe(0);
+    expect(pyRes.stderr).toMatch(/体积超限/);
+
+    // [PROBE R6-3c] webBuildStatus=failed 且 webBuildError="" 空串时，修错提示词必须回退到非空 analyzeOutput 信号
+    process.env.CODEGEN_FEATURE_FORGE_ENABLED = "1";
+    const spec = makeFitnessSpec("web_err_fallback", "空串回退测试");
+    const mem = makeMemoryStorage();
+    state.projects.set("p_r6_3c", {
+      id: "p_r6_3c",
+      title: "空串回退测试",
+      owner_id: "u_r6_3",
+      workspace_id: null,
+      idea: null,
+      final_report: null,
+      spec_override: spec,
+    });
+    const now = nextIsoTimestamp();
+    state.runs.set("run_r6_3c", {
+      id: "run_r6_3c",
+      project_id: "p_r6_3c",
+      target: "flutter",
+      status: "queued",
+      artifact_path: null,
+      log: null,
+      spec_source: null,
+      metadata: { executionMode: "inngest", billingEntitlement: { workspaceId: null, ownerId: "u_r6_3" } },
+      created_at: now,
+      updated_at: now,
+    });
+
+    const repairPrompts: string[] = [];
+    const llmCaller = async ({ systemPrompt, userPrompt }: { systemPrompt: string; userPrompt: string }) => {
+      if (systemPrompt.includes("Planner")) {
+        return {
+          content: JSON.stringify({
+            flowDecisions: [
+              { flowId: "calc_flow", disposition: "planned_for_forge", reason: "定制功能", featureId: "calc_flow" },
+              { flowId: "timer_flow", disposition: "covered_by_template", reason: "已覆盖" },
+            ],
+            features: [
+              {
+                featureId: "calc_flow",
+                sourceFlowId: "calc_flow",
+                title: "1RM 估算器",
+                summary: "计算力量",
+                icon: "Icons.calculate_outlined",
+                entryPoint: "dashboard_card",
+              },
+            ],
+          }),
+          model: "test-model",
+          usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+          finishReason: "stop",
+        };
+      }
+      if (systemPrompt.includes("修复")) {
+        repairPrompts.push(userPrompt);
+      }
+      return {
+        content: JSON.stringify({
+          files: [
+            {
+              relativePath: "lib/features/custom/calc_flow/calc_flow_page.dart",
+              content: validDartPage("CustomCalcFlowPage", "力量计算"),
+            },
+          ],
+        }),
+        model: "test-model",
+        usage: { promptTokens: 50, completionTokens: 50, totalTokens: 100 },
+        finishReason: "stop",
+      };
+    };
+
+    const ghaClient: ForgeGhaClient = {
+      trigger: async ({ round }) => ({
+        workflowRunId: 5500 + round,
+        htmlUrl: `https://gh.local/run/${5500 + round}`,
+      }),
+      poll: async () => ({ status: "completed", conclusion: "success", htmlUrl: "https://gh.local/run" }),
+      cancel: async () => {},
+      downloadReport: async (_wfId, runId, round) => {
+        if (round === 0) {
+          return {
+            runId,
+            round,
+            analyzeStatus: "passed",
+            analyzeOutput: "WEB_FALLBACK_SIGNAL_12345",
+            errorLines: [],
+            webBuildStatus: "failed",
+            webBuildError: "",
+          };
+        }
+        return {
+          runId,
+          round,
+          analyzeStatus: "passed",
+          analyzeOutput: "",
+          errorLines: [],
+          webBuildStatus: "passed",
+        };
+      },
+      downloadWebBuildZip: async () => {
+        const wz = new AdmZip();
+        wz.addFile("index.html", Buffer.from("<html><body>ok</body></html>", "utf8"));
+        return wz.toBuffer();
+      },
+    };
+
+    const { step } = createMemoizingStepHarness();
+    await runFlutterAsyncPipeline({
+      projectId: "p_r6_3c",
+      runId: "run_r6_3c",
+      userId: "u_r6_3",
+      step,
+      deps: {
+        forgeEnabled: () => true,
+        resolveBackend: () => "remote-gha" as const,
+        maxRemoteRepairRounds: 1,
+        pollMaxRounds: 3,
+        buildWebOnRemote: true,
+        cacheStorage: mem.cacheAdapter,
+        stageStorage: mem.stageAdapter,
+        llmCaller,
+        ghaClient,
+        packager: async (p) => ({
+          artifactPath: `${p.runId}/${p.appName}-flutter.zip`,
+          fileName: `${p.appName}-flutter.zip`,
+          sqlArtifactPath: `${p.runId}/supabase_migration.sql`,
+          previewPath: `${p.runId}/preview/index.html`,
+          storageUploaded: true,
+          specSource: p.specSource,
+          metadata: { featureForge: p.featureForgeMeta, artifactVerified: true },
+        }),
+        afterCompleteHook: async () => {},
+      },
+    });
+
+    expect(repairPrompts.length).toBe(1);
+    expect(repairPrompts[0]).toContain("WEB_FALLBACK_SIGNAL_12345");
+  });
+
+  it("R6-4: atomically persists executionMode/billingEntitlement on INSERT in enqueueCodegenJob, returns fresh metadata, and protects executionMode=inngest runs for 10m", async () => {
+    process.env.INNGEST_EVENT_KEY = "test_event_key";
+    process.env.INNGEST_SIGNING_KEY = "test_signing_key";
+
+    let metadataAtSendTime: Record<string, unknown> | null = null;
+    state.onInngestSend = (evt) => {
+      const rid = String(evt.data.runId ?? "");
+      metadataAtSendTime = (state.runs.get(rid)?.metadata ?? null) as Record<string, unknown> | null;
+    };
+
+    const run = await enqueueCodegenJob({
+      projectId: "p_r6_4",
+      target: "flutter",
+      userId: "u_r6_4",
+      entitlement: { workspaceId: "ws_r6_4", ownerId: "u_r6_4" },
+    });
+
+    // 断言在 inngest.send 发出之前，DB INSERT 就已原子写入 executionMode 与 billingEntitlement（无竞态窗口）
+    expect(metadataAtSendTime).not.toBeNull();
+    expect((metadataAtSendTime as unknown as Record<string, unknown>).executionMode).toBe("inngest");
+    expect((metadataAtSendTime as unknown as Record<string, unknown>).billingMode).toBe("on_complete");
+    expect((metadataAtSendTime as unknown as Record<string, unknown>).billingEntitlement).toEqual({
+      workspaceId: "ws_r6_4",
+      ownerId: "u_r6_4",
+    });
+
+    // 返回对象必须携带最新完整 metadata（含 inngestEventId），绝不返回旧 null 快照
+    expect(run.metadata).not.toBeNull();
+    expect((run.metadata as Record<string, unknown>).executionMode).toBe("inngest");
+    expect((run.metadata as Record<string, unknown>).inngestEventId).toBe("evt_1");
+
+    // 即使 inngestEventId 回写丢失，仅凭原子写入的 executionMode="inngest" 仍受 10 分钟排队窗口保护（5m 不杀，11m 清理）
+    const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    const elevenMinAgo = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    state.runs.set("run_exec_mode_5m", {
+      id: "run_exec_mode_5m",
+      project_id: "p_r6_4_stale",
+      target: "flutter",
+      status: "queued",
+      artifact_path: null,
+      log: null,
+      spec_source: null,
+      metadata: { executionMode: "inngest", billingMode: "on_complete" },
+      created_at: fiveMinAgo,
+      updated_at: fiveMinAgo,
+    });
+    state.runs.set("run_exec_mode_11m", {
+      id: "run_exec_mode_11m",
+      project_id: "p_r6_4_stale",
+      target: "flutter",
+      status: "queued",
+      artifact_path: null,
+      log: null,
+      spec_source: null,
+      metadata: { executionMode: "inngest", billingMode: "on_complete" },
+      created_at: elevenMinAgo,
+      updated_at: elevenMinAgo,
+    });
+
+    const res = await cleanupStaleCodegenRuns({ projectId: "p_r6_4_stale" });
+    expect(res.cleaned).not.toContain("run_exec_mode_5m");
+    expect(res.cleaned).toContain("run_exec_mode_11m");
+    expect(state.runs.get("run_exec_mode_5m")?.status).toBe("queued");
+    expect(state.runs.get("run_exec_mode_11m")?.status).toBe("failed");
   });
 });

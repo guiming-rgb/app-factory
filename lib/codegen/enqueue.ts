@@ -67,9 +67,25 @@ export async function enqueueCodegenJob(input: {
     throw new Error(msg);
   }
 
+  // 在 INSERT 阶段原子写入执行模式与计费归属快照（闭环 R6-4），避免并发 CAS 竞争与 90s 排队误杀
+  const initialMetadata: Record<string, unknown> = {
+    executionMode: "inngest",
+    billingMode: "on_complete",
+    inngestDispatchedAt: new Date().toISOString(),
+    ...(input.entitlement
+      ? {
+          billingEntitlement: {
+            workspaceId: input.entitlement.workspaceId,
+            ownerId: input.entitlement.ownerId,
+          },
+        }
+      : {}),
+  };
+
   const run = await createCodegenRun({
     projectId: input.projectId,
-    target: input.target
+    target: input.target,
+    initialMetadata,
   });
   if (!run.executionClaimed) {
     return run;
@@ -95,25 +111,21 @@ export async function enqueueCodegenJob(input: {
     throw new Error(`后台任务投递失败：${message}`);
   }
 
-  // 持久化派发回执与计费归属快照（供 stale-runs 10 分钟排队窗口与 Step 4b 幂等记账使用）
+  // 补充写入 inngestEventId 回执（executionMode / billingEntitlement 已在 INSERT 原子持久化）
   try {
     await mergeCodegenRunMetadata(run.id, {
-      executionMode: "inngest",
-      billingMode: "on_complete",
       inngestEventId: eventId,
-      inngestDispatchedAt: new Date().toISOString(),
-      ...(input.entitlement
-        ? {
-            billingEntitlement: {
-              workspaceId: input.entitlement.workspaceId,
-              ownerId: input.entitlement.ownerId,
-            },
-          }
-        : {}),
     });
   } catch (metaErr) {
-    console.warn("[enqueueCodegenJob] merge metadata warning:", metaErr);
+    console.warn("[enqueueCodegenJob] merge inngestEventId warning:", metaErr);
   }
 
-  return run;
+  return {
+    ...run,
+    metadata: {
+      ...((run.metadata as Record<string, unknown> | null) ?? {}),
+      ...initialMetadata,
+      inngestEventId: eventId,
+    },
+  };
 }

@@ -254,19 +254,29 @@ ${tableLines.join("\n")}
 /**
  * 为通过验证的差异功能追加确定性 SQL 建表与标准 RLS（禁止 LLM 直接写 SQL）。
  * 重新合并实体并调用 generateCreateTableDDL 覆写 supabase/migrations/001_create_tables.sql，
- * 保证与原骨架表幂等一致。
+ * 当 activeItems 无额外自定义实体时同样以基础 generateCreateTableDDL(spec) 覆写还原（确保回滚 100% 幂等，不残留被丢弃功能的表）。
  */
 export async function syncCustomEntitiesDdl(
   appDir: string,
   spec: AppSpec,
   activeItems: FeatureForgePlannedItem[]
 ): Promise<{ addedTables: string[]; fullSql: string | null }> {
+  const baseDdl = generateCreateTableDDL(spec);
   const extraEntities = activeItems.flatMap((item) => item.extraEntities ?? []);
+
+  const rootReal = await fs.realpath(appDir);
+  const sqlPath = await assertNoSymlinkAlongPath(rootReal, [
+    "supabase",
+    "migrations",
+    "001_create_tables.sql",
+  ]);
+  await fs.mkdir(path.dirname(sqlPath), { recursive: true });
+
   if (extraEntities.length === 0) {
-    return { addedTables: [], fullSql: null };
+    await fs.writeFile(sqlPath, baseDdl.fullSql, "utf8");
+    return { addedTables: [], fullSql: baseDdl.fullSql };
   }
 
-  const baseDdl = generateCreateTableDDL(spec);
   const baseTableSet = new Set(baseDdl.tableNames);
 
   const mappedExtra = extraEntities.map((entity) => ({
@@ -290,13 +300,6 @@ export async function syncCustomEntitiesDdl(
   const mergedDdl = generateCreateTableDDL(mergedSpec);
   const addedTables = mergedDdl.tableNames.filter((t) => !baseTableSet.has(t));
 
-  const rootReal = await fs.realpath(appDir);
-  const sqlPath = await assertNoSymlinkAlongPath(rootReal, [
-    "supabase",
-    "migrations",
-    "001_create_tables.sql",
-  ]);
-  await fs.mkdir(path.dirname(sqlPath), { recursive: true });
   await fs.writeFile(sqlPath, mergedDdl.fullSql, "utf8");
 
   return { addedTables, fullSql: mergedDdl.fullSql };

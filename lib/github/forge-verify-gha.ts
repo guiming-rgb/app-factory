@@ -373,6 +373,19 @@ export async function safeReadZipEntries(
 
     if (entry.isDirectory) continue;
 
+    // 解压前先校验条目头声明体积，防高压缩比单文件炸弹先触发内存暴涨 OOM（闭环 R6-3）
+    const declaredSize = entry.header.size;
+    if (
+      !Number.isFinite(declaredSize) ||
+      declaredSize < 0 ||
+      declaredSize > options.maxTotalBytes ||
+      totalBytes + declaredSize > options.maxTotalBytes
+    ) {
+      throw new Error(
+        `ZIP 条目声明解压体积超出上限（${rawName}: ${declaredSize} bytes，上限 ${options.maxTotalBytes} bytes）`
+      );
+    }
+
     const data = entry.getData();
     totalBytes += data.length;
     if (totalBytes > options.maxTotalBytes) {
@@ -424,10 +437,24 @@ export async function parseForgeVerifyReportZip(
   ) {
     throw new Error("远程验证报告缺少合法 analyzeStatus");
   }
+  if (typeof parsed.runId !== "string" || parsed.runId !== expectedRunId) {
+    throw new Error(
+      `远程验证报告 runId 不匹配（期望 ${expectedRunId}，实际 ${String(parsed.runId ?? "missing")}）`
+    );
+  }
+  if (
+    typeof parsed.round !== "number" ||
+    !Number.isInteger(parsed.round) ||
+    parsed.round !== expectedRound
+  ) {
+    throw new Error(
+      `远程验证报告 round 不匹配（期望 ${expectedRound}，实际 ${String(parsed.round ?? "missing")}）`
+    );
+  }
 
   return {
-    runId: typeof parsed.runId === "string" ? parsed.runId : expectedRunId,
-    round: typeof parsed.round === "number" ? parsed.round : expectedRound,
+    runId: parsed.runId,
+    round: parsed.round,
     analyzeStatus: parsed.analyzeStatus,
     analyzeOutput:
       typeof parsed.analyzeOutput === "string"
@@ -442,7 +469,7 @@ export async function parseForgeVerifyReportZip(
       parsed.webBuildStatus === "skipped"
         ? parsed.webBuildStatus
         : "skipped",
-    ...(typeof parsed.webBuildError === "string"
+    ...(typeof parsed.webBuildError === "string" && parsed.webBuildError.trim().length > 0
       ? { webBuildError: parsed.webBuildError.slice(-2000) }
       : {}),
   };

@@ -1262,6 +1262,8 @@ export async function runFlutterAsyncPipeline(input: {
           let roundsUsed = 0;
           let lastAnalyzeErrs: string[] = [];
           let lastSecErrs: string[] = [];
+          let touchedDisk = false;
+          let securityPathAborted = false;
 
           for (let attempt = 0; attempt <= FEATURE_FORGE_MAX_REPAIR_ROUNDS; attempt++) {
             const check = validateForgedFeatureBundle(bundle, committedFiles);
@@ -1281,18 +1283,17 @@ export async function runFlutterAsyncPipeline(input: {
             }
 
             try {
+              // 试编译阶段仅写入 Dart 代码与注册表，不提前改写 SQL（闭环 R6-2，杜绝失败回滚残留表定义）
               await removeFeatureFromDir(skeleton.outputDir, bundle.item.featureId);
               await applyFeatureBundleToDir(skeleton.outputDir, bundle);
+              touchedDisk = true;
               await writeCustomFeaturesRegistry(skeleton.outputDir, [
-                ...passedItems,
-                bundle.item,
-              ]);
-              await syncCustomEntitiesDdl(skeleton.outputDir, spec, [
                 ...passedItems,
                 bundle.item,
               ]);
             } catch (fsErr) {
               if (fsErr instanceof ForgeSecurityPathError) {
+                securityPathAborted = true;
                 lastSecErrs = [fsErr.message];
                 break;
               }
@@ -1340,12 +1341,14 @@ export async function runFlutterAsyncPipeline(input: {
                   : "本地首次通过安全审查与 dart analyze",
             });
           } else {
-            await removeFeatureFromDir(
-              skeleton.outputDir,
-              bundle.item.featureId
-            ).catch(() => {});
+            // 与 compile-loop.ts 对齐：仅在真实落盘且未触发符号链接拒绝时清理目录
+            if (touchedDisk && !securityPathAborted) {
+              await removeFeatureFromDir(
+                skeleton.outputDir,
+                bundle.item.featureId
+              );
+            }
             await writeCustomFeaturesRegistry(skeleton.outputDir, passedItems);
-            await syncCustomEntitiesDdl(skeleton.outputDir, spec, passedItems);
             outcomes.push({
               status: "forged_dropped",
               sourceFlowId: bundle.item.sourceFlowId,
@@ -1357,6 +1360,25 @@ export async function runFlutterAsyncPipeline(input: {
               securityErrors: lastSecErrs.length ? lastSecErrs : undefined,
               analyzeErrors: lastAnalyzeErrs.length ? lastAnalyzeErrs : undefined,
             });
+          }
+        }
+
+        // 与 compile-loop.ts 对齐：循环结束后执行整工程终检，若终检意外失败全部回滚保骨架；终检通过后统一写 DDL
+        if (passedItems.length > 0) {
+          const finalAnalyze = await analyzer(skeleton.outputDir);
+          if (finalAnalyze.status !== "passed") {
+            for (const item of passedItems) {
+              await removeFeatureFromDir(skeleton.outputDir, item.featureId);
+            }
+            await writeCustomFeaturesRegistry(skeleton.outputDir, []);
+            passedItems.length = 0;
+            passedBundles.length = 0;
+            for (const outcome of outcomes) {
+              if (outcome.status === "forged_passed") {
+                outcome.status = "forged_dropped";
+                outcome.reason = "整工程终检未通过，已全部回滚以保底交付骨架";
+              }
+            }
           }
         }
 
@@ -1882,11 +1904,15 @@ export async function runFlutterAsyncPipeline(input: {
                 continue;
               }
             }
+            const fallbackErrorDetail =
+              reportData.webBuildError?.trim() ||
+              reportData.analyzeOutput.trim().slice(-800) ||
+              "remote compile failed";
             const repairedRes = await repairCustomFeature({
               bundle,
               errorReport: (reportData.errorLines.length > 0
                 ? reportData.errorLines.slice(0, 10)
-                : [reportData.webBuildError ?? reportData.analyzeOutput.slice(-800) ?? "remote analyze failed"]
+                : [fallbackErrorDetail]
               ).join("\n"),
               llmCaller: deps?.llmCaller,
             });
