@@ -1,9 +1,34 @@
+import { createHash, timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { checkSupabaseRateLimitBucket } from "@/lib/auth/rate-limit-supabase";
 import { resolveAnalyticsIngestAppId } from "@/lib/analytics/ingest-auth";
 
 export const runtime = "nodejs";
+
+const MAX_EVENT_PAST_SKEW_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_EVENT_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+function sanitizeEventTimestamp(raw: unknown): string {
+  const nowMs = Date.now();
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (
+      Number.isFinite(parsed) &&
+      parsed >= nowMs - MAX_EVENT_PAST_SKEW_MS &&
+      parsed <= nowMs + MAX_EVENT_FUTURE_SKEW_MS
+    ) {
+      return new Date(parsed).toISOString();
+    }
+  }
+  return new Date(nowMs).toISOString();
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const hashA = createHash("sha256").update(a).digest();
+  const hashB = createHash("sha256").update(b).digest();
+  return timingSafeEqual(hashA, hashB);
+}
 
 // ============================================================
 // 类型
@@ -123,13 +148,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // ---- 4. 限流（Supabase 分桶，serverless 安全）----
+    // ---- 4. 限流（按批量实际事件数 events.length 原子扣减，且启用 failClosed，M-03）----
     const withinLimit = await checkSupabaseRateLimitBucket(
       `analytics:${appId}`,
       {
         limit: RATE_LIMIT_PER_MINUTE,
         windowMs: RATE_WINDOW_MS,
         action: "analytics",
+        cost: events.length,
+        failClosed: true,
       },
     );
     if (!withinLimit) {
@@ -165,7 +192,7 @@ export async function POST(req: NextRequest) {
           user_id: e.user_id ?? null,
           session_id: e.session_id ?? null,
           device_info: e.device_info ?? {},
-          created_at: e.timestamp ?? new Date().toISOString(),
+          created_at: sanitizeEventTimestamp(e.timestamp),
         }));
 
       rejected += batch.length - validBatch.length;
@@ -227,7 +254,7 @@ export async function GET(req: NextRequest) {
     const adminKey = req.headers.get("x-analytics-key")?.trim();
     const expectedKey = process.env.ANALYTICS_API_KEY?.trim();
 
-    if (!adminKey || !expectedKey || adminKey !== expectedKey) {
+    if (!adminKey || !expectedKey || !constantTimeEquals(adminKey, expectedKey)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 

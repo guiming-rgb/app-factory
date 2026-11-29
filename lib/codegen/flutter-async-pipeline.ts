@@ -8,7 +8,7 @@ import type { AppSpec } from "@/lib/app-spec/types";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import {
   checkProjectCodegenEntitlement,
-  recordProjectCodegenUsageStrict,
+  recordCodegenRunBillingIdempotent,
   type CodegenEntitlement,
 } from "@/lib/billing/project-codegen-entitlement";
 import {
@@ -2054,20 +2054,24 @@ export async function runFlutterAsyncPipeline(input: {
         ? snap
         : await checkProjectCodegenEntitlement(projectId, 0);
 
-    await recordProjectCodegenUsageStrict(entitlement, 1);
+    const billingResult = await recordCodegenRunBillingIdempotent(
+      runId,
+      entitlement,
+      1,
+    );
     try {
       await mergeCodegenRunMetadata(runId, {
         usageRecorded: true,
         usageRecordedAt: new Date().toISOString(),
       });
     } catch (markErr) {
-      // 计费已落库；不因回写幂等标记失败而抛错触发重复扣费，由 Inngest step 记忆化兜底
+      // 计费已落库且由 DB run_id 唯一键防重入；不因回写标记失败而触发错误
       console.warn(
         `[flutter-async-pipeline] mark usageRecorded failed after billing (${runId}):`,
         markErr instanceof Error ? markErr.message : markErr
       );
     }
-    return { billed: true, alreadyRecorded: false };
+    return billingResult;
   });
 
   // =========================================================================

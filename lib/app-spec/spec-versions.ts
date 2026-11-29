@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { preserveManagedBackendState } from "@/lib/app-spec/managed-backend";
 
 /**
  * P2: Spec 历史版本管理
@@ -92,7 +93,16 @@ export async function restoreSpecVersion(
   }
   if (!data) return null;
 
-  const spec = data.spec as Record<string, unknown>;
+  const { data: currentProject } = await getSupabaseAdmin()
+    .from("projects")
+    .select("spec_override")
+    .eq("id", projectId)
+    .maybeSingle();
+
+  const spec = preserveManagedBackendState(
+    data.spec as Record<string, unknown>,
+    currentProject?.spec_override,
+  );
   const { error: updateError } = await getSupabaseAdmin()
     .from("projects")
     .update({ spec_override: spec, updated_at: new Date().toISOString() })

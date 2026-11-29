@@ -8,6 +8,7 @@ import {
   saveSpecVersion,
   getSpecVersions,
 } from "@/lib/versioning/version-service";
+import { stripManagedBackendFields } from "@/lib/app-spec/managed-backend";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 
 export const runtime = "nodejs";
@@ -107,9 +108,13 @@ export async function POST(
       );
     }
 
+    const safeSpec = stripManagedBackendFields(
+      validation.spec as Record<string, unknown>,
+    );
+
     const version = await saveSpecVersion(
       params.id,
-      validation.spec as Record<string, unknown>,
+      safeSpec,
       user?.id ?? null,
       body.changelog ?? null,
     );

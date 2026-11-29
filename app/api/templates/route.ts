@@ -18,6 +18,10 @@ export async function GET(req: NextRequest) {
 
 /** POST: 从模板创建项目 */
 export async function POST(req: NextRequest) {
+  let quotaUserId: string | null = null;
+  let quotaConsumed = false;
+  let projectCreated = false;
+
   try {
     const auth = await requireAuth();
     if (auth.error) return auth.error;
@@ -30,6 +34,8 @@ export async function POST(req: NextRequest) {
     const { tryConsumeQuota } = await import("@/lib/auth/quota");
     const quota = await tryConsumeQuota(auth.user.id, "project");
     if (!quota.ok) return NextResponse.json({ error: quota.message }, { status: 403 });
+    quotaUserId = auth.user.id;
+    quotaConsumed = true;
 
     const title = body.title || template.name;
     const { data, error } = await getSupabaseAdmin().from("projects").insert({
@@ -40,9 +46,21 @@ export async function POST(req: NextRequest) {
       owner_id: auth.user.id,
     }).select("id, title").single();
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) {
+      if (quotaConsumed && quotaUserId) {
+        const { refundQuota } = await import("@/lib/auth/quota");
+        await refundQuota(quotaUserId, "project");
+        quotaConsumed = false;
+      }
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    projectCreated = true;
     return NextResponse.json({ ok: true, project: data });
   } catch (err) {
+    if (quotaConsumed && !projectCreated && quotaUserId) {
+      const { refundQuota } = await import("@/lib/auth/quota");
+      await refundQuota(quotaUserId, "project").catch(() => undefined);
+    }
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
 }

@@ -42,6 +42,10 @@ function buildProjectTitle(idea: string) {
 }
 
 export async function POST(req: NextRequest) {
+  let quotaUserId: string | null = null;
+  let quotaConsumed = false;
+  let projectCreated = false;
+
   try {
     const body = await req.json();
     const idea = String(body.idea || "").trim();
@@ -97,6 +101,8 @@ export async function POST(req: NextRequest) {
       const { tryConsumeQuota } = await import("@/lib/auth/quota");
       const quotaResult = await tryConsumeQuota(user.id, "project");
       if (!quotaResult.ok) return NextResponse.json({ error: quotaResult.message }, { status: 403 });
+      quotaUserId = user.id;
+      quotaConsumed = true;
     }
 
     const insert: {
@@ -124,15 +130,21 @@ export async function POST(req: NextRequest) {
     if (error) {
       console.error("[POST /api/projects]", error.message);
       // 配额已经预扣，项目没建成就还回去
-      if (user) {
+      if (quotaConsumed && quotaUserId) {
         const { refundQuota } = await import("@/lib/auth/quota");
-        await refundQuota(user.id, "project");
+        await refundQuota(quotaUserId, "project");
+        quotaConsumed = false;
       }
       return NextResponse.json({ error: "创建项目失败，请稍后重试" }, { status: 500 });
     }
 
+    projectCreated = true;
     return NextResponse.json({ project: data });
   } catch (error: unknown) {
+    if (quotaConsumed && !projectCreated && quotaUserId) {
+      const { refundQuota } = await import("@/lib/auth/quota");
+      await refundQuota(quotaUserId, "project").catch(() => undefined);
+    }
     console.error("[POST /api/projects]", error);
     return NextResponse.json({ error: "创建项目失败，请稍后重试" }, { status: 500 });
   }

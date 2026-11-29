@@ -60,6 +60,12 @@ export async function recordUsage(workspaceId: string, metric: UsageMetric, amou
   }
 }
 
+function isMissingMonthlyUsageRpc(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === "42883" || error.code === "PGRST202") return true;
+  return /could not find the function|function\s+[\w."()]+\s+does not exist/i.test(error.message ?? "");
+}
+
 export async function getUsageReport(workspaceId: string, month?: string): Promise<UsageMetrics> {
   const monthKey = month ?? currentMonthKey();
   if (!MONTH_KEY_RE.test(monthKey)) {
@@ -69,6 +75,44 @@ export async function getUsageReport(workspaceId: string, month?: string): Promi
   const startDate = new Date(Date.UTC(year, m - 1, 1));
   const endDate = new Date(Date.UTC(year, m, 1));
   const supabase = getSupabaseAdmin();
+
+  // 优先走数据库 SQL SUM 聚合 RPC（单次往返、BIGINT 防溢出、不受 PostgREST 1,000 行上限影响，A-07）
+  if (typeof (supabase as { rpc?: unknown }).rpc === "function") {
+    const rpcRes = await (supabase as unknown as {
+      rpc: (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => Promise<{ data?: unknown; error?: { code?: string; message?: string } | null }>;
+    }).rpc("get_workspace_monthly_usage", {
+      p_workspace_id: workspaceId,
+      p_start: startDate.toISOString(),
+      p_end: endDate.toISOString(),
+    });
+
+    if (rpcRes?.error) {
+      if (!isMissingMonthlyUsageRpc(rpcRes.error)) {
+        console.error("[billing:usage] get_workspace_monthly_usage RPC failed:", rpcRes.error.message);
+        throw new Error(`获取用量报告失败：${rpcRes.error.message ?? "RPC 调用失败"}`);
+      }
+    } else if (rpcRes?.data) {
+      const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
+      if (
+        row &&
+        typeof row === "object" &&
+        "codegen_count" in (row as Record<string, unknown>) &&
+        "storage_bytes" in (row as Record<string, unknown>)
+      ) {
+        const rec = row as Record<string, unknown>;
+        return {
+          workspaceId,
+          month: monthKey,
+          codegenCount: Number(rec.codegen_count ?? 0),
+          storageBytes: Number(rec.storage_bytes ?? 0),
+          memberCount: Number(rec.latest_member_count ?? 1),
+        };
+      }
+    }
+  }
 
   const allRecords: Array<{ metric?: string; amount?: number }> = [];
   let offset = 0;

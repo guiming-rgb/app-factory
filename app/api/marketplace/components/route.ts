@@ -13,6 +13,7 @@ import {
   registerComponent,
 } from "@/lib/marketplace/component-registry";
 import type { MarketplaceComponentType } from "@/lib/marketplace/component-registry";
+import { validateMarketplaceFiles } from "@/lib/marketplace/validate-files";
 import type { IndustryCategory } from "@/lib/flutter-codegen/emit-industry";
 
 export const runtime = "nodejs";
@@ -120,11 +121,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (files && !Array.isArray(files)) {
-      return NextResponse.json(
-        { error: "files 必须是数组" },
-        { status: 400 },
-      );
+    let validatedFiles: Array<{ path: string; content: string }> = [];
+    if (files !== undefined) {
+      const fileCheck = validateMarketplaceFiles(files);
+      if (!fileCheck.ok) {
+        return NextResponse.json(
+          { error: fileCheck.error },
+          { status: 400 },
+        );
+      }
+      validatedFiles = fileCheck.files;
     }
 
     // Build the component payload
@@ -137,7 +143,7 @@ export async function POST(req: NextRequest) {
       author: user?.user_metadata?.name || user?.email || "匿名",
       description: (description as string)?.trim() ?? "",
       tags: Array.isArray(tags) ? tags.map(String) : [],
-      files: Array.isArray(files) ? files : [],
+      files: validatedFiles,
       previewImage: (previewImage as string) || undefined,
     });
 

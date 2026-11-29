@@ -16,6 +16,7 @@ import {
   updateComponent,
   deleteComponent,
 } from "@/lib/marketplace/component-registry";
+import { validateMarketplaceFiles } from "@/lib/marketplace/validate-files";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -113,10 +114,11 @@ export async function PUT(
     if (description !== undefined) updates.description = String(description).trim() || null;
     if (tags !== undefined) updates.tags = Array.isArray(tags) ? tags.map(String) : [];
     if (files !== undefined) {
-      if (!Array.isArray(files)) {
-        return NextResponse.json({ error: "files 必须是数组" }, { status: 400 });
+      const fileCheck = validateMarketplaceFiles(files);
+      if (!fileCheck.ok) {
+        return NextResponse.json({ error: fileCheck.error }, { status: 400 });
       }
-      updates.files = files;
+      updates.files = fileCheck.files;
     }
     if (previewImage !== undefined) {
       updates.previewImage = previewImage ? String(previewImage) : null;

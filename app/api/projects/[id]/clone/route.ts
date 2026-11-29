@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { stripManagedBackendFields } from "@/lib/app-spec/managed-backend";
 import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
@@ -42,11 +43,11 @@ export async function POST(
 
     const supabase = getSupabaseAdmin();
 
-    // 创建新项目
+    // 创建新项目（剥离原项目的托管后端凭据/projectRef，杜绝克隆项目指向原库）
     const { data: cloned, error } = await supabase.from("projects").insert({
       title: newTitle,
       idea: access.project.idea,
-      spec_override: access.project.spec_override,
+      spec_override: stripManagedBackendFields(access.project.spec_override),
       owner_id: targetOwnerId,
       status: "pending",
     }).select("id, title").single();

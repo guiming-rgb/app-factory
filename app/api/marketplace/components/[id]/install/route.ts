@@ -5,6 +5,8 @@
  * file listing so the caller (codegen pipeline) can integrate it.
  */
 import { NextRequest, NextResponse } from "next/server";
+import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
+import { isAuthEnabled } from "@/lib/auth-config";
 import {
   getComponent,
   incrementDownloads,
@@ -18,6 +20,13 @@ export async function POST(
   { params }: { params: { id: string } },
 ) {
   try {
+    if (isAuthEnabled()) {
+      const user = await getApiUser();
+      if (!user) {
+        return unauthorizedResponse();
+      }
+    }
+
     const component = await getComponent(params.id);
     if (!component) {
       return NextResponse.json({ error: "组件不存在或未审核" }, { status: 404 });

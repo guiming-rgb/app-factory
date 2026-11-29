@@ -50,7 +50,8 @@ export async function getUserQuota(userId: string): Promise<QuotaInfo> {
       codegen_limit: config.codegen,
       storage_limit_mb: config.storage,
     });
-    if (insertError) {
+    // 并发首次初始化触发 23505 唯一冲突时直接重查已有行，不再报错中断（H-13）
+    if (insertError && (insertError as { code?: string }).code !== "23505") {
       console.error("[quota] 创建 user_quotas 失败:", insertError.message);
       throw new Error(`创建用户配额失败: ${insertError.message}`);
     }
@@ -70,18 +71,27 @@ export async function getUserQuota(userId: string): Promise<QuotaInfo> {
   const quota = data as Record<string, unknown>;
   const tier = (quota.tier as string) ?? "free";
   const config = TIER_CONFIGS[tier as keyof typeof TIER_CONFIGS] ?? TIER_CONFIGS.free;
+  const projectsLimit =
+    typeof quota.projects_limit === "number" && Number.isFinite(quota.projects_limit)
+      ? quota.projects_limit
+      : config.projects;
+  const codegenLimit =
+    typeof quota.codegen_limit === "number" && Number.isFinite(quota.codegen_limit)
+      ? quota.codegen_limit
+      : config.codegen;
   const projectsUsed = (quota?.projects_used as number) ?? 0;
   const codegenUsed = (quota?.codegen_used as number) ?? 0;
 
   return {
     tier: tier as QuotaInfo["tier"],
-    projectsLimit: config.projects,
+    projectsLimit,
     projectsUsed,
-    codegenLimit: config.codegen,
+    codegenLimit,
     codegenUsed,
     resetDate: (quota?.reset_date as string) ?? "",
-    canCreateProject: projectsUsed < config.projects || tier !== "free",
-    canRunCodegen: codegenUsed < config.codegen || tier !== "free",
+    // 全档位均按真实配额上限封顶，仅限额为负数（如 -1）时视为不限（H-13）
+    canCreateProject: projectsLimit < 0 || projectsUsed < projectsLimit,
+    canRunCodegen: codegenLimit < 0 || codegenUsed < codegenLimit,
   };
 }
 
@@ -100,6 +110,12 @@ export async function incrementUsage(userId: string, type: "project" | "codegen"
   }
 }
 
+function isMissingQuotaRpc(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === "42883" || error.code === "PGRST202") return true;
+  return /could not find the function|function\s+[\w."()]+\s+does not exist/i.test(error.message ?? "");
+}
+
 /** ✅ 原子检查并递增配额，返回是否允许（取代 checkQuota + incrementUsage 两步模式） */
 export async function tryConsumeQuota(
   userId: string,
@@ -110,9 +126,13 @@ export async function tryConsumeQuota(
     const rpcName = type === "project" ? "try_increment_projects_used" : "try_increment_codegen_used";
     const { data: allowed, error } = await supabase.rpc(rpcName, { uid: userId });
     if (error) {
-      // RPC 不存在时降级到旧的 check + increment 模式
-      console.warn(`[quota] ${rpcName} RPC 不可用，降级检查:`, error.message);
-      return await checkQuotaLegacy(userId, type);
+      // 仅在原子 RPC 尚未部署时降级到旧模式；真实 DB 故障一律 Fail-Closed 拒绝
+      if (isMissingQuotaRpc(error)) {
+        console.warn(`[quota] ${rpcName} RPC 不可用，降级检查:`, error.message);
+        return await checkQuotaLegacy(userId, type);
+      }
+      console.error(`[quota] ${rpcName} RPC 失败:`, error.message);
+      return { ok: false, message: "配额校验服务暂时不可用，请稍后重试。" };
     }
     if (!allowed) {
       // 按实际档位和用量提示，不再写死免费版的数字
@@ -126,8 +146,8 @@ export async function tryConsumeQuota(
     }
     return { ok: true };
   } catch (err) {
-    console.warn("[quota] tryConsumeQuota 异常，降级检查:", err);
-    return await checkQuotaLegacy(userId, type);
+    console.error("[quota] tryConsumeQuota 异常:", err);
+    return { ok: false, message: "配额校验服务暂时不可用，请稍后重试。" };
   }
 }
 
@@ -141,28 +161,26 @@ export async function refundQuota(userId: string, type: "project" | "codegen"): 
 /** 旧版两步检查（RPC 不可用时的降级方案，存在 TOCTOU 窗口） */
 async function checkQuotaLegacy(userId: string, type: "project" | "codegen"): Promise<{ ok: boolean; message?: string }> {
   const quota = await getUserQuota(userId);
+  const upgrade = quota.tier === "free" ? "升级 Pro 解锁更多。" : "";
   if (type === "project" && !quota.canCreateProject) {
-    return { ok: false, message: `免费版项目配额已用完（${quota.projectsUsed}/${quota.projectsLimit}）。升级 Pro 解锁 50 个项目。` };
+    return { ok: false, message: `项目配额已用完（${quota.projectsUsed}/${quota.projectsLimit}）。${upgrade}` };
   }
   if (type === "codegen" && !quota.canRunCodegen) {
-    return { ok: false, message: `免费版代码生成配额已用完（${quota.codegenUsed}/${quota.codegenLimit}）。升级 Pro 解锁 500 次。` };
+    return { ok: false, message: `代码生成配额已用完（${quota.codegenUsed}/${quota.codegenLimit}）。${upgrade}` };
   }
-  // 降级模式仍使用旧的 increment
-  if (type === "project") {
-    await getSupabaseAdmin().rpc("increment_projects_used", { uid: userId });
-  } else {
-    await getSupabaseAdmin().rpc("increment_codegen_used", { uid: userId });
-  }
+  // 降级模式仍使用旧的 increment，且检查错误
+  await incrementUsage(userId, type);
   return { ok: true };
 }
 
 export async function checkQuota(userId: string, type: "project" | "codegen"): Promise<{ ok: boolean; message?: string }> {
   const quota = await getUserQuota(userId);
+  const upgrade = quota.tier === "free" ? "升级 Pro 解锁更多。" : "";
   if (type === "project" && !quota.canCreateProject) {
-    return { ok: false, message: `免费版项目配额已用完（${quota.projectsUsed}/${quota.projectsLimit}）。升级 Pro 解锁 50 个项目。` };
+    return { ok: false, message: `项目配额已用完（${quota.projectsUsed}/${quota.projectsLimit}）。${upgrade}` };
   }
   if (type === "codegen" && !quota.canRunCodegen) {
-    return { ok: false, message: `免费版代码生成配额已用完（${quota.codegenUsed}/${quota.codegenLimit}）。升级 Pro 解锁 500 次。` };
+    return { ok: false, message: `代码生成配额已用完（${quota.codegenUsed}/${quota.codegenLimit}）。${upgrade}` };
   }
   return { ok: true };
 }

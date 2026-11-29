@@ -14,20 +14,25 @@ type BucketOptions = {
   limit?: number;
   windowMs?: number;
   action?: string;
-  /** 限流查询出错时拒绝（昂贵接口用）；默认放行，免得数据库抖动把整站挡住 */
+  /** 本次请求消耗的配额权重（如批量上报 events.length），默认 1（M-03） */
+  cost?: number;
+  /** 限流查询出错时拒绝（昂贵/批量写入接口必开）；默认放行，免得数据库抖动把整站挡住 */
   failClosed?: boolean;
 };
 
 let missingWarned = false;
 
-function isMissingFunction(message: string): boolean {
-  return /could not find the function|function .*does not exist|schema cache/i.test(message);
+/** 精确判定缺函数错误码（42883/PGRST202 或确切函数不存在文案），移除宽泛 schema cache 误放行（H-06） */
+function isMissingFunction(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === "42883" || error.code === "PGRST202") return true;
+  const message = error.message ?? "";
+  return /could not find the function|function\s+[\w."()]+\s+does not exist/i.test(message);
 }
 
 /**
  * 记一次访问并判断是否超限。计数在数据库里原子自增（rate_limit_hit），
- * 并发请求不会都读到旧值；以前先 count 再不等待地 insert，而且 action 不在
- * api_rate_limit_events 的允许值里，全局 API 和埋点的计数一条都没写进去过
+ * 支持按批量 cost 原子扣减；failClosed: true 时即便函数未部署或查询异常也一律拒绝。
  */
 export async function checkSupabaseRateLimitBucket(
   bucketKey: string,
@@ -36,21 +41,27 @@ export async function checkSupabaseRateLimitBucket(
   const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
   const limit = options.limit ?? DEFAULT_API_LIMIT;
   const action = options.action ?? "api";
+  const cost = Math.max(1, Math.floor(options.cost ?? 1));
 
   try {
-    const { data, error } = await getSupabaseAdmin().rpc("rate_limit_hit", {
+    const rpcParams: Record<string, unknown> = {
       p_bucket: bucketKey,
       p_action: action,
       p_window_seconds: Math.max(1, Math.round(windowMs / 1000)),
       p_limit: limit,
-    });
+    };
+    if (options.cost !== undefined) {
+      rpcParams.p_cost = cost;
+    }
+
+    const { data, error } = await getSupabaseAdmin().rpc("rate_limit_hit", rpcParams);
     if (error) {
-      if (isMissingFunction(error.message)) {
+      if (isMissingFunction(error)) {
         if (!missingWarned) {
           missingWarned = true;
-          console.warn("[rate-limit] 限流函数未部署，暂不限流：请执行 supabase/migrations/20261110_audit_security.sql");
+          console.warn("[rate-limit] 限流函数未部署：请执行 supabase/migrations/20261128_audit_hardening_s2.sql");
         }
-        return true;
+        return !options.failClosed;
       }
       console.warn("[rate-limit] 限流查询失败：", error.message);
       return !options.failClosed;

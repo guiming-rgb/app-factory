@@ -64,8 +64,15 @@ describe("代码生成额度", () => {
     expect((await checkProjectCodegenEntitlement("p1", 3)).allowed).toBe(false);
   });
 
-  it("付费用户不受免费额度限制", async () => {
-    mocks.getUserQuota.mockResolvedValue({ tier: "pro", codegenUsed: 900, codegenLimit: 500 });
+  it("付费用户按各自档位配额上限封顶（仅 -1 显式不限），禁止无限透支", async () => {
+    // Pro 用户突破免费版 10 次上限后，在 500 次档位内正常放行
+    mocks.getUserQuota.mockResolvedValue({ tier: "pro", codegenUsed: 50, codegenLimit: 500 });
+    expect((await checkProjectCodegenEntitlement("p1")).allowed).toBe(true);
+    // 达到 Pro 上限 500 次后必须拦截，杜绝 tier !== 'free' 无限透支（H-13，用户拍板升级）
+    mocks.getUserQuota.mockResolvedValue({ tier: "pro", codegenUsed: 500, codegenLimit: 500 });
+    expect((await checkProjectCodegenEntitlement("p1")).allowed).toBe(false);
+    // 显式配置 -1 无限额度时放行
+    mocks.getUserQuota.mockResolvedValue({ tier: "enterprise", codegenUsed: 900, codegenLimit: -1 });
     expect((await checkProjectCodegenEntitlement("p1")).allowed).toBe(true);
   });
 

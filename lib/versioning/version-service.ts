@@ -9,6 +9,7 @@
  *   codegen_versions— records of generated platform artifacts
  */
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { preserveManagedBackendState } from "@/lib/app-spec/managed-backend";
 import type { AppSpec } from "@/lib/app-spec/types";
 
 // ─── Types ────────────────────────────────────────────────────────────────
@@ -240,14 +241,24 @@ export async function restoreVersion(
     throw new Error("版本不属于当前项目");
   }
 
-  const spec = oldVersion.spec as AppSpec;
+  const { data: currentProject } = await supabase
+    .from("projects")
+    .select("spec_override")
+    .eq("id", projectId)
+    .maybeSingle();
+
+  const restoredSpec = preserveManagedBackendState(
+    oldVersion.spec,
+    currentProject?.spec_override,
+  );
+  const spec = restoredSpec as AppSpec;
 
   // 2. 先改项目（真正生效的 spec），再记历史：以前先插版本再改项目，第二步失败时历史显示已还原、
   //    项目其实没变，重试还会再插一条
   const { error: updateError } = await supabase
     .from("projects")
     .update({
-      spec_override: oldVersion.spec,
+      spec_override: restoredSpec,
       updated_at: new Date().toISOString(),
     })
     .eq("id", projectId);
@@ -259,7 +270,7 @@ export async function restoreVersion(
   // 3. Save the restored spec as a new version
   const changelog = `从 v${oldVersion.versionNumber} 还原`;
   try {
-    await saveSpecVersion(projectId, oldVersion.spec, userId, changelog);
+    await saveSpecVersion(projectId, restoredSpec, userId, changelog);
   } catch (versionError) {
     throw new Error(`已还原，但版本历史没记上：${versionError instanceof Error ? versionError.message : String(versionError)}`);
   }

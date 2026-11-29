@@ -123,8 +123,11 @@ export async function checkProjectCodegenEntitlement(
     countActiveCodegenRunsForScope(null, ownerId),
   ]);
   const effectiveUsed = quota.codegenUsed + activeRuns;
+  // 全档位均按各自上限封顶，仅限额 < 0（如 -1）时不限（H-13，用户已拍板）
   const allowed =
-    quota.tier !== "free" || effectiveUsed + requestedRuns <= quota.codegenLimit;
+    quota.codegenLimit < 0 || effectiveUsed + requestedRuns <= quota.codegenLimit;
+  const tierPrefix = quota.tier === "free" ? "免费版" : `${quota.tier} 档`;
+  const upgradeHint = quota.tier === "free" ? "升级 Pro 解锁更多。" : "";
   return {
     allowed,
     workspaceId: null,
@@ -132,8 +135,77 @@ export async function checkProjectCodegenEntitlement(
     activeRuns,
     reason: allowed
       ? undefined
-      : `免费版代码生成配额已用完（已用 ${quota.codegenUsed}${activeRuns > 0 ? ` + 进行中 ${activeRuns}` : ""}/${quota.codegenLimit}）。升级 Pro 解锁更多。`,
+      : `${tierPrefix}代码生成配额已用完（已用 ${quota.codegenUsed}${activeRuns > 0 ? ` + 进行中 ${activeRuns}` : ""}/${quota.codegenLimit}）。${upgradeHint}`,
   };
+}
+
+function isMissingBillingLedgerRpc(
+  error: { code?: string; message?: string } | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (error.code === "42883" || error.code === "PGRST202") return true;
+  return /could not find the function|function\s+[\w."()]+\s+does not exist/i.test(
+    error.message ?? "",
+  );
+}
+
+/**
+ * 数据库级按 run_id 唯一键防重入的原子计费（H-12）：
+ * - 同一个 runId 无论被同步重试、Inngest 重放还是并发调用多少次，账本最多落账 1 次；
+ * - 若数据库尚未部署 record_codegen_run_billing RPC（42883/PGRST202），优雅回退到 recordProjectCodegenUsageStrict。
+ */
+export async function recordCodegenRunBillingIdempotent(
+  runId: string,
+  entitlement: Pick<CodegenEntitlement, "workspaceId" | "ownerId">,
+  amount = 1,
+): Promise<{ billed: boolean; alreadyRecorded: boolean }> {
+  if (amount <= 0) return { billed: false, alreadyRecorded: false };
+  if (!entitlement.workspaceId && !entitlement.ownerId) {
+    return { billed: false, alreadyRecorded: false };
+  }
+
+  const normalizedRunId = runId.trim();
+  const supabase = getSupabaseAdmin();
+  if (normalizedRunId && typeof (supabase as { rpc?: unknown }).rpc === "function") {
+    const rpcRes = await (supabase as unknown as {
+      rpc: (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => Promise<{ data?: unknown; error?: { code?: string; message?: string } | null }>;
+    }).rpc("record_codegen_run_billing", {
+      p_run_id: normalizedRunId,
+      p_workspace_id: entitlement.workspaceId,
+      p_owner_id: entitlement.ownerId,
+      p_amount: amount,
+    });
+
+    if (rpcRes?.error) {
+      if (!isMissingBillingLedgerRpc(rpcRes.error)) {
+        throw new Error(
+          `原子记录代码生成用量失败(${normalizedRunId})：${rpcRes.error.message ?? "RPC 错误"}`,
+        );
+      }
+    } else if (rpcRes?.data) {
+      const row = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
+      if (
+        row &&
+        typeof row === "object" &&
+        typeof (row as Record<string, unknown>).billed === "boolean"
+      ) {
+        const rec = row as { billed: boolean; already_recorded?: unknown };
+        return {
+          billed: rec.billed,
+          alreadyRecorded:
+            typeof rec.already_recorded === "boolean"
+              ? rec.already_recorded
+              : !rec.billed,
+        };
+      }
+    }
+  }
+
+  await recordProjectCodegenUsageStrict(entitlement, amount);
+  return { billed: true, alreadyRecorded: false };
 }
 
 /** 严格记账（不吞错）：供可重试的 Inngest 终态记账子步调用，DB 抖动时抛错触发重试 */
@@ -156,10 +228,20 @@ export async function recordProjectCodegenUsageStrict(
 export async function recordProjectCodegenUsage(
   entitlement: Pick<CodegenEntitlement, "workspaceId" | "ownerId">,
   amount = 1,
+  runIds?: string[],
 ): Promise<void> {
   if (amount <= 0) return;
   // 同步 HTTP 路由生成已经做完了：记账失败只记日志，不能让成功的生成返回 500、用户重试又生成一次
   try {
+    const validRunIds = Array.isArray(runIds)
+      ? [...new Set(runIds.map((r) => r.trim()).filter(Boolean))]
+      : [];
+    if (validRunIds.length > 0) {
+      for (const runId of validRunIds) {
+        await recordCodegenRunBillingIdempotent(runId, entitlement, 1);
+      }
+      return;
+    }
     await recordProjectCodegenUsageStrict(entitlement, amount);
   } catch (error) {
     console.warn("[codegen] 记录生成用量失败：", error instanceof Error ? error.message : String(error));
@@ -184,7 +266,7 @@ export async function withCodegenEntitlement<T>(
   const entitlement = await requireCodegenEntitlement(projectId);
   const result = await run();
   const maybeRun = result as
-    | { executionClaimed?: unknown; status?: unknown }
+    | { id?: unknown; executionClaimed?: unknown; status?: unknown }
     | null
     | undefined;
   const shouldBill =
@@ -194,7 +276,11 @@ export async function withCodegenEntitlement<T>(
       maybeRun.status !== "running" &&
       maybeRun.status !== "failed");
   if (shouldBill) {
-    await recordProjectCodegenUsage(entitlement);
+    const runId =
+      typeof maybeRun?.id === "string" && maybeRun.id.trim().length > 0
+        ? [maybeRun.id.trim()]
+        : undefined;
+    await recordProjectCodegenUsage(entitlement, 1, runId);
   }
   return result;
 }

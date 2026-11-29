@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
+import { preserveManagedBackendState } from "@/lib/app-spec/managed-backend";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { assessSpecQuality } from "@/lib/app-spec/spec-quality";
 import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
@@ -64,7 +65,8 @@ export async function PUT(
 
     const access = await fetchProjectWithAccess<{
       id: string;
-    }>(projectId, "id");
+      spec_override?: unknown;
+    }>(projectId, "id, spec_override");
     if (!access.ok) {
       return access.response;
     }
@@ -95,10 +97,16 @@ export async function PUT(
       );
     }
 
+    // 强制剥离客户端传入的托管后端凭据/projectRef，并保留服务端已落库的受保护绑定（A-06）
+    const safeSpec = preserveManagedBackendState(
+      validation.spec,
+      access.project.spec_override,
+    );
+
     const { error } = await getSupabaseAdmin()
       .from("projects")
       .update({
-        spec_override: validation.spec,
+        spec_override: safeSpec,
         updated_at: new Date().toISOString()
       })
       .eq("id", projectId);
@@ -114,7 +122,7 @@ export async function PUT(
     let versionWarning: string | undefined;
     try {
       const { saveSpecVersion } = await import("@/lib/app-spec/spec-versions");
-      await saveSpecVersion(projectId, validation.spec as Record<string, unknown>);
+      await saveSpecVersion(projectId, safeSpec as Record<string, unknown>);
     } catch (versionErr) {
       console.warn("[spec/route] version save failed:", versionErr);
       versionWarning = `Spec 已保存，但版本历史没记上：${versionErr instanceof Error ? versionErr.message : String(versionErr)}`;
@@ -123,7 +131,7 @@ export async function PUT(
     return NextResponse.json({
       ok: true,
       ...(versionWarning ? { versionWarning } : {}),
-      spec: validation.spec,
+      spec: safeSpec,
       source: "user-edited"
     });
   } catch (err: unknown) {

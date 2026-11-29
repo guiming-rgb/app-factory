@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
+import { isValidSupabaseProjectRef } from "@/lib/app-spec/managed-backend";
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createSupabaseProject, finishSupabaseProject, runProjectDDL } from "@/lib/supabase/provision";
@@ -59,6 +60,13 @@ export async function POST(
         : {};
     const state = backend as BackendState;
 
+    if (state.projectRef && !isValidSupabaseProjectRef(state.projectRef)) {
+      return NextResponse.json(
+        { error: "非法托管后端项目标识（projectRef）" },
+        { status: 400 },
+      );
+    }
+
     if (state.provisionStatus === "ready" && state.projectRef && state.url && state.anonKey) {
       return NextResponse.json({
         ok: true,
@@ -69,12 +77,14 @@ export async function POST(
       });
     }
 
-    if (!(await claimProvision(projectId))) {
+    const lockClaim = await claimProvision(projectId);
+    if (!lockClaim) {
       return NextResponse.json(
         { error: "后端正在部署中，请稍候再刷新查看" },
         { status: 409 },
       );
     }
+    const lockToken = typeof lockClaim === "string" ? lockClaim : undefined;
 
     /** 每一步之后都把进度写回项目，中途失败、进程被杀，重试也不会再建一个云项目 */
     const persist = async (values: BackendState) => {
@@ -141,7 +151,7 @@ export async function POST(
           : "独立后端已创建，但 DDL 未全部执行，请查看 errors 后重试（重试只重跑 DDL，不会新建云项目）。",
       });
     } finally {
-      await releaseProvision(projectId);
+      await releaseProvision(projectId, lockToken);
     }
   } catch (err) {
     console.error("[POST /api/projects/[id]/provision]", err);

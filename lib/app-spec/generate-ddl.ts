@@ -161,6 +161,27 @@ const NICKNAME_RLS = [
   `create policy "用户可修改自己的昵称" on nicknames for update using (auth.uid() = id) with check (auth.uid() = id);`
 ];
 
+/** 剥离换行与控制字符（含 Unicode 行分隔符），阻断 SQL 单行注释逃逸注入（A-06） */
+export function sanitizeSqlCommentLine(value: unknown): string {
+  return String(value ?? "")
+    .replace(/[\r\n\0\u2028\u2029\x01-\x1f\x7f]+/g, " ")
+    .trim()
+    .slice(0, 200);
+}
+
+const SAFE_SQL_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+function assertSafeSqlIdentifier(value: string, label: string): string {
+  if (!SAFE_SQL_IDENTIFIER_RE.test(value)) {
+    throw new Error(`非法 SQL 标识符（${label}）：${sanitizeSqlCommentLine(value)}`);
+  }
+  return value;
+}
+
+function sanitizePolicyLabel(value: unknown): string {
+  return sanitizeSqlCommentLine(value).replace(/["'\\;]/g, "");
+}
+
 /** 迁移要能重跑：重新生成 App 后，新增的表才建得出来 */
 function repeatable(block: string): string {
   const match = block.match(/^create policy ("[^"]+") on (\S+)/);
@@ -200,14 +221,14 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
   const hasChat = (spec.screens ?? []).some((s) => s.type === "chat");
 
   for (const entity of entities) {
-    const tableName = entityTableName(entity);
+    const tableName = assertSafeSqlIdentifier(entityTableName(entity), "tableName");
     tableNames.push(tableName);
 
     const fieldNames = new Set(entity.fields.map((field) => field.name));
     const existingOwnerField = entity.fields.find(
       (field) => field.name === "owner_id" || field.name === "user_id"
     );
-    const userField = existingOwnerField?.name ?? "owner_id";
+    const userField = assertSafeSqlIdentifier(existingOwnerField?.name ?? "owner_id", "userField");
 
     // 所有业务表都归属当前认证用户；已有系统字段时不重复生成。
     const allFields = [...entity.fields];
@@ -221,12 +242,18 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
       allFields.push({ name: "updated_at", type: "datetime" });
     }
 
+    for (const f of allFields) {
+      assertSafeSqlIdentifier(f.name, `${tableName}.field`);
+    }
+
     const catalog = entity.catalog === true;
     if (catalog) catalogTables.push(tableName);
     const columns = allFields.map((f) => `  ${columnDef(f, catalog)}`).join(",\n");
+    const safeEntityComment = sanitizeSqlCommentLine(entity.name);
+    const safePolicyEntity = sanitizePolicyLabel(entity.name);
 
     const createTable = [
-      `-- ${entity.name}`,
+      `-- ${safeEntityComment}`,
       `create table if not exists ${tableName} (`,
       columns,
       ");"
@@ -243,8 +270,11 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
         const targetEntity = entities.find(
           (e) => e.name.toLowerCase() === rel.target.toLowerCase()
         );
-        const targetTable = targetEntity ? entityTableName(targetEntity) : rel.target + "s";
-        const fkColumn = `${rel.target}_id`;
+        const targetTable = assertSafeSqlIdentifier(
+          targetEntity ? entityTableName(targetEntity) : rel.target + "s",
+          "relation.targetTable"
+        );
+        const fkColumn = assertSafeSqlIdentifier(`${rel.target}_id`, "relation.fkColumn");
         foreignKeyBlocks.push(
           `alter table ${tableName} add column if not exists ${fkColumn} uuid references ${targetTable}(id);`
         );
@@ -257,20 +287,20 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     // 公开数据所有用户可读；目录数据用户只读，由运营方用后台维护
     rlsBlocks.push(
       entity.public || catalog
-        ? `create policy "所有用户可查看${entity.name}" on ${tableName} for select using (true);`
-        : `create policy "用户可查看自己的${entity.name}" on ${tableName} for select using (auth.uid() = ${userField});`
+        ? `create policy "所有用户可查看${safePolicyEntity}" on ${tableName} for select using (true);`
+        : `create policy "用户可查看自己的${safePolicyEntity}" on ${tableName} for select using (auth.uid() = ${userField});`
     );
     // 流水只能由触发器或服务端回调写，用户没有写、改、删的策略
     const ledger = entity.ledger === true;
     if (!catalog && !ledger) {
       rlsBlocks.push(
-        `create policy "用户可插入自己的${entity.name}" on ${tableName} for insert with check (auth.uid() = ${userField});`
+        `create policy "用户可插入自己的${safePolicyEntity}" on ${tableName} for insert with check (auth.uid() = ${userField});`
       );
       rlsBlocks.push(
-        `create policy "用户可更新自己的${entity.name}" on ${tableName} for update using (auth.uid() = ${userField}) with check (auth.uid() = ${userField});`
+        `create policy "用户可更新自己的${safePolicyEntity}" on ${tableName} for update using (auth.uid() = ${userField}) with check (auth.uid() = ${userField});`
       );
       rlsBlocks.push(
-        `create policy "用户可删除自己的${entity.name}" on ${tableName} for delete using (auth.uid() = ${userField});`
+        `create policy "用户可删除自己的${safePolicyEntity}" on ${tableName} for delete using (auth.uid() = ${userField});`
       );
     }
 
@@ -403,7 +433,7 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     "-- ======================================",
     `-- App 生产工厂 — 后端 DDL`,
     `-- 生成时间: ${new Date().toISOString()}`,
-    `-- 应用名称: ${spec.displayName}`,
+    `-- 应用名称: ${sanitizeSqlCommentLine(spec.displayName)}`,
     "-- ======================================",
     "",
     createTables,

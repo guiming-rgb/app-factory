@@ -176,18 +176,22 @@ export async function POST(req: NextRequest) {
       })
     );
 
-    // ✅ 返回每个 target 的详细结果，并仅对实际新建且成功完成的 run 记账
+    // ✅ 返回每个 target 的详细结果，并仅对实际新建且成功完成的 run 按 runId 幂等记账
     const succeeded: string[] = [];
     const failed: { target: string; error: string }[] = [];
     let billableRuns = 0;
+    const billableRunIds: string[] = [];
 
     targets.forEach((target, i) => {
       const result = results[i]!;
       if (result.status === "fulfilled") {
         succeeded.push(target);
-        const run = result.value as { executionClaimed?: boolean; status?: string };
+        const run = result.value as { id?: unknown; executionClaimed?: boolean; status?: string };
         if (run.executionClaimed !== false && run.status === "completed") {
           billableRuns += 1;
+          if (typeof run.id === "string" && run.id.trim().length > 0) {
+            billableRunIds.push(run.id.trim());
+          }
         }
       } else {
         failed.push({
@@ -201,7 +205,11 @@ export async function POST(req: NextRequest) {
     });
 
     if (entitlement && billableRuns > 0) {
-      await recordProjectCodegenUsage(entitlement, billableRuns);
+      await recordProjectCodegenUsage(
+        entitlement,
+        billableRuns,
+        billableRunIds.length === billableRuns ? billableRunIds : undefined,
+      );
     }
 
     return NextResponse.json({

@@ -48,6 +48,8 @@ export function validateAppSpecSemantics(spec: AppSpec): string[] {
 
   if (!spec.displayName?.trim()) {
     errors.push("displayName 不能为空");
+  } else if (/[\r\n\0\u2028\u2029]/.test(spec.displayName)) {
+    errors.push("displayName 不能包含换行符或控制字符");
   }
 
   if (!Array.isArray(spec.screens) || spec.screens.length === 0) {

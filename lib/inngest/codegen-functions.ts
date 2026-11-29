@@ -169,6 +169,50 @@ function createCodegenFunction(cfg: (typeof SYNC_EXECUTOR_CODECONFIG)[number]) {
         return executor.execute({ projectId, runId, userId });
       });
 
+      // 异步微信/鸿蒙完成后按 runId 幂等记账，消除与 Flutter 异步流水线的计费割裂（H-12）
+      await step.run("record-billing-once", async () => {
+        const { getCodegenRun } = await import("@/lib/codegen/runs");
+        const run = await getCodegenRun(runId);
+        if (!run || run.status !== "completed") {
+          return { billed: false, skipped: true };
+        }
+        const meta = (run.metadata ?? {}) as Record<string, unknown>;
+        if (meta.usageRecorded === true) {
+          return { billed: false, alreadyRecorded: true };
+        }
+        const {
+          checkProjectCodegenEntitlement,
+          recordCodegenRunBillingIdempotent,
+        } = await import("@/lib/billing/project-codegen-entitlement");
+        const snap = meta.billingEntitlement as
+          | { workspaceId: string | null; ownerId: string | null }
+          | undefined;
+        const entitlement =
+          snap && ("workspaceId" in snap || "ownerId" in snap)
+            ? snap
+            : await checkProjectCodegenEntitlement(projectId, 0);
+        const billingResult = await recordCodegenRunBillingIdempotent(
+          runId,
+          entitlement,
+          1,
+        );
+        try {
+          const { mergeCodegenRunMetadata } = await import(
+            "@/lib/codegen/merge-run-metadata"
+          );
+          await mergeCodegenRunMetadata(runId, {
+            usageRecorded: true,
+            usageRecordedAt: new Date().toISOString(),
+          });
+        } catch (markErr) {
+          console.warn(
+            `[codegen-functions:${cfg.target}] mark usageRecorded failed (${runId}):`,
+            markErr instanceof Error ? markErr.message : markErr,
+          );
+        }
+        return billingResult;
+      });
+
       return { ...(result as Record<string, unknown>), projectId };
     },
   );
@@ -273,10 +317,41 @@ export const cleanupArtifactsDaily = inngest.createFunction(
   },
 );
 
+/** 每日执行一次到期的月度代码生成配额重置与过期工作区邀请清理（H-13，铁律 16 调度闭环） */
+export const resetMonthlyQuotasDaily = inngest.createFunction(
+  {
+    id: "reset-monthly-quotas-daily",
+    name: "Reset due monthly codegen quotas and expire stale invites",
+    retries: 1,
+    triggers: [{ cron: "TZ=America/Los_Angeles 5 0 * * *" }],
+  },
+  async ({ step }) => {
+    const quotaReset = await step.run("reset-monthly-quotas", async () => {
+      const { getSupabaseAdmin } = await import("@/lib/supabase");
+      const { error } = await getSupabaseAdmin().rpc("reset_monthly_quotas");
+      if (error) {
+        throw new Error(`reset_monthly_quotas 执行失败：${error.message}`);
+      }
+      return { ok: true };
+    });
+    const invitesExpired = await step.run("clean-expired-invites", async () => {
+      const { getSupabaseAdmin } = await import("@/lib/supabase");
+      const { data, error } = await getSupabaseAdmin().rpc("clean_expired_invites");
+      if (error) {
+        console.warn("[resetMonthlyQuotasDaily] clean_expired_invites skipped:", error.message);
+        return { cleaned: 0 };
+      }
+      return { cleaned: Number(data ?? 0) };
+    });
+    return { quotaReset, invitesExpired };
+  },
+);
+
 export const codegenInngestFunctions = [
   flutterCodegen,
   wechatCodegen,
   harmonyCodegen,
   flutterDesktopGhaPoll,
   cleanupArtifactsDaily,
+  resetMonthlyQuotasDaily,
 ];
