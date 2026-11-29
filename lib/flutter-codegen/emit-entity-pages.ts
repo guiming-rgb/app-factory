@@ -386,12 +386,16 @@ class ${className} extends StatelessWidget {
 `;
 }
 
-/** 总览页和菜单共用：不在底部 Tab 上的功能入口 */
-export function secondaryEntries(context: Context): Array<{ label: string; route: string; icon: string }> {
+/** 总览页和菜单共用：不在底部 Tab 上的功能入口（总览页调用时排除当前看板自身，防止自指按钮） */
+export function secondaryEntries(
+  context: Context,
+  excludeScreenId?: string,
+): Array<{ label: string; route: string; icon: string }> {
   const { spec } = context;
   const tabIds = new Set(resolveTabScreens(spec).map((s) => s.id));
   return spec.screens
     .filter((s) => !tabIds.has(s.id))
+    .filter((s) => !excludeScreenId || s.id !== excludeScreenId)
     .filter((s) => !["detail", "tabRoot", "placeholder"].includes(s.type))
     .filter((s) => !(context.cart && s.type === "payment"))
     .filter((s) => {
@@ -406,8 +410,12 @@ export function secondaryEntries(context: Context): Array<{ label: string; route
     }));
 }
 
-function entryLiterals(context: Context, indent: string): string {
-  return secondaryEntries(context)
+function entryLiterals(
+  context: Context,
+  indent: string,
+  excludeScreenId?: string,
+): string {
+  return secondaryEntries(context, excludeScreenId)
     .map((e) => `${indent}DashboardEntry(${dartString(e.label)}, ${dartString(e.route)}, ${e.icon}),`)
     .join("\n");
 }
@@ -475,7 +483,7 @@ function dashboardMetrics(context: Context, screen: AppSpecScreen): string {
 export function emitDashboardPage(screen: AppSpecScreen, context: Context): string {
   const className = flutterPageClassName(screen);
   const recent = findEntity(context, screen.entity) ?? context.entities[0];
-  const literals = entryLiterals(context, "          ");
+  const literals = entryLiterals(context, "          ", screen.id);
   return `import "package:flutter/material.dart";
 
 import "../../core/entity/entity_dashboard_view.dart";

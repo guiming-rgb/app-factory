@@ -348,10 +348,12 @@ ${actionCases}
   return list
 }
 
-export function menuEntries(): MenuEntry[] {
-  return [
+export function menuEntries(excludeRoute: string = ''): MenuEntry[] {
+  const entries: MenuEntry[] = [
 ${menu}
   ]
+  if (excludeRoute.length === 0) return entries
+  return entries.filter((item: MenuEntry): boolean => item.route !== excludeRoute)
 }
 
 export function dashboardMetrics(screenId: string): DashboardMetric[] {
@@ -485,7 +487,8 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
         return `WeatherView({ cityTable: ${quote(context.weatherCity.table)}, ${refresh} })`;
       }
       const recent = findEntity(context, screen.entity) ?? context.entities[0];
-      return `DashboardView({ metrics: dashboardMetrics(${quote(screen.id)}), entries: menuEntries(), recentTable: ${quote(recent?.table ?? "")}, ${refresh} })`;
+      const selfRoute = screenRoute(screen, context);
+      return `DashboardView({ metrics: dashboardMetrics(${quote(screen.id)}), entries: menuEntries(${quote(selfRoute)}), recentTable: ${quote(recent?.table ?? "")}, ${refresh} })`;
     }
   }
 }

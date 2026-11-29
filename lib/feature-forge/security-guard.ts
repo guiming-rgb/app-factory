@@ -11,7 +11,7 @@ import {
 } from "./types";
 
 export const MAX_FILE_BYTES = 20 * 1024;
-export const MAX_FILE_LINES = 500;
+export const MAX_FILE_LINES = 650;
 export const MAX_FEATURE_BYTES = 45 * 1024;
 
 const FEATURE_ID_RE = /^[a-z][a-z0-9_]{1,32}$/;

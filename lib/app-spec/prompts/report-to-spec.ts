@@ -14,7 +14,7 @@ export const REPORT_SPEC_SYSTEM = `你是 App 生产工厂的 App Spec 抽取器
 - targets.harmony.enabled: 默认 true（华为鸿蒙手机/平板可安装运行）；仅当报告明确不做鸿蒙时为 false
 - targets.harmony.formFactors: 必须 ["phone"] 或 ["phone","tablet"]
 - targets.wechatMiniProgram.enabled: 报告提到小程序则为 true，否则 false
-- targets.wechatMiniProgram.tabBar: 与 navigation.tabs 对齐的 screen id 数组（至少 2 个）
+- targets.wechatMiniProgram.tabBar: 与 navigation.tabs 对齐的 screen id 数组（至少 2 个；若存在 dashboard 或首页型 card_grid，必须排在 tabBar[0]）
 - targets.wechatMiniProgram.loginMethod: "wechat" | "phone" | "none"（默认 wechat）
 - targets.wechatMiniProgram.subPackages: 可为 []；若有分包则 { root, pages[], name? }
 - screens: 至少 3 个；每个必须有 id、title、type
@@ -22,7 +22,7 @@ export const REPORT_SPEC_SYSTEM = `你是 App 生产工厂的 App Spec 抽取器
 - screen.type: 按 App 特点智能选择。基础: tabRoot | list | detail | form | placeholder。扩展: dashboard(数据看板) | card_grid(卡片网格) | calendar(日历) | chart(图表) | kanban(看板) | onboarding(引导页) | map | chat | call | payment | iot | game | ar | medical | automotive | banking | insurance | kyc
 - 判断规则: 数据统计类App→dashboard+chart, 内容浏览类→card_grid, 日程类→calendar, 项目类→kanban, 新用户→onboarding
 - **禁止**把 screen.id 当作 type；**禁止**使用 main/home/list/page 等作为 type
-- navigation.tabs: 字符串数组，元素必须是 screens 里 type 为 list/placeholder/detail 的 id，至少 2 个
+- navigation.tabs: 字符串数组，元素必须是 screens 里适合做 Tab 的 id（支持 dashboard/card_grid/list/calendar/chart/placeholder/detail），至少 2 个；当存在 dashboard 或首页型 card_grid（如 home/today）时，必须将其作为 navigation.tabs[0] 首屏展示
 - limitations: 非空字符串数组（从报告提炼首版范围限制；若有「不做清单」必须原意写入）
 - requirements: { summary, targetUsers[], coreFlows[] }；每个 coreFlow 必须包含 id、title、steps[]、priority("must"|"should"|"could")；报告中的「必做差异」必须成为 priority=must 的 coreFlow
 - delivery: { requiredArtifacts[], acceptanceCriteria[], qualityGates[] }；不得把未真实构建的产物描述为已交付
@@ -46,9 +46,9 @@ export const REPORT_SPEC_SYSTEM = `你是 App 生产工厂的 App Spec 抽取器
 
 ## 推荐结构
 
-1. home (tabRoot) → children 指向主列表
-2. 主列表 screen (type list)，id 如 match_list 或 main_list
-3. profile (type placeholder) 作为第二个 Tab
+1. 若有数据总览/工作台/卡片首页，优先建 dashboard 或 card_grid 屏幕并置于 navigation.tabs[0] 与 wechatMiniProgram.tabBar[0]
+2. 核心业务列表 screen (type list / calendar / chart)，id 如 match_list 或 main_list 作为核心 Tab
+3. profile (type placeholder) 作为末尾 Tab（home 若为 tabRoot 则 children 指向各核心页）
 
 ## 禁止
 

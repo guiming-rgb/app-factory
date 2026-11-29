@@ -37,7 +37,8 @@ export function mergeSpecWithMinimal(
   const wechatMiniProgram = normalizeWechatMiniProgramTarget(
     wechat,
     minWechat,
-    navigation?.tabs
+    navigation?.tabs,
+    screens,
   );
 
   return {

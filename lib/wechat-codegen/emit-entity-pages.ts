@@ -127,11 +127,15 @@ function entityLiteral(entity: PresentedEntity, context: WechatPageContext): str
   }, null, 2);
 }
 
-function secondaryScreens(context: WechatPageContext): AppSpecScreen[] {
+function secondaryScreens(
+  context: WechatPageContext,
+  excludeScreenId?: string,
+): AppSpecScreen[] {
   const { spec } = context;
   const tabIds = new Set(resolveTabScreens(spec).map((s) => s.id));
   return spec.screens
     .filter((s) => !tabIds.has(s.id))
+    .filter((s) => !excludeScreenId || s.id !== excludeScreenId)
     .filter((s) => !["detail", "tabRoot", "placeholder"].includes(s.type))
     .filter((s) => !(context.cart && s.type === "payment"))
     .filter((s) => {
@@ -141,8 +145,14 @@ function secondaryScreens(context: WechatPageContext): AppSpecScreen[] {
     });
 }
 
-function menuEntries(context: WechatPageContext): Array<{ label: string; page: string }> {
-  return secondaryScreens(context).map((s) => ({ label: s.title, page: wechatPagePath(s.id) }));
+function menuEntries(
+  context: WechatPageContext,
+  excludeScreenId?: string,
+): Array<{ label: string; page: string }> {
+  return secondaryScreens(context, excludeScreenId).map((s) => ({
+    label: s.title,
+    page: wechatPagePath(s.id),
+  }));
 }
 
 export function emitWechatSchemaJs(context: WechatPageContext): string {
@@ -335,7 +345,7 @@ function dashboardFiles(screen: AppSpecScreen, context: WechatPageContext): Wech
     js: page("dashboardPage", {
       title: screen.title,
       metrics,
-      entries: menuEntries(context),
+      entries: menuEntries(context, screen.id),
       recentTable: recent?.table
     })
   };
