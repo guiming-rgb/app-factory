@@ -9,6 +9,7 @@ import {
   ForgeSecurityPathError,
   applyFeatureBundleToDir,
   generateCustomFeature,
+  lexDartSource,
   planCustomFeatures,
   removeFeatureFromDir,
   runFlutterFeatureForge,
@@ -868,5 +869,206 @@ class _CustomTimerAPageState extends State<CustomTimerAPage> {
     );
     expect(repoSrc).toContain('key.startsWith("custom_")');
     expect(repoSrc).toContain("for (final table in customFeatureTables)");
+  });
+});
+
+describe("R2 adversarial regressions (lexer interpolation stack, CR line-endings, annotations/shebang)", () => {
+  const file = "lib/features/custom/lex_probe/lex_probe_page.dart";
+
+  it("R2-1 (Probe R2-A): keeps lexer stack synchronized across nested ${...} strings/comments and blocks @-annotated directives, library, adjacent URI, and shebang", () => {
+    // 探针 R2-A：@Deprecated("${"}"}" "/*") 试图诱导词法失步吞没 dart:io 与 package:http
+    const probeR2A = [
+      '@Deprecated("${"}"}" "/*")',
+      'import "dart:io";',
+      'import "package:http/http.dart" as http;',
+      '@Deprecated("*/")',
+      'import "package:flutter/material.dart";',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) => const SizedBox();',
+      '}',
+    ].join("\n");
+
+    const errsA = validateSingleForgedFile("lex_probe", { relativePath: file, content: probeR2A }, file, "CustomLexProbePage");
+    expect(errsA.some((e) => e.includes("dart:io"))).toBe(true);
+    expect(errsA.some((e) => e.includes("package:http/http.dart"))).toBe(true);
+    expect(errsA.some((e) => e.includes("@ 元数据注解"))).toBe(true);
+
+    // 即使脱离 @ 注解，插值内嵌套引号与花括号也绝不能把后续代码吞成块注释
+    const nonAnnotDesync = [
+      'import "package:flutter/material.dart";',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) {',
+      '    final a = "${"}"}" "/*";',
+      '    final env = Platform.environment;',
+      '    final b = "*/";',
+      '    return Text("$a $env $b");',
+      '  }',
+      '}',
+    ].join("\n");
+    const lexedDesync = lexDartSource(nonAnnotDesync);
+    expect(lexedDesync.lexErrors).toEqual([]);
+    expect(lexedDesync.codeWithoutComments).toContain("Platform.environment");
+    const errsDesync = validateSingleForgedFile("lex_probe", { relativePath: file, content: nonAnnotDesync }, file, "CustomLexProbePage");
+    expect(errsDesync.some((e) => e.includes("Platform.environment"))).toBe(true);
+
+    // 纵深防御：禁止 @ 注解修饰任何顶层指令、禁止 library 指令、禁止相邻字符串拼接 URI、禁止 #! / BOM 块注释失步
+    const extraDirectives = [
+      '@Deprecated("ok")\nimport "package:flutter/material.dart";',
+      '@deprecated\nimport "package:flutter/material.dart";',
+      '@MyAnnot({"a": 1})\nimport "package:flutter/material.dart";',
+      'library secret_lib;\nimport "package:flutter/material.dart";',
+      'import "dart:" "io";',
+      'import "dart:async" "";',
+      '#! /*\nimport "dart:io";\nfinal x = "*/";',
+      '\uFEFF#! /*\nimport "dart:io";\nfinal x = "*/";',
+    ];
+    for (const payload of extraDirectives) {
+      const errs = validateDartImports("lex_probe", file, payload);
+      expect(errs.length, `R2-1 必须拦截: ${payload}`).toBeGreaterThan(0);
+    }
+
+    // 合法复杂插值（多行插值、嵌套 ${...}、插值内 r"}"、map 字面量、注释、类上 @immutable）不得误报
+    const validComplex = [
+      'import "package:flutter/material.dart";',
+      '@immutable',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) {',
+      '    final s1 = "hello ${',
+      '      1 + 2',
+      '    } world";',
+      '    final s2 = "${r"}"}";',
+      '    final s3 = "${{\'k\': "${"}" /* } */}"}}";',
+      '    return Text("$s1 $s2 $s3");',
+      '  }',
+      '}',
+    ].join("\n");
+    expect(
+      validateSingleForgedFile("lex_probe", { relativePath: file, content: validComplex }, file, "CustomLexProbePage")
+    ).toEqual([]);
+  });
+
+  it("R2-2 (Probe R2-B): normalizes standalone CR (\\r) line terminators and rejects CR/NUL/BiDi control chars without breaking valid CRLF", () => {
+    // 探针 R2-B：单行注释后跟独立 \r 试图一次性穿透四道防线
+    const probeR2B = [
+      '// safe comment\rimport "dart:io";\rimport "package:http/http.dart" as http;',
+      'import "package:flutter/material.dart";',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) {',
+      '    // hide:\r    final env = Platform.environment;',
+      '    return Scaffold(',
+      '      // hide:\r      body: ElevatedButton(onPressed: () {}, child: const Text("功能敬请期待")),',
+      '    );',
+      '  }',
+      '}',
+    ].join("\n");
+
+    // 即使只调用 validateDartImports（不经过 validateSingleForgedFile 的控制字符检查），也必须抓出 \r 后的 dart:io 与 http
+    const importErrs = validateDartImports("lex_probe", file, probeR2B);
+    expect(importErrs.some((e) => e.includes("dart:io"))).toBe(true);
+    expect(importErrs.some((e) => e.includes("package:http/http.dart"))).toBe(true);
+
+    // validateSingleForgedFile 必须全部拦截五重异常
+    const fullErrs = validateSingleForgedFile("lex_probe", { relativePath: file, content: probeR2B }, file, "CustomLexProbePage");
+    expect(fullErrs.some((e) => e.includes("独立回车"))).toBe(true);
+    expect(fullErrs.some((e) => e.includes("dart:io"))).toBe(true);
+    expect(fullErrs.some((e) => e.includes("Platform.environment"))).toBe(true);
+    expect(fullErrs.some((e) => e.includes("空交互事件回调"))).toBe(true);
+    expect(fullErrs.some((e) => e.includes("占位文案"))).toBe(true);
+
+    // 控制字符 \0、BiDi 覆写符、单行字符串跨未转义换行均须拒绝
+    const nulErrs = validateSingleForgedFile("lex_probe", {
+      relativePath: file,
+      content: 'import "package:flutter/material.dart";\n// \0\nclass CustomLexProbePage extends StatelessWidget { const CustomLexProbePage({super.key}); @override Widget build(BuildContext c) => const SizedBox(); }',
+    });
+    expect(nulErrs.some((e) => e.includes("\\0"))).toBe(true);
+
+    const bidiErrs = validateSingleForgedFile("lex_probe", {
+      relativePath: file,
+      content: 'import "package:flutter/material.dart";\n// \u202E\nclass CustomLexProbePage extends StatelessWidget { const CustomLexProbePage({super.key}); @override Widget build(BuildContext c) => const SizedBox(); }',
+    });
+    expect(bidiErrs.some((e) => e.includes("BiDi"))).toBe(true);
+
+    const unclosedLineStr = 'final s = "broken\nimport "dart:io";\n';
+    expect(lexDartSource(unclosedLineStr).lexErrors.length).toBeGreaterThan(0);
+
+    // 合法 CRLF (\r\n) 源码必须正常通过
+    const validCrlf = [
+      'import "package:flutter/material.dart";',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) => const Text("正常页面");',
+      '}',
+    ].join("\r\n");
+    expect(
+      validateSingleForgedFile("lex_probe", { relativePath: file, content: validCrlf }, file, "CustomLexProbePage")
+    ).toEqual([]);
+  });
+
+  it("R2-1 (Probe R2-C): strips comments inside ${...} interpolations and catches empty handlers with string-paren defaults or noop statements", () => {
+    // 探针 R2-C：插值内含注释空回调
+    const probeR2C = [
+      'import "package:flutter/material.dart";',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) => Text("${(() { final w = ElevatedButton(onPressed: () { /* noop */ }, child: const Text(\'x\')); return w.hashCode; })()}");',
+      '}',
+    ].join("\n");
+    const errsC = validateSingleForgedFile("lex_probe", { relativePath: file, content: probeR2C }, file, "CustomLexProbePage");
+    expect(errsC.some((e) => e.includes("空交互事件回调"))).toBe(true);
+
+    // 插值内块注释 + 占位文案
+    const interpPlaceholder = [
+      'import "package:flutter/material.dart";',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) => Text("${/* trick */ \'功能敬请期待\'}");',
+      '}',
+    ].join("\n");
+    const errsP = validateSingleForgedFile("lex_probe", { relativePath: file, content: interpPlaceholder }, file, "CustomLexProbePage");
+    expect(errsP.some((e) => e.includes("占位文案"))).toBe(true);
+
+    // 参数默认值字符串含 ")" 与空语句体 { ; } / { return; }
+    const trickyHandlers = [
+      'onPressed: ([String s = ")"]) {}',
+      'onPressed: () { ; }',
+      'onPressed: () { return; }',
+    ];
+    for (const h of trickyHandlers) {
+      const code = `import "package:flutter/material.dart";
+class CustomLexProbePage extends StatelessWidget {
+  const CustomLexProbePage({super.key});
+  @override
+  Widget build(BuildContext context) => WidgetX(${h});
+}`;
+      const errs = validateSingleForgedFile("lex_probe", { relativePath: file, content: code }, file, "CustomLexProbePage");
+      expect(errs.some((e) => e.includes("空交互事件回调")), `必须拦截: ${h}`).toBe(true);
+    }
+
+    // 字符串里的 onPressed: () {} 与正常有返回值的回调不得误报
+    const safeCode = [
+      'import "package:flutter/material.dart";',
+      'class CustomLexProbePage extends StatelessWidget {',
+      '  const CustomLexProbePage({super.key});',
+      '  @override',
+      '  Widget build(BuildContext context) => ElevatedButton(',
+      '    onPressed: () { return debugPrint("ok"); },',
+      '    child: const Text("示例文本 onPressed: () {}"),',
+      '  );',
+      '}',
+    ].join("\n");
+    expect(
+      validateSingleForgedFile("lex_probe", { relativePath: file, content: safeCode }, file, "CustomLexProbePage")
+    ).toEqual([]);
   });
 });

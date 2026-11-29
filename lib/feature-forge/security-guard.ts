@@ -243,48 +243,65 @@ function isIdentPart(ch: string): boolean {
   return /[A-Za-z0-9_$]/.test(ch);
 }
 
+type InterpStringFrame = {
+  quote: "'" | '"';
+  isTriple: boolean;
+  braceDepth: number;
+  startLine: number;
+  startIdx: number;
+  value: string;
+  hasInterpolation: boolean;
+  emittedStart: boolean;
+};
+
+const MAX_INTERP_NESTING = 32;
+
 /**
- * 字符级 Dart 词法分析器：
+ * 字符级 Dart 词法分析器（显式插值栈）：
+ * - 入口统一规范化 `\r\n` 与独立 `\r` 为 `\n`，与 Dart 词法换行规范严格一致；
+ * - 拦截 UTF-8 BOM 与 `#!` 脚本头（同时安全跳过 `#!` 首行避免块注释状态失步）；
  * - 完整剥离单行注释与 Dart 嵌套块注释（保留换行符维持行号对齐）；
- * - 精确识别普通字符串、三引号字符串与原始字符串 r'' / r""（含插值大括号配平）；
- * - 输出 token 流与去注释源码，避免基于行首正则的注释/多语句/条件导入绕过。
+ * - 遇到非原始字符串的 `${` 时压入外层引号帧并回到主词法循环，递归识别插值内嵌套字符串、
+ *   嵌套 `${...}`、单行/嵌套块注释并剥离注释，花括号归零时弹出帧恢复扫描外层字符串。
  */
 export function lexDartSource(content: string): DartLexResult {
+  const src = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const tokens: DartToken[] = [];
   const lexErrors: string[] = [];
   const outChars: string[] = [];
+  const interpStack: InterpStringFrame[] = [];
 
   let i = 0;
   let line = 1;
-  const n = content.length;
+  const n = src.length;
 
-  const scanString = (isRaw: boolean): void => {
-    const startLine = line;
-    const startIdx = i;
-    if (isRaw) {
-      outChars.push(content[i]!);
+  // 0a. UTF-8 BOM（Dart 扫描器在识别 #! 前会跳过 BOM）
+  if (src[0] === "\uFEFF") {
+    lexErrors.push("第 1 行禁止包含 UTF-8 BOM 字符");
+    outChars.push(" ");
+    i = 1;
+  }
+
+  // 0b. Dart #! 脚本头（若不跳过，#! /* 会与 Dart 编译器产生块注释失步）
+  if (src[i] === "#" && src[i + 1] === "!") {
+    lexErrors.push("第 1 行禁止使用 #! 脚本头指令");
+    while (i < n && src[i] !== "\n") {
+      outChars.push(" ");
       i++;
     }
-    const quote = content[i]!;
-    const isTriple = content[i + 1] === quote && content[i + 2] === quote;
-    const delimLen = isTriple ? 3 : 1;
-    for (let k = 0; k < delimLen; k++) {
-      outChars.push(content[i]!);
-      i++;
-    }
+  }
 
-    let value = "";
-    let hasInterpolation = false;
+  const scanStringBody = (frame: InterpStringFrame, isRaw: boolean): void => {
+    const { quote, isTriple } = frame;
     let closed = false;
 
     while (i < n) {
-      const ch = content[i]!;
+      const ch = src[i]!;
+
       if (isTriple) {
-        if (ch === quote && content[i + 1] === quote && content[i + 2] === quote) {
-          for (let k = 0; k < 3; k++) {
-            outChars.push(content[i]!);
-            i++;
-          }
+        if (ch === quote && src[i + 1] === quote && src[i + 2] === quote) {
+          outChars.push(ch, ch, ch);
+          i += 3;
           closed = true;
           break;
         }
@@ -293,71 +310,131 @@ export function lexDartSource(content: string): DartLexResult {
         i++;
         closed = true;
         break;
+      } else if (ch === "\n") {
+        // Dart 非三引号字符串严禁跨越未转义换行符，立刻报错并中止防止吞没后续行
+        lexErrors.push(
+          `第 ${frame.startLine} 行单行字符串在换行前未闭合（偏移 ${frame.startIdx}）`
+        );
+        closed = true;
+        break;
       }
 
       if (!isRaw && ch === "\\") {
         outChars.push(ch);
-        value += ch;
+        frame.value += ch;
         i++;
         if (i < n) {
-          const next = content[i]!;
-          if (next === "\n") line++;
-          outChars.push(next);
-          value += next;
+          const nextCh = src[i]!;
+          if (!isTriple && nextCh === "\n") {
+            lexErrors.push(
+              `第 ${frame.startLine} 行单行字符串包含非法转义换行（偏移 ${frame.startIdx}）`
+            );
+            closed = true;
+            break;
+          }
+          if (nextCh === "\n") line++;
+          outChars.push(nextCh);
+          frame.value += nextCh;
           i++;
         }
         continue;
       }
 
       if (!isRaw && ch === "$") {
-        hasInterpolation = true;
-        if (content[i + 1] === "{") {
-          outChars.push("$", "{");
-          value += "${";
-          i += 2;
-          let interpDepth = 1;
-          while (i < n && interpDepth > 0) {
-            const ic = content[i]!;
-            if (ic === "\n") line++;
-            if (ic === "{") interpDepth++;
-            else if (ic === "}") interpDepth--;
-            outChars.push(ic);
-            value += ic;
-            i++;
+        frame.hasInterpolation = true;
+        if (src[i + 1] === "{") {
+          if (interpStack.length >= MAX_INTERP_NESTING) {
+            lexErrors.push(
+              `第 ${line} 行字符串插值嵌套层数超过上限 ${MAX_INTERP_NESTING}`
+            );
+            outChars.push("$", "{");
+            i += 2;
+            closed = true;
+            break;
           }
-          continue;
+          outChars.push("$", "{");
+          frame.value += "${";
+          i += 2;
+          if (!frame.emittedStart) {
+            tokens.push({
+              kind: "string",
+              value: frame.value,
+              raw: false,
+              triple: isTriple,
+              hasInterpolation: true,
+              line: frame.startLine,
+            });
+            frame.emittedStart = true;
+          }
+          tokens.push({ kind: "punct", text: "{", line });
+          frame.braceDepth = 0;
+          interpStack.push(frame);
+          return;
         }
       }
 
       if (ch === "\n") line++;
       outChars.push(ch);
-      value += ch;
+      frame.value += ch;
       i++;
     }
 
     if (!closed) {
-      lexErrors.push(`第 ${startLine} 行存在未闭合的字符串字面量（偏移 ${startIdx}）`);
+      lexErrors.push(
+        `第 ${frame.startLine} 行存在未闭合的字符串字面量（偏移 ${frame.startIdx}）`
+      );
     }
 
-    tokens.push({
-      kind: "string",
-      value,
-      raw: isRaw,
-      triple: isTriple,
-      hasInterpolation,
-      line: startLine,
-    });
+    if (!frame.emittedStart) {
+      tokens.push({
+        kind: "string",
+        value: frame.value,
+        raw: isRaw,
+        triple: isTriple,
+        hasInterpolation: frame.hasInterpolation,
+        line: frame.startLine,
+      });
+    }
+  };
+
+  const openString = (isRaw: boolean): void => {
+    const startLine = line;
+    const startIdx = i;
+    if (isRaw) {
+      outChars.push(src[i]!);
+      i++;
+    }
+    const quote = src[i]! as "'" | '"';
+    const isTriple = src[i + 1] === quote && src[i + 2] === quote;
+    const delimLen = isTriple ? 3 : 1;
+    for (let k = 0; k < delimLen; k++) {
+      outChars.push(src[i]!);
+      i++;
+    }
+    scanStringBody(
+      {
+        quote,
+        isTriple,
+        braceDepth: 0,
+        startLine,
+        startIdx,
+        value: "",
+        hasInterpolation: false,
+        emittedStart: false,
+      },
+      isRaw
+    );
   };
 
   while (i < n) {
-    const ch = content[i]!;
-    const next = content[i + 1];
+    const ch = src[i]!;
+    const next = src[i + 1];
 
-    // 1. 单行注释 // ...
+    // 1. 单行注释 // ...（入口已将 \r\n 与独立 \r 规范化为 \n）
     if (ch === "/" && next === "/") {
       outChars.push(" ", " ");
       i += 2;
-      while (i < n && content[i] !== "\n") {
+      while (i < n && src[i] !== "\n") {
         outChars.push(" ");
         i++;
       }
@@ -371,19 +448,19 @@ export function lexDartSource(content: string): DartLexResult {
       i += 2;
       let depth = 1;
       while (i < n && depth > 0) {
-        if (content[i] === "/" && content[i + 1] === "*") {
+        if (src[i] === "/" && src[i + 1] === "*") {
           depth++;
           outChars.push(" ", " ");
           i += 2;
           continue;
         }
-        if (content[i] === "*" && content[i + 1] === "/") {
+        if (src[i] === "*" && src[i + 1] === "/") {
           depth--;
           outChars.push(" ", " ");
           i += 2;
           continue;
         }
-        if (content[i] === "\n") {
+        if (src[i] === "\n") {
           line++;
           outChars.push("\n");
         } else {
@@ -401,15 +478,15 @@ export function lexDartSource(content: string): DartLexResult {
     if (
       ch === "r" &&
       (next === "'" || next === '"') &&
-      (i === 0 || !isIdentPart(content[i - 1]!))
+      (i === 0 || !isIdentPart(src[i - 1]!))
     ) {
-      scanString(true);
+      openString(true);
       continue;
     }
 
     // 4. 普通与三引号字符串
     if (ch === "'" || ch === '"') {
-      scanString(false);
+      openString(false);
       continue;
     }
 
@@ -425,19 +502,62 @@ export function lexDartSource(content: string): DartLexResult {
     if (isIdentStart(ch)) {
       const startLine = line;
       let text = "";
-      while (i < n && isIdentPart(content[i]!)) {
-        text += content[i]!;
-        outChars.push(content[i]!);
+      while (i < n && isIdentPart(src[i]!)) {
+        text += src[i]!;
+        outChars.push(src[i]!);
         i++;
       }
       tokens.push({ kind: "ident", text, line: startLine });
       continue;
     }
 
-    // 7. 标点符号
+    // 7. 花括号与插值栈同步
+    if (ch === "{") {
+      if (interpStack.length > 0) {
+        interpStack[interpStack.length - 1]!.braceDepth++;
+      }
+      outChars.push(ch);
+      tokens.push({ kind: "punct", text: ch, line });
+      i++;
+      continue;
+    }
+
+    if (ch === "}") {
+      if (interpStack.length > 0) {
+        const top = interpStack[interpStack.length - 1]!;
+        if (top.braceDepth > 0) {
+          top.braceDepth--;
+          outChars.push(ch);
+          tokens.push({ kind: "punct", text: ch, line });
+          i++;
+          continue;
+        }
+        // 插值表达式闭合：弹出外层引号帧并继续扫描剩余字符串字面量
+        interpStack.pop();
+        outChars.push(ch);
+        top.value += "}";
+        tokens.push({ kind: "punct", text: ch, line });
+        i++;
+        scanStringBody(top, false);
+        continue;
+      }
+      outChars.push(ch);
+      tokens.push({ kind: "punct", text: ch, line });
+      i++;
+      continue;
+    }
+
+    // 8. 其他标点符号
     outChars.push(ch);
     tokens.push({ kind: "punct", text: ch, line });
     i++;
+  }
+
+  while (interpStack.length > 0) {
+    const unclosed = interpStack.pop()!;
+    lexErrors.push(
+      `第 ${unclosed.startLine} 行存在未闭合的字符串插值表达式（偏移 ${unclosed.startIdx}）`
+    );
   }
 
   return {
@@ -581,7 +701,46 @@ function validateImportTailTokens(
   return errors;
 }
 
-/** 词法级全文件扫描 Dart 指令（不受行首注释、同行多语句、条件导入、多行拆分绕过影响） */
+const TOP_LEVEL_DECL_KEYWORDS = new Set([
+  "class",
+  "mixin",
+  "enum",
+  "typedef",
+  "extension",
+  "abstract",
+  "sealed",
+  "base",
+  "interface",
+  "final",
+  "const",
+  "var",
+  "void",
+  "late",
+  "external",
+]);
+
+function isLibraryDirectiveAt(tokens: DartToken[], startIdx: number): boolean {
+  let k = startIdx + 1;
+  const first = tokens[k];
+  if (!first) return false;
+  if (first.kind === "punct" && first.text === ";") return true;
+  if (first.kind !== "ident") return false;
+  k++;
+  while (k < tokens.length) {
+    const cur = tokens[k]!;
+    if (cur.kind === "punct" && cur.text === ";") return true;
+    if (cur.kind === "punct" && cur.text === ".") {
+      const nextIdent = tokens[k + 1];
+      if (!nextIdent || nextIdent.kind !== "ident") return false;
+      k += 2;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+/** 词法级全文件扫描 Dart 指令（不受行首注释、同行多语句、条件导入、插值失步、@ 注解或独立 \r 绕过影响） */
 export function validateDartImports(
   featureId: string,
   relativePath: string,
@@ -599,142 +758,279 @@ export function validateDartImports(
   let braceDepth = 0;
   let parenDepth = 0;
   let bracketDepth = 0;
+  let hasUnbalancedCloser = false;
+  let seenAnnotationSinceBoundary = false;
 
   let i = 0;
   while (i < tokens.length) {
     const tok = tokens[i]!;
     if (tok.kind === "punct") {
-      if (tok.text === "{") braceDepth++;
-      else if (tok.text === "}") braceDepth = Math.max(0, braceDepth - 1);
-      else if (tok.text === "(") parenDepth++;
-      else if (tok.text === ")") parenDepth = Math.max(0, parenDepth - 1);
-      else if (tok.text === "[") bracketDepth++;
-      else if (tok.text === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+      if (tok.text === "{") {
+        braceDepth++;
+      } else if (tok.text === "}") {
+        if (braceDepth === 0) hasUnbalancedCloser = true;
+        else braceDepth--;
+        if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+          seenAnnotationSinceBoundary = false;
+        }
+      } else if (tok.text === "(") {
+        parenDepth++;
+      } else if (tok.text === ")") {
+        if (parenDepth === 0) hasUnbalancedCloser = true;
+        else parenDepth--;
+      } else if (tok.text === "[") {
+        bracketDepth++;
+      } else if (tok.text === "]") {
+        if (bracketDepth === 0) hasUnbalancedCloser = true;
+        else bracketDepth--;
+      } else if (
+        tok.text === "@" &&
+        braceDepth === 0 &&
+        parenDepth === 0 &&
+        bracketDepth === 0
+      ) {
+        seenAnnotationSinceBoundary = true;
+      } else if (
+        tok.text === ";" &&
+        braceDepth === 0 &&
+        parenDepth === 0 &&
+        bracketDepth === 0
+      ) {
+        seenAnnotationSinceBoundary = false;
+      }
       i++;
       continue;
     }
 
-    if (
-      braceDepth === 0 &&
-      parenDepth === 0 &&
-      bracketDepth === 0 &&
-      tok.kind === "ident" &&
-      (tok.text === "import" || tok.text === "export" || tok.text === "part")
-    ) {
+    if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && tok.kind === "ident") {
       const prev = i > 0 ? tokens[i - 1] : null;
       const next = tokens[i + 1];
-      // 判断是否为 Dart 顶层指令（文件首、分号后、注解后，或后直接跟字符串/of）
-      const atStatementBoundary =
-        prev === null ||
-        (prev.kind === "punct" && (prev.text === ";" || prev.text === ")")) ||
-        next?.kind === "string" ||
-        (tok.text === "part" && next?.kind === "ident" && next.text === "of");
 
-      if (atStatementBoundary) {
-        // 收集直到顶层分号 ; 为止的整条指令
-        const stmtTokens: DartToken[] = [tok];
-        let j = i + 1;
-        let pDepth = 0;
-        let bDepth = 0;
-        let foundSemi = false;
-        while (j < tokens.length) {
-          const cur = tokens[j]!;
-          if (cur.kind === "punct") {
-            if (cur.text === "(") pDepth++;
-            else if (cur.text === ")") pDepth = Math.max(0, pDepth - 1);
-            else if (cur.text === "[") bDepth++;
-            else if (cur.text === "]") bDepth = Math.max(0, bDepth - 1);
-            else if (cur.text === ";" && pDepth === 0 && bDepth === 0) {
-              foundSemi = true;
-              j++;
-              break;
-            }
+      if (
+        tok.text === "import" ||
+        tok.text === "export" ||
+        tok.text === "part" ||
+        tok.text === "library"
+      ) {
+        const atBoundary =
+          prev === null ||
+          (prev.kind === "punct" &&
+            (prev.text === ";" || prev.text === ")" || prev.text === "}")) ||
+          seenAnnotationSinceBoundary;
+
+        const isDirective =
+          tok.text === "library"
+            ? atBoundary && isLibraryDirectiveAt(tokens, i)
+            : atBoundary ||
+              next?.kind === "string" ||
+              (tok.text === "part" && next?.kind === "ident" && next.text === "of");
+
+        if (isDirective) {
+          if (seenAnnotationSinceBoundary) {
+            errors.push(
+              `${relativePath}:${tok.line} 禁止在 ${tok.text} 指令前使用 @ 元数据注解`
+            );
           }
-          stmtTokens.push(cur);
-          j++;
-        }
 
-        if (!foundSemi) {
-          errors.push(`${relativePath}:${tok.line} ${tok.text} 指令缺少分号终止符`);
-        } else if (tok.text === "export") {
-          errors.push(`${relativePath}:${tok.line} 禁止使用 export 指令`);
-        } else if (tok.text === "part") {
-          errors.push(`${relativePath}:${tok.line} 禁止使用 part / part of 指令`);
-        } else {
-          // import 指令严格白名单解析
-          const uriTok = stmtTokens[1];
-          if (!uriTok || uriTok.kind !== "string") {
-            errors.push(`${relativePath}:${tok.line} 无法静态解析的 import 指令（缺少引号 URI）`);
-          } else if (uriTok.raw || uriTok.triple || uriTok.hasInterpolation) {
-            errors.push(
-              `${relativePath}:${tok.line} import URI 禁止使用原始字符串、三引号或字符串插值`
-            );
-          } else if (
-            /[\s\\%\0]/.test(uriTok.value) ||
-            uriTok.value.length === 0
-          ) {
-            errors.push(
-              `${relativePath}:${tok.line} import URI 含非法字符或百分号编码 (${uriTok.value})`
-            );
-          } else {
-            const uri = uriTok.value;
-            if (uri.startsWith("dart:") || uri.startsWith("package:")) {
-              if (!ALLOWED_PACKAGE_IMPORTS.has(uri)) {
-                errors.push(`${relativePath}:${tok.line} 导入不在白名单中 (${uri})`);
+          // 收集直到顶层分号 ; 为止的整条指令
+          const stmtTokens: DartToken[] = [tok];
+          let j = i + 1;
+          let cDepth = 0;
+          let pDepth = 0;
+          let bDepth = 0;
+          let foundSemi = false;
+          while (j < tokens.length) {
+            const cur = tokens[j]!;
+            if (cur.kind === "punct") {
+              if (cur.text === "{") cDepth++;
+              else if (cur.text === "}") cDepth = Math.max(0, cDepth - 1);
+              else if (cur.text === "(") pDepth++;
+              else if (cur.text === ")") pDepth = Math.max(0, pDepth - 1);
+              else if (cur.text === "[") bDepth++;
+              else if (cur.text === "]") bDepth = Math.max(0, bDepth - 1);
+              else if (cur.text === ";" && cDepth === 0 && pDepth === 0 && bDepth === 0) {
+                foundSemi = true;
+                j++;
+                break;
               }
-            } else if (!isAllowedRelativeImport(featureId, relativePath, uri)) {
-              errors.push(`${relativePath}:${tok.line} 相对路径导入越界 (${uri})`);
             }
-            errors.push(
-              ...validateImportTailTokens(relativePath, tok.line, stmtTokens.slice(2))
-            );
+            stmtTokens.push(cur);
+            j++;
           }
-        }
 
-        i = j;
-        continue;
+          if (!foundSemi) {
+            errors.push(`${relativePath}:${tok.line} ${tok.text} 指令缺少分号终止符`);
+          } else if (tok.text === "library") {
+            errors.push(`${relativePath}:${tok.line} 禁止使用 library 指令`);
+          } else if (tok.text === "export") {
+            errors.push(`${relativePath}:${tok.line} 禁止使用 export 指令`);
+          } else if (tok.text === "part") {
+            errors.push(`${relativePath}:${tok.line} 禁止使用 part / part of 指令`);
+          } else {
+            // import 指令严格白名单解析
+            const uriTok = stmtTokens[1];
+            if (!uriTok || uriTok.kind !== "string") {
+              errors.push(`${relativePath}:${tok.line} 无法静态解析的 import 指令（缺少引号 URI）`);
+            } else if (uriTok.raw || uriTok.triple || uriTok.hasInterpolation) {
+              errors.push(
+                `${relativePath}:${tok.line} import URI 禁止使用原始字符串、三引号或字符串插值`
+              );
+            } else if (/[\s\\%\0]/.test(uriTok.value) || uriTok.value.length === 0) {
+              errors.push(
+                `${relativePath}:${tok.line} import URI 含非法字符或百分号编码 (${uriTok.value})`
+              );
+            } else {
+              const uri = uriTok.value;
+              if (uri.startsWith("dart:") || uri.startsWith("package:")) {
+                if (!ALLOWED_PACKAGE_IMPORTS.has(uri)) {
+                  errors.push(`${relativePath}:${tok.line} 导入不在白名单中 (${uri})`);
+                }
+              } else if (!isAllowedRelativeImport(featureId, relativePath, uri)) {
+                errors.push(`${relativePath}:${tok.line} 相对路径导入越界 (${uri})`);
+              }
+              errors.push(
+                ...validateImportTailTokens(relativePath, tok.line, stmtTokens.slice(2))
+              );
+            }
+          }
+
+          seenAnnotationSinceBoundary = false;
+          i = j;
+          continue;
+        }
+      } else if (
+        seenAnnotationSinceBoundary &&
+        !(prev?.kind === "punct" && prev.text === "@") &&
+        TOP_LEVEL_DECL_KEYWORDS.has(tok.text)
+      ) {
+        seenAnnotationSinceBoundary = false;
       }
     }
 
     i++;
   }
 
+  if (hasUnbalancedCloser || braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0) {
+    errors.push(`${relativePath}: 源码存在未配平的括号或花括号`);
+  }
+
   return errors;
 }
 
+function isPunctTok(tok: DartToken | undefined, text: string): boolean {
+  return tok !== undefined && tok.kind === "punct" && tok.text === text;
+}
+
+function isIdentTok(tok: DartToken | undefined, text: string): boolean {
+  return tok !== undefined && tok.kind === "ident" && tok.text === text;
+}
+
 /**
- * 基于去注释源码扫描空交互事件回调：
- * 覆盖零参/单参/多参/带类型/默认参数后的空块 `{}`（含原注释已剥除）以及 `=> null` / `=> {}`。
+ * 基于词法 token 流扫描空交互事件回调：
+ * - 天然免疫参数默认值字符串中的括号（如 `([String s = ")"]) {}`）以及 `${...}` 插值内注释；
+ * - 覆盖零参/单参/多参/带类型/默认参数后的空块 `{}`（含仅 `;` / `return;`）以及 `=> null` / `=> {}` / `=> const <T>{}`。
  */
 export function findEmptyEventHandlers(
   relativePath: string,
-  codeWithoutComments: string
+  codeWithoutComments: string,
+  preLexedTokens?: DartToken[]
 ): string[] {
+  const tokens = preLexedTokens ?? lexDartSource(codeWithoutComments).tokens;
   const errors: string[] = [];
-  const labelRe = /\bon[A-Z]\w*\s*:\s*/g;
-  let match: RegExpExecArray | null;
 
-  while ((match = labelRe.exec(codeWithoutComments)) !== null) {
-    let idx = match.index + match[0].length;
-    if (codeWithoutComments[idx] !== "(") continue;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    if (tok.kind !== "ident" || !/^on[A-Z]\w*$/.test(tok.text)) continue;
 
-    // 括号配平解析任意参数列表（支持类型、多参数、泛型、默认值等）
-    let depth = 1;
-    idx++;
-    while (idx < codeWithoutComments.length && depth > 0) {
-      const c = codeWithoutComments[idx]!;
-      if (c === "(") depth++;
-      else if (c === ")") depth--;
-      idx++;
+    if (!isPunctTok(tokens[i + 1], ":") || !isPunctTok(tokens[i + 2], "(")) {
+      continue;
     }
-    if (depth !== 0) continue;
 
-    // 跳过空白与可选 async / sync* / async*
-    const rest = codeWithoutComments.slice(idx);
-    const bodyMatch = rest.match(/^\s*(?:(?:async|sync)\*?\s*)?(\{\s*\}|=>\s*(?:null|(?:const\s+)?(?:<[^>]+>\s*)?\{\s*\})\s*(?:[,);\]]|$))/);
-    if (bodyMatch) {
-      const lineNo = codeWithoutComments.slice(0, match.index).split("\n").length;
-      errors.push(`${relativePath}:${lineNo} 含空交互事件回调`);
+    let j = i + 3;
+    let pDepth = 1;
+    while (j < tokens.length && pDepth > 0) {
+      const cur = tokens[j]!;
+      if (cur.kind === "punct") {
+        if (cur.text === "(") pDepth++;
+        else if (cur.text === ")") pDepth--;
+      }
+      j++;
+    }
+    if (pDepth !== 0) continue;
+
+    // 跳过可选的 async / async* / sync*
+    if (isIdentTok(tokens[j], "async") || isIdentTok(tokens[j], "sync")) {
+      j++;
+      if (isPunctTok(tokens[j], "*")) {
+        j++;
+      }
+    }
+
+    const bodyTok = tokens[j];
+    if (!bodyTok || bodyTok.kind !== "punct") continue;
+
+    // 形式 1：空函数体 `{}`（含仅 `;` 或 `return;` 的空操作）
+    if (bodyTok.text === "{") {
+      let k = j + 1;
+      while (isPunctTok(tokens[k], ";")) {
+        k++;
+      }
+      if (isIdentTok(tokens[k], "return")) {
+        k++;
+        while (isPunctTok(tokens[k], ";")) {
+          k++;
+        }
+      }
+      if (isPunctTok(tokens[k], "}")) {
+        errors.push(`${relativePath}:${tok.line} 含空交互事件回调`);
+      }
+      continue;
+    }
+
+    // 形式 2：箭头空操作 `=> null` 或 `=> {}` / `=> const <T>{}`
+    if (bodyTok.text === "=" && isPunctTok(tokens[j + 1], ">")) {
+      let k = j + 2;
+      if (isIdentTok(tokens[k], "null")) {
+        const afterNull = tokens[k + 1];
+        if (
+          !afterNull ||
+          isPunctTok(afterNull, ",") ||
+          isPunctTok(afterNull, ")") ||
+          isPunctTok(afterNull, ";") ||
+          isPunctTok(afterNull, "]")
+        ) {
+          errors.push(`${relativePath}:${tok.line} 含空交互事件回调`);
+        }
+        continue;
+      }
+
+      if (isIdentTok(tokens[k], "const")) {
+        k++;
+      }
+      if (isPunctTok(tokens[k], "<")) {
+        let angleDepth = 1;
+        k++;
+        while (k < tokens.length && angleDepth > 0) {
+          const cur = tokens[k]!;
+          if (cur.kind === "punct") {
+            if (cur.text === "<") angleDepth++;
+            else if (cur.text === ">") angleDepth--;
+          }
+          k++;
+        }
+      }
+      if (isPunctTok(tokens[k], "{") && isPunctTok(tokens[k + 1], "}")) {
+        const afterBrace = tokens[k + 2];
+        if (
+          !afterBrace ||
+          isPunctTok(afterBrace, ",") ||
+          isPunctTok(afterBrace, ")") ||
+          isPunctTok(afterBrace, ";") ||
+          isPunctTok(afterBrace, "]")
+        ) {
+          errors.push(`${relativePath}:${tok.line} 含空交互事件回调`);
+        }
+      }
     }
   }
 
@@ -760,6 +1056,16 @@ export function validateSingleForgedFile(
     return errors;
   }
 
+  if (content.includes("\0")) {
+    errors.push(`${file.relativePath}: 禁止包含空字节控制字符 (\\0)`);
+  }
+  if (/\r(?!\n)/.test(content)) {
+    errors.push(`${file.relativePath}: 禁止包含独立回车控制字符 (\\r)`);
+  }
+  if (/[\u202A-\u202E\u2066-\u2069]/.test(content)) {
+    errors.push(`${file.relativePath}: 禁止包含双向文本控制字符 (BiDi)`);
+  }
+
   const byteLen = Buffer.byteLength(content, "utf8");
   if (byteLen > MAX_FILE_BYTES) {
     errors.push(
@@ -767,17 +1073,17 @@ export function validateSingleForgedFile(
     );
   }
 
-  const lines = content.split("\n");
-  if (lines.length > MAX_FILE_LINES) {
+  const normalizedLines = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  if (normalizedLines.length > MAX_FILE_LINES) {
     errors.push(
-      `${file.relativePath}: 行数 ${lines.length} 超过上限 ${MAX_FILE_LINES}`
+      `${file.relativePath}: 行数 ${normalizedLines.length} 超过上限 ${MAX_FILE_LINES}`
     );
   }
 
   const lexed = lexDartSource(content);
   errors.push(...validateDartImports(featureId, file.relativePath, content, lexed));
 
-  // 在已剥离注释（保留字符串与行号）的源码上检测占位文案，彻底封杀行首 /* ... */ 伪装绕过
+  // 在已剥离注释（含插值内注释，保留字符串与行号）的源码上检测占位文案
   lexed.codeWithoutComments.split("\n").forEach((cleanLine, idx) => {
     const placeholderHit = cleanLine.match(PLACEHOLDER_TEXT_RE);
     if (placeholderHit) {
@@ -787,7 +1093,13 @@ export function validateSingleForgedFile(
     }
   });
 
-  errors.push(...findEmptyEventHandlers(file.relativePath, lexed.codeWithoutComments));
+  errors.push(
+    ...findEmptyEventHandlers(
+      file.relativePath,
+      lexed.codeWithoutComments,
+      lexed.tokens
+    )
+  );
 
   for (const rule of FORBIDDEN_SNIPPET_PATTERNS) {
     if (rule.re.test(lexed.codeWithoutComments)) {
