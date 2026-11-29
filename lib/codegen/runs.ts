@@ -252,12 +252,13 @@ export async function completeCodegenRunWithLock(
         `codegen run 已处于 failed 终态：${run.log ?? runId}`,
       );
     }
+    // 已完成的 run 重试再入时必须直接放行给 Step 4b 幂等记账，绝不能被晚到的 cancelRequested 阻断漏扣费
+    if (run.status === "completed") {
+      return { alreadyCompleted: true, run };
+    }
     if (prevMeta.cancelRequested === true) {
       await markCodegenRunFailed(runId, "用户已取消代码生成任务");
       throw new CodegenRunCancelledError("用户已取消代码生成任务");
-    }
-    if (run.status === "completed") {
-      return { alreadyCompleted: true, run };
     }
     if (run.status !== "running") {
       throw new CodegenRunTerminalError(

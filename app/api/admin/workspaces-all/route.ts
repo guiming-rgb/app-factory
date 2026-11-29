@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/auth/require-admin';
+import {
+  LIVE_SUBSCRIPTION_STATUSES,
+  effectivePlanId,
+  syncOwnerTier,
+  syncOwnerTierForOwner,
+} from '@/lib/billing/subscriptions';
 import { getSupabaseAdmin } from '@/lib/supabase';
 
 export const runtime = 'nodejs';
@@ -35,6 +41,11 @@ export async function GET(req: NextRequest) {
       const members = w['workspace_members'] as { count?: number }[];
       const subscriptions = w['workspace_subscriptions'] as { plan_id?: string; status?: string }[] | null;
       const sub = Array.isArray(subscriptions) ? subscriptions[0] : null;
+      const effectiveTier = effectivePlanId(
+        sub?.plan_id && sub?.status
+          ? { planId: sub.plan_id, status: sub.status as 'active' }
+          : null,
+      );
       return {
         id: w.id as string,
         name: w.name as string,
@@ -42,7 +53,7 @@ export async function GET(req: NextRequest) {
         ownerId: w.owner_id as string,
         memberCount: members?.[0]?.count ?? 0,
         logoUrl: (w.logo_url as string) ?? null,
-        subscriptionTier: sub?.plan_id ?? 'free',
+        subscriptionTier: effectiveTier,
         subscriptionStatus: sub?.status ?? 'inactive',
         subscriptionAmount: 0,
         createdAt: w.created_at as string,
@@ -89,19 +100,43 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (action === 'delete') {
-      await supabase.from('workspace_members').delete().eq('workspace_id', workspaceId);
-      await supabase.from('workspaces').delete().eq('id', workspaceId);
+      const wsId = String(workspaceId);
+      const { data: activeSub } = await supabase
+        .from('workspace_subscriptions')
+        .select('stripe_subscription_id, status')
+        .eq('workspace_id', wsId)
+        .maybeSingle();
+      if (
+        activeSub?.stripe_subscription_id &&
+        LIVE_SUBSCRIPTION_STATUSES.has(String(activeSub.status))
+      ) {
+        return NextResponse.json(
+          { error: '该工作区仍有有效 Stripe 付费订阅，请先在 Stripe 取消订阅后再删除工作区' },
+          { status: 409 },
+        );
+      }
+      const { data: wsRow } = await supabase
+        .from('workspaces')
+        .select('owner_id')
+        .eq('id', wsId)
+        .maybeSingle();
+      await supabase.from('workspace_members').delete().eq('workspace_id', wsId);
+      await supabase.from('workspaces').delete().eq('id', wsId);
+      if (wsRow?.owner_id) {
+        await syncOwnerTierForOwner(String(wsRow.owner_id));
+      }
       return NextResponse.json({ ok: true, action: 'deleted' });
     }
 
     if (action === 'change-plan' && typeof tier === 'string') {
+      const wsId = String(workspaceId);
       if (!['free', 'pro', 'enterprise'].includes(tier)) {
         return NextResponse.json({ error: '无效套餐' }, { status: 400 });
       }
       const { data: existing } = await supabase
         .from('workspace_subscriptions')
         .select('id, stripe_subscription_id, plan_id')
-        .eq('workspace_id', workspaceId)
+        .eq('workspace_id', wsId)
         .maybeSingle();
       if (tier !== 'free' || existing?.stripe_subscription_id) {
         return NextResponse.json(
@@ -112,10 +147,11 @@ export async function PATCH(req: NextRequest) {
       const { error } = await supabase
         .from('workspace_subscriptions')
         .upsert(
-          { workspace_id: workspaceId, plan_id: 'free', status: 'active' },
+          { workspace_id: wsId, plan_id: 'free', status: 'active' },
           { onConflict: 'workspace_id' },
         );
       if (error) throw error;
+      await syncOwnerTier(wsId);
       return NextResponse.json({ ok: true, action: 'plan_changed', tier });
     }
 

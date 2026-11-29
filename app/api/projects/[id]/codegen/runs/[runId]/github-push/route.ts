@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
+import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import { isGitHubPushConfigured } from "@/lib/github/push-token";
 import { pushCodegenRunToGitHub } from "@/lib/github/push-codegen-run";
@@ -35,6 +37,15 @@ export async function POST(
     const denied = await guardProjectAccess(params.id);
     if (denied) {
       return denied;
+    }
+    const writeDenied = await guardProjectWriteAccess(params.id);
+    if (writeDenied) {
+      return writeDenied;
+    }
+
+    const limited = await enforceRateLimit(req, "codegen", user.id);
+    if (limited) {
+      return limited;
     }
 
     const body = (await req.json().catch(() => ({}))) as {

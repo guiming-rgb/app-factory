@@ -15,7 +15,9 @@
 //   Response: { received: true }
 // ============================================================
 
+import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth/require-admin";
 import { requireWorkspaceMember } from "@/lib/auth/require-workspace-member";
 import {
   getUsageReport,
@@ -30,6 +32,17 @@ import { createComponentLogger } from "@/lib/logger";
 export const runtime = "nodejs";
 
 const log = createComponentLogger("billing-usage");
+const MONTH_PARAM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function hasValidInternalUsageSecret(req: NextRequest): boolean {
+  const configured = process.env.BILLING_USAGE_INTERNAL_SECRET?.trim();
+  const provided = req.headers.get("x-internal-usage-secret")?.trim() ?? "";
+  if (!configured || !provided) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(configured, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 // ============================================================
 // GET — 用量查询
@@ -44,6 +57,13 @@ export async function GET(req: NextRequest) {
     if (!workspaceId) {
       return NextResponse.json(
         { error: "workspaceId query parameter is required" },
+        { status: 400 },
+      );
+    }
+
+    if (month !== undefined && !MONTH_PARAM_RE.test(month)) {
+      return NextResponse.json(
+        { error: "Invalid month format. Expected YYYY-MM" },
         { status: 400 },
       );
     }
@@ -113,18 +133,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const amount = typeof body.amount === "number" ? body.amount : 1;
-    if (amount < 0) {
+    const amount = body.amount === undefined ? 1 : body.amount;
+    if (
+      typeof amount !== "number" ||
+      !Number.isSafeInteger(amount) ||
+      amount <= 0
+    ) {
       return NextResponse.json(
-        { error: "amount must be a non-negative integer" },
+        { error: "amount must be a positive safe integer" },
         { status: 400 },
       );
     }
 
-    const auth = await requireWorkspaceMember(body.workspaceId, {
-      requireAdminRole: true,
-    });
-    if (!auth.ok) return auth.response;
+    if (!hasValidInternalUsageSecret(req)) {
+      const auth = await requireWorkspaceMember(body.workspaceId, {
+        requireAdminRole: true,
+      });
+      if (!auth.ok) return auth.response;
+
+      // 内部用量写入端点禁止普通工作区管理员通过公网灌入虚假用量行，仅放行平台管理员或内部密钥调用方
+      const adminAuth = await requireAdmin();
+      if (!adminAuth.ok) return adminAuth.response;
+    }
 
     // ── 记录用量 ──
     await recordUsage(body.workspaceId, body.metric, amount);

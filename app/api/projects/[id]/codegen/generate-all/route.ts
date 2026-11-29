@@ -42,13 +42,14 @@ export async function POST(
     if (limited) return limited;
 
     const body = await req.json().catch(() => ({}));
-    const targets = (Array.isArray(body.targets) ? body.targets : ALL_TARGETS) as CodegenTarget[];
+    const rawTargets = (Array.isArray(body.targets) ? body.targets : ALL_TARGETS) as CodegenTarget[];
     if (
-      targets.length === 0 ||
-      targets.some((target) => !ALL_TARGETS.includes(target))
+      rawTargets.length === 0 ||
+      rawTargets.some((target) => !ALL_TARGETS.includes(target))
     ) {
       return NextResponse.json({ error: "targets 包含不支持的平台" }, { status: 400 });
     }
+    const targets = [...new Set(rawTargets)];
 
     // 活跃重入免检 402 仅针对已存在活跃 run 的平台；仅对需新建的平台数校验剩余配额
     const activeMap = await findActiveCodegenRuns(projectId, targets);
@@ -94,6 +95,7 @@ export async function POST(
               ok: true,
               runId: activeMap[target]!.id,
               status: activeMap[target]!.status,
+              claimed: false,
             };
           }
           if (target === "flutter") {
@@ -104,19 +106,37 @@ export async function POST(
                 userId: user?.id,
                 entitlement: entitlement ?? undefined,
               });
-              return { target, ok: true, runId: queued.id, status: queued.status };
+              return { target, ok: true, runId: queued.id, status: queued.status, claimed: false };
             }
             const { runFlutterCodegenSync } = await import("@/lib/codegen/run-flutter-sync");
             const result = await runFlutterCodegenSync({ projectId, userId: user?.id });
-            return { target, ok: true, runId: result.id, status: result.status };
+            return {
+              target,
+              ok: true,
+              runId: result.id,
+              status: result.status,
+              claimed: result.executionClaimed !== false,
+            };
           } else if (target === "wechat") {
             const { runWechatCodegenSync } = await import("@/lib/codegen/run-wechat-sync");
             const result = await runWechatCodegenSync({ projectId, userId: user?.id });
-            return { target, ok: true, runId: result.id, status: result.status };
+            return {
+              target,
+              ok: true,
+              runId: result.id,
+              status: result.status,
+              claimed: result.executionClaimed !== false,
+            };
           } else {
             const { runHarmonyCodegenSync } = await import("@/lib/codegen/run-harmony-sync");
             const result = await runHarmonyCodegenSync({ projectId, userId: user?.id });
-            return { target, ok: true, runId: result.id, status: result.status };
+            return {
+              target,
+              ok: true,
+              runId: result.id,
+              status: result.status,
+              claimed: result.executionClaimed !== false,
+            };
           }
         } catch (err: unknown) {
           return { target, ok: false, error: err instanceof Error ? err.message : "生成失败" };
@@ -128,14 +148,22 @@ export async function POST(
     const errors = results
       .filter((r) => r.status === "rejected" || !r.value.ok)
       .map((r) => r.status === "rejected" ? { target: "unknown", error: String(r.reason) } : { target: r.value.target, error: r.value.error ?? "unknown" });
-    const runs = results.flatMap((result) =>
+    const rawRuns = results.flatMap((result) =>
       result.status === "fulfilled" && result.value.ok ? [result.value] : [],
     );
-    const hasActive = runs.some(
+    const runs = rawRuns.map(({ target, ok: runOk, runId, status }) => ({
+      target,
+      ok: runOk,
+      runId,
+      status,
+    }));
+    const hasActive = rawRuns.some(
       (run) => run.status === "queued" || run.status === "running",
     );
-    const billableRuns = runs.filter(
-      (run) => run.status !== "queued" && run.status !== "running",
+    const billableRuns = rawRuns.filter(
+      (run) =>
+        run.claimed !== false &&
+        run.status === "completed",
     ).length;
     if (entitlement && billableRuns > 0) {
       await recordProjectCodegenUsage(entitlement, billableRuns);

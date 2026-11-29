@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 import { isAuthEnabled } from "@/lib/auth-config";
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 import { updateSession } from "@/lib/supabase/middleware";
 
-const PROTECTED_PREFIXES = ["/projects", "/admin"];
+const PROTECTED_PREFIXES = ["/projects", "/admin", "/dashboard"];
 
 /** 安全头 — CSP 使用 nonce 替代 unsafe-inline（scripts） */
 const SECURITY_HEADERS: Record<string, string> = {
@@ -36,36 +37,6 @@ function generateNonce(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   return Buffer.from(bytes).toString("base64url");
-}
-
-/**
- * ✅ 安全地验证重定向 URL
- * 只允许相对路径，拒绝协议相对 URL（//evil.com）和外部 URL
- */
-function safeRedirectPath(input: string, fallback: string): string {
-  // 必须是字符串且非空
-  if (typeof input !== "string" || input.trim().length === 0) {
-    return fallback;
-  }
-
-  const trimmed = input.trim();
-
-  // 拒绝协议相对 URL: //evil.com
-  if (trimmed.startsWith("//")) {
-    return fallback;
-  }
-
-  // 拒绝绝对 URL: https://evil.com
-  if (/^[a-zA-Z][a-zA-Z0-9+\-.]*:/.test(trimmed)) {
-    return fallback;
-  }
-
-  // 只接受以 / 开头的相对路径
-  if (trimmed.startsWith("/")) {
-    return trimmed;
-  }
-
-  return fallback;
 }
 
 export async function middleware(request: NextRequest) {
@@ -159,12 +130,22 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
+    // API 与受保护页面严禁因为 Purpose: prefetch / next-router-prefetch 跳过中间件限流与鉴权
+    "/api",
+    "/api/:path*",
+    "/projects",
+    "/projects/:path*",
+    "/admin",
+    "/admin/:path*",
+    "/dashboard",
+    "/dashboard/:path*",
     {
-      source: "/((?!_next/static|_next/image|favicon.ico).*)",
+      source:
+        "/((?!api(?:/|$)|projects(?:/|$)|admin(?:/|$)|dashboard(?:/|$)|_next/static|_next/image|favicon.ico).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
-        { type: "header", key: "purpose", value: "prefetch" }
-      ]
-    }
+        { type: "header", key: "purpose", value: "prefetch" },
+      ],
+    },
   ],
 };

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { isAuthEnabled } from '@/lib/auth-config';
+import { safeRedirectPath } from '@/lib/auth/safe-redirect';
 import { createSupabaseBrowserClient } from '@/lib/supabase/browser';
 
 export default function LoginPage({
@@ -12,8 +13,7 @@ export default function LoginPage({
 }: {
   searchParams: { next?: string; sso?: string; error?: string };
 }) {
-  const nextPath =
-    searchParams.next?.startsWith('/') ? searchParams.next : '/projects';
+  const nextPath = safeRedirectPath(searchParams.next, '/projects');
   const ssoPending = searchParams.sso === 'pending';
   const ssoFailed = searchParams.error === 'sso_failed';
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { listSpecVersions, restoreSpecVersion } from "@/lib/app-spec/spec-versions";
 
@@ -28,6 +29,9 @@ export async function POST(
   try {
     const access = await fetchProjectWithAccess(params.id, "id");
     if (!access.ok) return access.response;
+
+    const writeDenied = await guardProjectWriteAccess(params.id);
+    if (writeDenied) return writeDenied;
 
     const body = await req.json().catch(() => ({}));
     const versionId = body.versionId as string;

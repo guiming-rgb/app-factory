@@ -8,9 +8,12 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createComponentLogger } from "@/lib/logger";
 import Stripe from "stripe";
-import { LIVE_SUBSCRIPTION_STATUSES, getSubscription } from "./subscriptions";
-import { HARDCODED_PLANS, getPlanById, getStripePriceId, type BillingInterval, type PlanTier } from "./pricing";
-import { tierLimits } from "@/lib/auth/quota";
+import {
+  LIVE_SUBSCRIPTION_STATUSES,
+  getSubscription,
+  syncOwnerTier,
+} from "./subscriptions";
+import { HARDCODED_PLANS, getStripePriceId, type BillingInterval } from "./pricing";
 
 const log = createComponentLogger("billing:invoicing");
 
@@ -66,40 +69,6 @@ function planFromPrice(subscription: any): string | null {
   return null;
 }
 
-const TIER_RANK: Record<PlanTier, number> = { free: 0, pro: 1, enterprise: 2 };
-
-/**
- * 工作区付费后，所有者个人的项目、代码生成额度跟着升级；取消后回到名下仍有效的最高档，没有就是免费。
- * 以前付款只改工作区订阅，个人额度一直按免费版的 3 个项目封顶
- */
-async function syncOwnerTier(workspaceId: string): Promise<void> {
-  const supabase = getSupabaseAdmin();
-  const { data: workspace, error } = await supabase.from("workspaces").select("owner_id").eq("id", workspaceId).maybeSingle();
-  assertSupabaseWrite("读取工作区", error);
-  const ownerId = workspace?.owner_id as string | undefined;
-  if (!ownerId) return;
-  const { data: owned, error: ownedError } = await supabase.from("workspaces").select("id").eq("owner_id", ownerId);
-  assertSupabaseWrite("读取名下工作区", ownedError);
-  const ids = (owned ?? []).map((row: { id: string }) => row.id);
-  let tier: PlanTier = "free";
-  if (ids.length > 0) {
-    const { data: subs, error: subsError } = await supabase.from("workspace_subscriptions").select("plan_id, status").in("workspace_id", ids);
-    assertSupabaseWrite("读取名下订阅", subsError);
-    for (const sub of subs ?? []) {
-      if (!LIVE_SUBSCRIPTION_STATUSES.has(String(sub.status))) continue;
-      const planTier = getPlanById(String(sub.plan_id))?.tier ?? "free";
-      if (TIER_RANK[planTier] > TIER_RANK[tier]) tier = planTier;
-    }
-  }
-  const limits = tierLimits(tier);
-  const { error: quotaError } = await supabase.from("user_quotas").upsert({
-    user_id: ownerId, tier,
-    projects_limit: limits.projects, codegen_limit: limits.codegen, storage_limit_mb: limits.storage,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "user_id" });
-  assertSupabaseWrite("同步所有者额度", quotaError);
-}
-
 /**
  * 以 Stripe 上的最新状态为准同步本地订阅。每个订阅、发票事件都回源取一次：
  * 乱序或重试送来的旧快照不会把新状态改回去（以前取消后会被旧的 updated 事件改回 active）；
@@ -110,9 +79,21 @@ async function syncSubscription(subscriptionId: string, fallbackWorkspaceId?: st
   const workspaceId: string | undefined = stripeSub.metadata?.workspace_id ?? fallbackWorkspaceId;
   const status = STATUS_VALUES.has(stripeSub.status) ? stripeSub.status as string : "unpaid";
   const ended = status === "canceled" || status === "incomplete_expired";
+  const matchedPlan = planFromPrice(stripeSub);
+  if (!ended && !matchedPlan && stripeSub?.items?.data?.[0]?.price?.id) {
+    log.warn(
+      {
+        subscriptionId,
+        workspaceId,
+        priceId: stripeSub.items.data[0].price.id,
+        metadataPlanId: stripeSub.metadata?.plan_id,
+      },
+      "[billing] Stripe price_id 未匹配任何已知套餐配置，回退 metadata.plan_id",
+    );
+  }
   const values = {
     status,
-    plan_id: ended ? "free" : planFromPrice(stripeSub) ?? stripeSub.metadata?.plan_id ?? "pro",
+    plan_id: ended ? "free" : matchedPlan ?? stripeSub.metadata?.plan_id ?? "pro",
     stripe_subscription_id: subscriptionId,
     stripe_customer_id: typeof stripeSub.customer === "string" ? stripeSub.customer : stripeSub.customer?.id ?? null,
     current_period_start: periodOf(stripeSub, "current_period_start"),
@@ -138,10 +119,42 @@ async function syncSubscription(subscriptionId: string, fallbackWorkspaceId?: st
     .select("stripe_subscription_id, status").eq("workspace_id", workspaceId).maybeSingle();
   assertSupabaseWrite("读取本地订阅", readError);
   const linked = local?.stripe_subscription_id as string | null | undefined;
-  // 工作区已经关联了另一份订阅：这份已结束（迟到的旧事件），或那份仍然有效，都不覆盖
-  if (linked && linked !== subscriptionId && (!LIVE_SUBSCRIPTION_STATUSES.has(status) || LIVE_SUBSCRIPTION_STATUSES.has(String(local?.status)))) {
-    log.warn({ workspaceId, subscriptionId, linked }, "[billing] 忽略不是当前关联的订阅");
-    return;
+  if (linked && linked !== subscriptionId) {
+    // 迟到的旧订阅结束事件：绝不覆盖当前关联订阅
+    if (!LIVE_SUBSCRIPTION_STATUSES.has(status)) {
+      log.warn({ workspaceId, subscriptionId, linked }, "[billing] 忽略不是当前关联的已结束订阅");
+      return;
+    }
+    // 收到新的有效付费订阅，而本地仍记着旧订阅有效：回源核对旧订阅在 Stripe 的实时状态，
+    // 避免“旧 canceled Webhook 晚到、新 active Webhook 先到”导致已付款新订阅被永久丢弃
+    if (LIVE_SUBSCRIPTION_STATUSES.has(String(local?.status))) {
+      let linkedLive = true;
+      try {
+        const linkedSub = (await getStripe().subscriptions.retrieve(linked)) as any;
+        const linkedStatus = STATUS_VALUES.has(linkedSub?.status) ? String(linkedSub.status) : "unpaid";
+        linkedLive = LIVE_SUBSCRIPTION_STATUSES.has(linkedStatus);
+      } catch (err: any) {
+        const isNotFound = err?.statusCode === 404 || err?.code === "resource_missing";
+        if (isNotFound) {
+          linkedLive = false;
+        } else {
+          throw err;
+        }
+      }
+      if (linkedLive) {
+        log.error(
+          { workspaceId, subscriptionId, linked },
+          "[billing] CRITICAL: 检测到同一工作区在 Stripe 同时存在两份有效订阅，拒绝静默忽略",
+        );
+        throw new Error(
+          `[billing] Concurrent active Stripe subscriptions detected for workspace ${workspaceId}: linked=${linked}, incoming=${subscriptionId}`,
+        );
+      }
+      log.info(
+        { workspaceId, subscriptionId, previousLinked: linked },
+        "[billing] 回源确认旧订阅已在 Stripe 失效，允许新有效订阅接管",
+      );
+    }
   }
   const { error } = await supabase.from("workspace_subscriptions").upsert({ workspace_id: workspaceId, ...values }, { onConflict: "workspace_id" });
   assertSupabaseWrite("写入订阅状态", error);

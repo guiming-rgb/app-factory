@@ -4,6 +4,7 @@ import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { fingerprintAppSpec } from "@/lib/app-spec/spec-fingerprint";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { getApiUser } from "@/lib/auth/api-user";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { CodegenQuotaError } from "@/lib/billing/project-codegen-entitlement";
 import { ensureEffectiveCodegenArtifact } from "@/lib/codegen/effective-artifact";
@@ -47,6 +48,9 @@ export async function GET(
       built,
       userId: user?.id,
     });
+    if (result.status === "denied") {
+      return result.response;
+    }
     if (result.status === "active") {
       return NextResponse.json(
         {
@@ -102,6 +106,10 @@ export async function POST(
     }>(projectId, "id, title, idea, final_report, spec_override");
     if (!access.ok) {
       return access.response;
+    }
+    const writeDenied = await guardProjectWriteAccess(projectId);
+    if (writeDenied) {
+      return writeDenied;
     }
     const body = (await req.json().catch(() => ({}))) as {
       spec?: unknown;

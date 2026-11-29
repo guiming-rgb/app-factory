@@ -1,5 +1,8 @@
 import { inngest } from "@/lib/inngest/client";
-import { assertInngestProjectOwner } from "@/lib/auth/inngest-project-auth";
+import {
+  assertInngestProjectAccess,
+  isInngestAuthorizationError,
+} from "@/lib/auth/inngest-project-auth";
 import { codegenInngestFunctions } from "@/lib/inngest/codegen-functions";
 
 /**
@@ -14,6 +17,9 @@ export const generateProjectReport = inngest.createFunction(
     concurrency: { limit: 3 },
     triggers: [{ event: "project/generate.requested" }],
     onFailure: async ({ event, error }) => {
+      // 鉴权失败绝不把在途或已完成项目改写为 failed
+      if (isInngestAuthorizationError(error)) return;
+
       const original = event.data.event?.data as
         | { projectId?: string }
         | undefined;
@@ -32,7 +38,7 @@ export const generateProjectReport = inngest.createFunction(
       throw new Error("缺少 projectId");
     }
 
-    await assertInngestProjectOwner(projectId, userId);
+    await assertInngestProjectAccess(projectId, userId);
 
     const plan = await step.run("workflow-plan", async () => {
       const { getProjectWorkflowPlan } = await import("@/lib/workflow");

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { getApiUser } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
@@ -70,6 +71,9 @@ export async function POST(
       spec_override: Record<string, unknown> | null;
     }>(params.id, "id, spec_override");
     if (!access.ok) return access.response;
+
+    const writeDenied = await guardProjectWriteAccess(params.id);
+    if (writeDenied) return writeDenied;
 
     const user = await getApiUser();
 

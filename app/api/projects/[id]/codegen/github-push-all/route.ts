@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
+import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import {
   CODEGEN_PUSH_TARGETS,
   ensureCompletedCodegenRun,
@@ -41,6 +43,15 @@ export async function POST(
     if (denied) {
       return denied;
     }
+    const writeDenied = await guardProjectWriteAccess(params.id);
+    if (writeDenied) {
+      return writeDenied;
+    }
+
+    const limited = await enforceRateLimit(req, "codegen", user.id);
+    if (limited) {
+      return limited;
+    }
 
     const body = (await req.json().catch(() => ({}))) as {
       ensure?: boolean;
@@ -62,7 +73,8 @@ export async function POST(
         if (!run && ensure) {
           run = await ensureCompletedCodegenRun({
             projectId: params.id,
-            target
+            target,
+            userId: user.id,
           });
           created = true;
         }

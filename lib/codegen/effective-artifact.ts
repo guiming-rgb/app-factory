@@ -1,4 +1,6 @@
+import type { NextResponse } from "next/server";
 import type { SpecBuildResult } from "@/lib/app-spec/from-report";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import {
   recordProjectCodegenUsage,
   requireCodegenEntitlement,
@@ -19,13 +21,17 @@ type EffectiveArtifactResult =
   | {
       status: "active";
       run: CodegenRunRow;
+    }
+  | {
+      status: "denied";
+      response: NextResponse;
     };
 
 async function runTarget(
   target: CodegenTarget,
   projectId: string,
   userId?: string,
-): Promise<CodegenRunRow> {
+): Promise<CodegenRunRow & { executionClaimed?: boolean }> {
   if (target === "flutter") {
     const { runFlutterCodegenSync } = await import("./run-flutter-sync");
     return runFlutterCodegenSync({ projectId, userId });
@@ -40,7 +46,8 @@ async function runTarget(
 
 /**
  * 只复用与 effective spec 指纹一致的 completed artifact。
- * 未命中时必须经过完整 executor；并发已有 active run 时不重入。
+ * 未命中时必须先校验写权限（防止 viewer 借下载接口触发消耗配额的新生成），再经过完整 executor；
+ * 并发已有 active run 时不重入也不重复扣费。
  */
 export async function ensureEffectiveCodegenArtifact(input: {
   projectId: string;
@@ -58,9 +65,14 @@ export async function ensureEffectiveCodegenArtifact(input: {
     return { status: "ready", cache: "hit", artifact: cached };
   }
 
+  const writeDenied = await guardProjectWriteAccess(input.projectId);
+  if (writeDenied) {
+    return { status: "denied", response: writeDenied };
+  }
+
   const entitlement = await requireCodegenEntitlement(input.projectId);
   const run = await runTarget(input.target, input.projectId, input.userId);
-  if (run.status === "queued" || run.status === "running") {
+  if (run.executionClaimed === false || run.status === "queued" || run.status === "running") {
     return { status: "active", run };
   }
   await recordProjectCodegenUsage(entitlement);

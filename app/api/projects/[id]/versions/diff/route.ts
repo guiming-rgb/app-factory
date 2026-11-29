@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
-import { diffVersions } from "@/lib/versioning/version-service";
+import { computeDiff, getSpecVersion } from "@/lib/versioning/version-service";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -61,19 +61,25 @@ export async function GET(
       );
     }
 
-    const diff = await diffVersions(from, to);
-
-    // Fetch version metadata for context
-    const { getSpecVersion } = await import("@/lib/versioning/version-service");
+    // 先查询并严格核验两个版本均真实归属于 params.id，彻底阻断跨项目 IDOR
     const [vA, vB] = await Promise.all([
       getSpecVersion(from),
       getSpecVersion(to),
     ]);
 
+    if (!vA || !vB || vA.projectId !== params.id || vB.projectId !== params.id) {
+      return NextResponse.json(
+        { error: "版本不存在或不属于当前项目" },
+        { status: 404 },
+      );
+    }
+
+    const diff = computeDiff(vA.spec, vB.spec);
+
     return NextResponse.json({
       diff,
-      versionA: vA ? { id: vA.id, versionNumber: vA.versionNumber } : null,
-      versionB: vB ? { id: vB.id, versionNumber: vB.versionNumber } : null,
+      versionA: { id: vA.id, versionNumber: vA.versionNumber },
+      versionB: { id: vB.id, versionNumber: vB.versionNumber },
     });
   } catch (err: unknown) {
     const message =

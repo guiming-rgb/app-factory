@@ -183,6 +183,18 @@ export async function withCodegenEntitlement<T>(
 ): Promise<T> {
   const entitlement = await requireCodegenEntitlement(projectId);
   const result = await run();
-  await recordProjectCodegenUsage(entitlement);
+  const maybeRun = result as
+    | { executionClaimed?: unknown; status?: unknown }
+    | null
+    | undefined;
+  const shouldBill =
+    !maybeRun ||
+    (maybeRun.executionClaimed !== false &&
+      maybeRun.status !== "queued" &&
+      maybeRun.status !== "running" &&
+      maybeRun.status !== "failed");
+  if (shouldBill) {
+    await recordProjectCodegenUsage(entitlement);
+  }
   return result;
 }

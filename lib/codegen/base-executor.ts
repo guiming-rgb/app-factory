@@ -36,6 +36,7 @@ import { assessSpecQuality } from "@/lib/app-spec/spec-quality";
 import { isTodoAppSpec } from "@/lib/app-spec/detect-todo-app";
 import { writeArtifactFile, writePreviewHtml } from "@/lib/codegen/artifacts";
 import { generateSpecPreviewHtml } from "@/lib/codegen/preview-html";
+import * as codegenRuns from "@/lib/codegen/runs";
 import {
   createCodegenRun,
   getCodegenRun,
@@ -384,7 +385,7 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
   private async throwIfCancellationRequested(runId: string): Promise<void> {
     const run = await getCodegenRun(runId);
     const metadata = (run?.metadata ?? {}) as Record<string, unknown>;
-    if (metadata.cancelRequested !== true) return;
+    if (run?.status !== "failed" && metadata.cancelRequested !== true) return;
 
     const message = "用户已取消代码生成任务";
     await markCodegenRunFailed(runId, message);
@@ -552,6 +553,21 @@ export abstract class BaseCodegenExecutor<TGate extends CodegenGateResult = Code
       ...extraMeta,
     };
 
+    const hasCompleteWithLock = Object.keys(codegenRuns).includes(
+      "completeCodegenRunWithLock",
+    );
+    if (
+      hasCompleteWithLock &&
+      typeof codegenRuns.completeCodegenRunWithLock === "function"
+    ) {
+      await codegenRuns.completeCodegenRunWithLock(runId, {
+        artifact_path: state.artifactPath,
+        spec_source: built.source,
+        metadata: baseMeta,
+      });
+      return;
+    }
+
     await markCodegenRunCompleted(runId, {
       artifact_path: state.artifactPath,
       spec_source: built.source,
@@ -589,7 +605,7 @@ export async function runCodegenSync(
   target: CodegenTarget,
   executor: BaseCodegenExecutor<any>,
   input: { projectId: string; userId?: string },
-): Promise<CodegenRunRow> {
+): Promise<CodegenRunRow & { executionClaimed?: boolean }> {
   const run = await createCodegenRun({
     projectId: input.projectId,
     target,
@@ -609,5 +625,5 @@ export async function runCodegenSync(
   if (!done || done.status !== "completed" || !done.artifact_path) {
     throw new Error(done?.log ?? `${target} 生成未完成`);
   }
-  return done;
+  return { ...done, executionClaimed: true };
 }

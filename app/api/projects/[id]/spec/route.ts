@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { validateAppSpec } from "@/lib/app-spec/validate";
 import { assessSpecQuality } from "@/lib/app-spec/spec-quality";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
@@ -66,6 +67,11 @@ export async function PUT(
     }>(projectId, "id");
     if (!access.ok) {
       return access.response;
+    }
+
+    const writeDenied = await guardProjectWriteAccess(projectId);
+    if (writeDenied) {
+      return writeDenied;
     }
 
     const body = await req.json().catch(() => null);
@@ -142,6 +148,11 @@ export async function DELETE(
     }>(projectId, "id");
     if (!access.ok) {
       return access.response;
+    }
+
+    const writeDenied = await guardProjectWriteAccess(projectId);
+    if (writeDenied) {
+      return writeDenied;
     }
 
     const { error } = await getSupabaseAdmin()

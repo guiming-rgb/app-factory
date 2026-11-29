@@ -26,26 +26,28 @@ function latestCompleted(
 async function executeCodegen(
   target: CodegenTarget,
   projectId: string,
-  runId: string
+  runId: string,
+  userId?: string,
 ): Promise<void> {
   if (target === "flutter") {
     const { executeFlutterCodegen } = await import("@/lib/codegen/execute-flutter");
-    await executeFlutterCodegen({ projectId, runId });
+    await executeFlutterCodegen({ projectId, runId, userId });
     return;
   }
   if (target === "wechat") {
     const { executeWechatCodegen } = await import("@/lib/codegen/execute-wechat");
-    await executeWechatCodegen({ projectId, runId });
+    await executeWechatCodegen({ projectId, runId, userId });
     return;
   }
   const { executeHarmonyCodegen } = await import("@/lib/codegen/execute-harmony");
-  await executeHarmonyCodegen({ projectId, runId });
+  await executeHarmonyCodegen({ projectId, runId, userId });
 }
 
 /** 确保某 target 存在 completed run（无则同步执行 codegen） */
 export async function ensureCompletedCodegenRun(input: {
   projectId: string;
   target: CodegenTarget;
+  userId?: string;
 }): Promise<CodegenRunRow> {
   const runs = await listCodegenRuns(input.projectId, 30);
   const existing = latestCompleted(runs, input.target);
@@ -61,7 +63,7 @@ export async function ensureCompletedCodegenRun(input: {
       `${input.target} codegen 已在进行中（runId=${run.id}, status=${run.status}）`,
     );
   }
-  await executeCodegen(input.target, input.projectId, run.id);
+  await executeCodegen(input.target, input.projectId, run.id, input.userId);
   const done = await getCodegenRun(run.id);
   if (!done || done.status !== "completed" || !done.artifact_path) {
     throw new Error(

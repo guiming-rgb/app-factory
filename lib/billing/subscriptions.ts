@@ -8,7 +8,13 @@
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createComponentLogger } from "@/lib/logger";
 import Stripe from "stripe";
-import { getPlanById, getStripePriceId, type BillingInterval } from "./pricing";
+import { tierLimits } from "@/lib/auth/quota";
+import {
+  getPlanById,
+  getStripePriceId,
+  type BillingInterval,
+  type PlanTier,
+} from "./pricing";
 
 const log = createComponentLogger("billing:subscriptions");
 
@@ -74,6 +80,74 @@ export function effectivePlanId(sub: Pick<WorkspaceSubscription, "planId" | "sta
   return sub && LIVE_SUBSCRIPTION_STATUSES.has(sub.status) ? sub.planId : "free";
 }
 
+const TIER_RANK: Record<PlanTier, number> = { free: 0, pro: 1, enterprise: 2 };
+
+function assertBillingWrite(
+  operation: string,
+  error: { message: string } | null,
+): void {
+  if (error) {
+    throw new Error(`${operation}失败：${error.message}`);
+  }
+}
+
+/**
+ * 按所有者名下全部工作区仍有效的最高订阅档位同步 user_quotas；
+ * 取消、降级或删除工作区后必须调用，确保个人配额与工作区订阅保持一致。
+ */
+export async function syncOwnerTierForOwner(ownerId: string): Promise<void> {
+  if (!ownerId) return;
+  const supabase = getSupabaseAdmin();
+  const { data: owned, error: ownedError } = await supabase
+    .from("workspaces")
+    .select("id")
+    .eq("owner_id", ownerId);
+  assertBillingWrite("读取名下工作区", ownedError);
+  const ids = (owned ?? []).map((row: { id: string }) => row.id);
+  let tier: PlanTier = "free";
+  if (ids.length > 0) {
+    const { data: subs, error: subsError } = await supabase
+      .from("workspace_subscriptions")
+      .select("plan_id, status")
+      .in("workspace_id", ids);
+    assertBillingWrite("读取名下订阅", subsError);
+    for (const sub of subs ?? []) {
+      if (!LIVE_SUBSCRIPTION_STATUSES.has(String(sub.status))) continue;
+      const planTier = getPlanById(String(sub.plan_id))?.tier ?? "free";
+      if (TIER_RANK[planTier] > TIER_RANK[tier]) tier = planTier;
+    }
+  }
+  const limits = tierLimits(tier);
+  const { error: quotaError } = await supabase.from("user_quotas").upsert(
+    {
+      user_id: ownerId,
+      tier,
+      projects_limit: limits.projects,
+      codegen_limit: limits.codegen,
+      storage_limit_mb: limits.storage,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "user_id" },
+  );
+  assertBillingWrite("同步所有者额度", quotaError);
+}
+
+/**
+ * 工作区付费/降级/取消后，同步工作区所有者的个人配额档位。
+ */
+export async function syncOwnerTier(workspaceId: string): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  const { data: workspace, error } = await supabase
+    .from("workspaces")
+    .select("owner_id")
+    .eq("id", workspaceId)
+    .maybeSingle();
+  assertBillingWrite("读取工作区", error);
+  const ownerId = workspace?.owner_id as string | undefined;
+  if (!ownerId) return;
+  await syncOwnerTierForOwner(ownerId);
+}
+
 async function getOrCreateStripeCustomer(workspaceId: string, workspaceName: string): Promise<string> {
   const supabase = getSupabaseAdmin();
   const { data: existingSub } = await supabase
@@ -88,9 +162,14 @@ async function getOrCreateStripeCustomer(workspaceId: string, workspaceName: str
     const { data: user } = await supabase.auth.admin.getUserById(workspace.owner_id);
     customerEmail = user?.user?.email ?? undefined;
   }
-  const customer = await getStripe().customers.create({
-    name: workspaceName, email: customerEmail, metadata: { workspace_id: workspaceId },
-  });
+  const customer = await getStripe().customers.create(
+    {
+      name: workspaceName,
+      email: customerEmail,
+      metadata: { workspace_id: workspaceId },
+    },
+    { idempotencyKey: `workspace-customer:${workspaceId}` },
+  );
   return customer.id;
 }
 
@@ -102,29 +181,8 @@ async function upsertFreeSubscription(workspaceId: string): Promise<string> {
       { onConflict: "workspace_id" },
     ).select("id").single();
   if (error) { log.error({ workspaceId, error }, "Failed to upsert free subscription"); throw error; }
+  await syncOwnerTier(workspaceId);
   return data.id;
-}
-
-async function createLocalSubscription(workspaceId: string, planId: string, interval: BillingInterval): Promise<string> {
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("workspace_subscriptions").upsert(
-      {
-        workspace_id: workspaceId, plan_id: planId, status: "active",
-        current_period_start: new Date().toISOString(),
-        current_period_end: new Date(interval === "monthly" ? Date.now() + 30 * 86400000 : Date.now() + 365 * 86400000).toISOString(),
-      },
-      { onConflict: "workspace_id" },
-    ).select("id").single();
-  if (error) { log.error({ workspaceId, error }, "Failed to create local subscription"); throw error; }
-  return data.id;
-}
-
-async function getStripeSubscriptionItemId(stripeSubId: string): Promise<string | null> {
-  try {
-    const sub = await getStripe().subscriptions.retrieve(stripeSubId);
-    return sub.items.data[0]?.id ?? null;
-  } catch { return null; }
 }
 
 // ── Public API ─────────────────────────────────────────────────
@@ -140,13 +198,15 @@ export async function createSubscription(
 
   const plan = getPlanById(planId);
   if (!plan) throw new Error(`Invalid plan: ${planId}`);
-  if (plan.tier === "free") return { checkoutUrl: "", subscriptionId: await upsertFreeSubscription(workspaceId) };
 
-  // 已有有效的付费订阅：再走一次 Checkout 会多出一份订阅、重复扣费。改套餐走 changePlan 或账单门户
+  // 已有有效的 Stripe 订阅时（无论目标是否为 free，也不依赖本地 planId 是否被污染），
+  // 必须先通过 cancelSubscription / changePlan / Billing Portal 处理，防止重复扣费或本地切 free 但 Stripe 继续扣费
   const current = await getSubscription(workspaceId);
-  if (current?.stripeSubscriptionId && current.planId !== "free" && LIVE_SUBSCRIPTION_STATUSES.has(current.status)) {
+  if (current?.stripeSubscriptionId && LIVE_SUBSCRIPTION_STATUSES.has(current.status)) {
     throw new Error("Workspace already has an active subscription");
   }
+
+  if (plan.tier === "free") return { checkoutUrl: "", subscriptionId: await upsertFreeSubscription(workspaceId) };
 
   if (!isStripeConfigured()) {
     throw new Error(
@@ -197,12 +257,36 @@ export async function getSubscription(workspaceId: string): Promise<WorkspaceSub
 export async function cancelSubscription(workspaceId: string): Promise<void> {
   const supabase = getSupabaseAdmin();
   const sub = await getSubscription(workspaceId);
-  if (!sub || sub.planId === "free") return;
+  if (!sub || (!sub.stripeSubscriptionId && sub.planId === "free")) return;
   if (sub.stripeSubscriptionId && isStripeConfigured()) {
-    await getStripe().subscriptions.update(sub.stripeSubscriptionId, { cancel_at_period_end: true });
-    await supabase.from("workspace_subscriptions").update({ cancel_at: new Date(Date.now() + 30 * 86400000).toISOString(), updated_at: new Date().toISOString() }).eq("workspace_id", workspaceId);
+    const updated = (await getStripe().subscriptions.update(sub.stripeSubscriptionId, {
+      cancel_at_period_end: true,
+    })) as any;
+    const cancelAtSec =
+      updated?.cancel_at ??
+      updated?.current_period_end ??
+      updated?.items?.data?.[0]?.current_period_end;
+    const cancelAtIso =
+      typeof cancelAtSec === "number" && cancelAtSec > 0
+        ? new Date(cancelAtSec * 1000).toISOString()
+        : sub.currentPeriodEnd ?? new Date(Date.now() + 30 * 86400000).toISOString();
+    const { error } = await supabase
+      .from("workspace_subscriptions")
+      .update({ cancel_at: cancelAtIso, updated_at: new Date().toISOString() })
+      .eq("workspace_id", workspaceId);
+    assertBillingWrite("更新订阅取消时间", error);
   } else {
-    await supabase.from("workspace_subscriptions").update({ status: "canceled", cancel_at: new Date().toISOString(), plan_id: "free", updated_at: new Date().toISOString() }).eq("workspace_id", workspaceId);
+    const { error } = await supabase
+      .from("workspace_subscriptions")
+      .update({
+        status: "canceled",
+        cancel_at: new Date().toISOString(),
+        plan_id: "free",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", workspaceId);
+    assertBillingWrite("取消本地订阅", error);
+    await syncOwnerTier(workspaceId);
   }
 }
 
@@ -213,7 +297,12 @@ export async function resumeSubscription(workspaceId: string): Promise<void> {
   if (sub.stripeSubscriptionId && isStripeConfigured()) {
     await getStripe().subscriptions.update(sub.stripeSubscriptionId, { cancel_at_period_end: false });
   }
-  await supabase.from("workspace_subscriptions").update({ status: "active", cancel_at: null, updated_at: new Date().toISOString() }).eq("workspace_id", workspaceId);
+  const { error } = await supabase
+    .from("workspace_subscriptions")
+    .update({ status: "active", cancel_at: null, updated_at: new Date().toISOString() })
+    .eq("workspace_id", workspaceId);
+  assertBillingWrite("恢复订阅状态", error);
+  await syncOwnerTier(workspaceId);
 }
 
 export async function changePlan(workspaceId: string, newPlanId: string): Promise<WorkspaceSubscription> {
@@ -222,18 +311,41 @@ export async function changePlan(workspaceId: string, newPlanId: string): Promis
   if (!currentSub) throw new Error("No existing subscription to change");
   const newPlan = getPlanById(newPlanId);
   if (!newPlan) throw new Error(`Invalid plan: ${newPlanId}`);
-  if (currentSub.planId === "free" && newPlan.tier !== "free") throw new Error("Upgrade from free requires createSubscription");
-  if (newPlan.tier === "free") { await cancelSubscription(workspaceId); return (await getSubscription(workspaceId))!; }
-  if (currentSub.stripeSubscriptionId && isStripeConfigured()) {
-    const priceId = getStripePriceId(newPlanId, "monthly");
-    if (!priceId) throw new Error(`No Stripe price for ${newPlanId}`);
-    await getStripe().subscriptions.update(currentSub.stripeSubscriptionId, {
-      items: [{ id: (await getStripeSubscriptionItemId(currentSub.stripeSubscriptionId))!, price: priceId }],
-      proration_behavior: "always_invoice",
-    });
+  if (
+    (!LIVE_SUBSCRIPTION_STATUSES.has(currentSub.status) || currentSub.planId === "free") &&
+    newPlan.tier !== "free"
+  ) {
+    throw new Error("Upgrade from free or inactive subscription requires createSubscription");
   }
-  const { data, error } = await supabase.from("workspace_subscriptions").update({ plan_id: newPlanId, status: "active", updated_at: new Date().toISOString() }).eq("workspace_id", workspaceId).select("*").single();
+  if (newPlan.tier === "free") {
+    await cancelSubscription(workspaceId);
+    return (await getSubscription(workspaceId))!;
+  }
+  if (!currentSub.stripeSubscriptionId || !isStripeConfigured()) {
+    throw new Error("Active Stripe subscription and STRIPE_SECRET_KEY are required to change paid plan");
+  }
+  const stripeSub = (await getStripe().subscriptions.retrieve(currentSub.stripeSubscriptionId)) as any;
+  const firstItem = stripeSub?.items?.data?.[0];
+  const itemId = firstItem?.id as string | undefined;
+  if (!itemId) {
+    throw new Error(`Stripe subscription ${currentSub.stripeSubscriptionId} has no subscription item`);
+  }
+  const currentInterval: BillingInterval =
+    firstItem?.price?.recurring?.interval === "year" ? "yearly" : "monthly";
+  const priceId = getStripePriceId(newPlanId, currentInterval);
+  if (!priceId) throw new Error(`No Stripe price for ${newPlanId}/${currentInterval}`);
+  await getStripe().subscriptions.update(currentSub.stripeSubscriptionId, {
+    items: [{ id: itemId, price: priceId }],
+    proration_behavior: "always_invoice",
+  });
+  const { data, error } = await supabase
+    .from("workspace_subscriptions")
+    .update({ plan_id: newPlanId, status: "active", updated_at: new Date().toISOString() })
+    .eq("workspace_id", workspaceId)
+    .select("*")
+    .single();
   if (error) { log.error({ workspaceId, error }, "Failed to change plan"); throw new Error("Failed to update subscription"); }
+  await syncOwnerTier(workspaceId);
   return mapRowToWorkspaceSubscription(data);
 }
 

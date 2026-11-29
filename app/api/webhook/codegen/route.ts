@@ -1,7 +1,13 @@
-import { withCodegenEntitlement } from "@/lib/billing/project-codegen-entitlement";
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase";
 import { createHash } from "crypto";
+import { checkUserProjectWriteAccess } from "@/lib/auth/project-write-access";
+import { enforceRateLimit } from "@/lib/auth/rate-limit";
+import {
+  checkProjectCodegenEntitlement,
+  recordProjectCodegenUsage,
+} from "@/lib/billing/project-codegen-entitlement";
+import { findActiveCodegenRuns } from "@/lib/codegen/runs";
+import { getSupabaseAdmin } from "@/lib/supabase";
 
 // 请求里同步跑完整生成或推送，和单平台生成路由一样给足 300 秒；平台中途掐断会留下一直 running 的记录
 export const maxDuration = 300;
@@ -51,6 +57,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid API Key" }, { status: 401 });
     }
 
+    const rawScopes = (keyData as { scopes?: unknown }).scopes;
+    const scopes = Array.isArray(rawScopes)
+      ? rawScopes.filter((s): s is string => typeof s === "string")
+      : [];
+    const hasWriteScope =
+      scopes.includes("*") ||
+      scopes.includes("codegen:write") ||
+      scopes.includes("codegen");
+    if (!hasWriteScope) {
+      return NextResponse.json(
+        { error: "API Key lacks required codegen:write scope" },
+        { status: 403 },
+      );
+    }
+
+    const keyUserId = String((keyData as Record<string, unknown>).user_id ?? "");
+    if (!keyUserId) {
+      return NextResponse.json({ error: "Invalid API Key owner" }, { status: 401 });
+    }
+
+    const limited = await enforceRateLimit(req, "codegen", keyUserId);
+    if (limited) {
+      return limited;
+    }
+
     // 更新最后使用时间（fire-and-forget）
     void supabase
       .from("api_keys")
@@ -74,8 +105,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing projectId" }, { status: 400 });
     }
 
-    // ✅ 过滤并校验 target — 不再有未知 target 的 fallback
-    const targets = (rawTargets as string[]).filter(isValidTarget);
+    // ✅ 过滤、去重并校验 target — 防止重复传参翻倍计费或并发绕过
+    const targets = [...new Set((rawTargets as string[]).filter(isValidTarget))];
     if (targets.length === 0) {
       return NextResponse.json(
         { error: "No valid targets. Supported: flutter, wechat, harmony" },
@@ -83,59 +114,70 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 验证项目归属
-    const { data: project } = await supabase
-      .from("projects")
-      .select("id, owner_id")
-      .eq("id", projectId)
-      .maybeSingle();
-
-    const keyUserId = (keyData as Record<string, string>).user_id;
-    const projectOwnerId = (project as Record<string, string> | null)
-      ?.owner_id;
-
-    if (!project || projectOwnerId !== keyUserId) {
+    // 统一项目写权限校验（工作区项目遵循 workspace_members 写白名单，个人项目校验 owner_id）
+    const access = await checkUserProjectWriteAccess(keyUserId, projectId);
+    if (!access.allowed) {
       return NextResponse.json(
         { error: "Project not found or access denied" },
         { status: 403 }
       );
     }
 
-    // 并行执行各 target 的代码生成
+    const activeMap = await findActiveCodegenRuns(projectId, targets);
+    const targetsToCreate = targets.filter((t) => !activeMap[t]);
+    const entitlement =
+      targetsToCreate.length > 0
+        ? await checkProjectCodegenEntitlement(projectId, targetsToCreate.length)
+        : null;
+    if (entitlement && !entitlement.allowed) {
+      return NextResponse.json(
+        { error: entitlement.reason ?? "代码生成额度不足" },
+        { status: 402 },
+      );
+    }
+
+    // 并行执行各 target 的代码生成（透传 userId，重入活跃任务不重复扣费）
     const results = await Promise.allSettled(
       targets.map(async (target) => {
+        if (activeMap[target]) {
+          return { ...activeMap[target]!, executionClaimed: false };
+        }
         switch (target) {
           case "flutter": {
             const { runFlutterCodegenSync } = await import(
               "@/lib/codegen/run-flutter-sync"
             );
-            return await withCodegenEntitlement(projectId, () => runFlutterCodegenSync({ projectId }));
+            return await runFlutterCodegenSync({ projectId, userId: keyUserId });
           }
           case "wechat": {
             const { runWechatCodegenSync } = await import(
               "@/lib/codegen/run-wechat-sync"
             );
-            return await withCodegenEntitlement(projectId, () => runWechatCodegenSync({ projectId }));
+            return await runWechatCodegenSync({ projectId, userId: keyUserId });
           }
           case "harmony": {
             const { runHarmonyCodegenSync } = await import(
               "@/lib/codegen/run-harmony-sync"
             );
-            return await withCodegenEntitlement(projectId, () => runHarmonyCodegenSync({ projectId }));
+            return await runHarmonyCodegenSync({ projectId, userId: keyUserId });
           }
-          // unreachable due to isValidTarget filter
         }
       })
     );
 
-    // ✅ 返回每个 target 的详细结果，不再丢失失败信息
+    // ✅ 返回每个 target 的详细结果，并仅对实际新建且成功完成的 run 记账
     const succeeded: string[] = [];
     const failed: { target: string; error: string }[] = [];
+    let billableRuns = 0;
 
     targets.forEach((target, i) => {
       const result = results[i]!;
       if (result.status === "fulfilled") {
         succeeded.push(target);
+        const run = result.value as { executionClaimed?: boolean; status?: string };
+        if (run.executionClaimed !== false && run.status === "completed") {
+          billableRuns += 1;
+        }
       } else {
         failed.push({
           target,
@@ -146,6 +188,10 @@ export async function POST(req: NextRequest) {
         });
       }
     });
+
+    if (entitlement && billableRuns > 0) {
+      await recordProjectCodegenUsage(entitlement, billableRuns);
+    }
 
     return NextResponse.json({
       ok: failed.length === 0,

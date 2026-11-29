@@ -1,5 +1,5 @@
-import { requireProjectOwner } from "@/lib/auth/require-auth";
 import { NextRequest, NextResponse } from "next/server";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
 
@@ -14,18 +14,31 @@ export async function POST(
   req: NextRequest,
   { params }: { params: { id: string } }
 ) {
+  let quotaUserId: string | null = null;
+  let quotaConsumed = false;
+  let projectCreated = false;
+
   try {
     const access = await fetchProjectWithAccess<{
-      id: string; title: string; idea: string; spec_override: unknown; owner_id: string;
+      id: string; title: string; idea: string; spec_override: unknown; owner_id: string | null;
     }>(params.id, "id, title, idea, spec_override, owner_id");
     if (!access.ok) return access.response;
+
+    const writeDenied = await guardProjectWriteAccess(params.id);
+    if (writeDenied) return writeDenied;
 
     const body = await req.json().catch(() => ({}));
     const newTitle = (typeof body.title === "string" && body.title.trim()) ? body.title.trim() : `${access.project.title} (副本)`;
 
-    const { tryConsumeQuota } = await import("@/lib/auth/quota");
-    const quota = await tryConsumeQuota(access.project.owner_id, "project");
-    if (!quota.ok) return NextResponse.json({ error: quota.message }, { status: 403 });
+    // 扣减并归属到当前发起克隆的用户（开启登录时绝不盗刷原创建者配额）
+    const targetOwnerId = access.user?.id ?? access.project.owner_id ?? null;
+    if (targetOwnerId) {
+      const { tryConsumeQuota } = await import("@/lib/auth/quota");
+      const quota = await tryConsumeQuota(targetOwnerId, "project");
+      if (!quota.ok) return NextResponse.json({ error: quota.message }, { status: 403 });
+      quotaUserId = targetOwnerId;
+      quotaConsumed = true;
+    }
 
     const supabase = getSupabaseAdmin();
 
@@ -34,15 +47,21 @@ export async function POST(
       title: newTitle,
       idea: access.project.idea,
       spec_override: access.project.spec_override,
-      owner_id: access.project.owner_id,
+      owner_id: targetOwnerId,
       status: "pending",
     }).select("id, title").single();
 
     if (error || !cloned) {
+      if (quotaConsumed && quotaUserId) {
+        const { refundQuota } = await import("@/lib/auth/quota");
+        await refundQuota(quotaUserId, "project");
+        quotaConsumed = false;
+      }
       return NextResponse.json({ error: `克隆失败: ${error?.message}` }, { status: 500 });
     }
+    projectCreated = true;
 
-    // 复制记忆
+    // 复制记忆（best-effort，不阻塞已创建好的克隆项目）
     const { data: memories } = await supabase.from("memories").select("memory_type, content, importance").eq("project_id", params.id).limit(10);
     if (memories?.length) {
       await supabase.from("memories").insert(
@@ -52,6 +71,10 @@ export async function POST(
 
     return NextResponse.json({ ok: true, cloned: { id: cloned.id, title: cloned.title } });
   } catch (err) {
+    if (quotaConsumed && !projectCreated && quotaUserId) {
+      const { refundQuota } = await import("@/lib/auth/quota");
+      await refundQuota(quotaUserId, "project").catch(() => undefined);
+    }
     return NextResponse.json({ error: err instanceof Error ? err.message : "克隆失败" }, { status: 500 });
   }
 }

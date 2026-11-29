@@ -68,7 +68,7 @@ export function getStripePriceId(planId: string, interval: BillingInterval): str
 export function getLimitValue(limits: PricingPlan["limits"], metric: string): number {
   switch (metric) {
     case "codegen": return limits.codegenPerMonth;
-    case "storage": return limits.storageMB;
+    case "storage": return limits.storageMB === -1 ? -1 : limits.storageMB * 1024 * 1024;
     case "members": return limits.members;
     default: return 0;
   }

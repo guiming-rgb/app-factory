@@ -1,7 +1,7 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 
-import { getGlobalUsageStats } from "@/lib/usage-dashboard";
-import { getGlobalQualityStats } from "@/lib/codegen/quality-score";
+import { loadAdminDashboardStats } from "@/lib/usage-dashboard";
 import { UsageChart } from "@/components/UsageChart";
 import { UsageSummaryCards } from "@/components/UsageSummaryCards";
 import { AppShell } from "@/components/ui/app-shell";
@@ -24,7 +24,23 @@ const AGENT_NAMES: Record<string, string> = {
 };
 
 export default async function DashboardPage() {
-  const stats = await getGlobalUsageStats(30);
+  const result = await loadAdminDashboardStats(30);
+  if (result.status === "unauthenticated") {
+    redirect("/login?next=/dashboard");
+  }
+  if (result.status === "forbidden") {
+    return (
+      <AppShell title="用量">
+        <div className="mx-auto max-w-5xl">
+          <p className="rounded-lg border border-line bg-surface-raised p-6 text-ink-secondary">
+            无权访问全局用量仪表盘（仅平台管理员可查看）。
+          </p>
+        </div>
+      </AppShell>
+    );
+  }
+
+  const stats = result.stats;
 
   if (!stats) {
     return (

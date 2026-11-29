@@ -1,13 +1,31 @@
 import { NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
+import { isAuthEnabled } from "@/lib/auth-config";
 import { guardProjectCodegenWriteAccess } from "@/lib/auth/project-write-access";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
-import { mergeCodegenRunMetadata } from "@/lib/codegen/merge-run-metadata";
-import { getCodegenRun, markCodegenRunFailed } from "@/lib/codegen/runs";
+import {
+  CodegenRunMetadataStatusError,
+  mergeCodegenRunMetadata,
+} from "@/lib/codegen/merge-run-metadata";
+import { getCodegenRun, updateCodegenRun } from "@/lib/codegen/runs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+async function bestEffortCleanupRemote(runId: string): Promise<void> {
+  try {
+    const { cleanupForgeRemoteResources } = await import(
+      "@/lib/codegen/flutter-async-pipeline"
+    );
+    await cleanupForgeRemoteResources(runId);
+  } catch (err) {
+    console.warn(
+      `[codegen/cancel] cleanupForgeRemoteResources failed (${runId}):`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
 
 export async function POST(
   _req: Request,
@@ -15,7 +33,7 @@ export async function POST(
 ) {
   try {
     const user = await getApiUser();
-    if (!user) {
+    if (isAuthEnabled() && !user) {
       return unauthorizedResponse();
     }
 
@@ -35,21 +53,58 @@ export async function POST(
 
     if (run.status !== "queued" && run.status !== "running") {
       return NextResponse.json(
-        { error: "仅 queued/running 可取消" },
-        { status: 400 }
+        { error: "仅 queued/running 可取消", status: run.status },
+        { status: 409 }
       );
     }
 
-    if (run.status === "queued") {
-      await markCodegenRunFailed(run.id, "用户在任务启动前取消");
-      return NextResponse.json({ ok: true, runId: run.id, status: "failed" });
+    let currentStatus = run.status;
+    if (currentStatus === "queued") {
+      try {
+        await updateCodegenRun(
+          run.id,
+          { status: "failed", log: "用户在任务启动前取消" },
+          { fromStatus: "queued" },
+        );
+        await bestEffortCleanupRemote(run.id);
+        return NextResponse.json({ ok: true, runId: run.id, status: "failed" });
+      } catch {
+        const latest = await getCodegenRun(run.id);
+        if (latest?.status === "running") {
+          currentStatus = "running";
+        } else {
+          return NextResponse.json(
+            {
+              error: "任务状态已变更，当前不可取消",
+              status: latest?.status ?? "unknown",
+            },
+            { status: 409 },
+          );
+        }
+      }
     }
 
-    await mergeCodegenRunMetadata(run.id, {
-      cancelRequested: true,
-      cancelRequestedAt: new Date().toISOString(),
-      cancelRequestedBy: user.id,
-    });
+    try {
+      await mergeCodegenRunMetadata(
+        run.id,
+        {
+          cancelRequested: true,
+          cancelRequestedAt: new Date().toISOString(),
+          cancelRequestedBy: user?.id ?? null,
+        },
+        { allowedStatuses: ["running"] },
+      );
+    } catch (err: unknown) {
+      if (err instanceof CodegenRunMetadataStatusError) {
+        return NextResponse.json(
+          { error: "任务已结束，无法取消", status: err.currentStatus },
+          { status: 409 },
+        );
+      }
+      throw err;
+    }
+
+    await bestEffortCleanupRemote(run.id);
 
     return NextResponse.json({
       ok: true,

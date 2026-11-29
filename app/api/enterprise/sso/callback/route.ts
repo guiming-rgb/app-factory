@@ -16,8 +16,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleSSOCallback } from "@/lib/enterprise/sso-service";
 import {
+  ENTERPRISE_SSO_UNAVAILABLE_MESSAGE,
   buildSsoRedirectResponse,
+  clearSsoExchangeCookie,
   clearSsoStateCookie,
+  isEnterpriseSsoEnabled,
   readSsoStateCookie,
 } from "@/lib/enterprise/sso-cookie";
 
@@ -26,6 +29,16 @@ export const dynamic = "force-dynamic";
 
 const STALE_LOGIN = "SSO 登录已过期或不是从本站发起，请重新登录";
 
+function ssoDisabledResponse(): NextResponse {
+  const response = NextResponse.json(
+    { error: ENTERPRISE_SSO_UNAVAILABLE_MESSAGE },
+    { status: 501 },
+  );
+  clearSsoStateCookie(response);
+  clearSsoExchangeCookie(response);
+  return response;
+}
+
 /**
  * POST: Handle SSO callback from identity provider.
  *
@@ -33,6 +46,10 @@ const STALE_LOGIN = "SSO 登录已过期或不是从本站发起，请重新登�
  * JSON body: { id_token: string, state: string }
  */
 export async function POST(req: NextRequest) {
+  if (!isEnterpriseSsoEnabled()) {
+    return ssoDisabledResponse();
+  }
+
   try {
     const contentType = req.headers.get("content-type") || "";
     let idToken: string;
@@ -58,7 +75,9 @@ export async function POST(req: NextRequest) {
 
     const login = readSsoStateCookie(req.cookies);
     if (!login || !state || state !== login.state) {
-      return NextResponse.json({ error: STALE_LOGIN }, { status: 401 });
+      const response = NextResponse.json({ error: STALE_LOGIN }, { status: 401 });
+      clearSsoStateCookie(response);
+      return response;
     }
 
     const result = await handleSSOCallback(login.workspaceId, idToken, login.nonce);
@@ -73,7 +92,9 @@ export async function POST(req: NextRequest) {
   } catch (e) {
     const message = e instanceof Error ? e.message : "SSO 登录失败";
     console.error("[enterprise:sso:callback] POST error:", message);
-    return NextResponse.json({ error: message }, { status: 401 });
+    const response = NextResponse.json({ error: message }, { status: 401 });
+    clearSsoStateCookie(response);
+    return response;
   }
 }
 
@@ -81,9 +102,17 @@ export async function POST(req: NextRequest) {
  * GET: query 方式回调（id_token、state 在查询串里）。
  */
 export async function GET(req: NextRequest) {
-  const failed = () => NextResponse.redirect(
-    `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/login?error=sso_failed`
-  );
+  if (!isEnterpriseSsoEnabled()) {
+    return ssoDisabledResponse();
+  }
+
+  const failed = () => {
+    const response = NextResponse.redirect(
+      `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/login?error=sso_failed`
+    );
+    clearSsoStateCookie(response);
+    return response;
+  };
   try {
     const { searchParams } = new URL(req.url);
     const idToken = searchParams.get("id_token") || "";

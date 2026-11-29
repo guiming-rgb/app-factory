@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -43,10 +43,15 @@ vi.mock("@/lib/logger", () => ({
 }));
 
 import { qualityGateBadges } from "@/lib/codegen/format-run-quality";
+import { encodeSsoStateCookieValue } from "@/lib/enterprise/sso-cookie";
 
 describe("第一批核心交付修复", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("spec GET 使用与 codegen 相同的 effective spec resolver", async () => {
@@ -86,6 +91,8 @@ describe("第一批核心交付修复", () => {
   });
 
   it("SSO JSON 不再接受直传 email，必须提供 id_token", async () => {
+    vi.stubEnv("ENTERPRISE_SSO_ENABLED", "1");
+    vi.stubEnv("SSO_STATE_SECRET", "test-sso-state-secret");
     const { POST } = await import("@/app/api/enterprise/sso/callback/route");
     const response = await POST(new NextRequest(
       "http://localhost/api/enterprise/sso/callback",
@@ -105,7 +112,7 @@ describe("第一批核心交付修复", () => {
   });
 
   const ssoCookie = (login: { state: string; nonce: string; workspaceId: string }) =>
-    `sso_state=${Buffer.from(JSON.stringify(login), "utf8").toString("base64url")}`;
+    `sso_state=${encodeSsoStateCookieValue(login)}`;
   const ssoCallback = async (body: Record<string, unknown>, cookie?: string) => {
     const { POST } = await import("@/app/api/enterprise/sso/callback/route");
     return POST(new NextRequest("http://localhost/api/enterprise/sso/callback", {
@@ -116,6 +123,8 @@ describe("第一批核心交付修复", () => {
   };
 
   it("SSO 将 id_token 交给验证服务，工作区和 nonce 取自本浏览器发起登录时的 cookie", async () => {
+    vi.stubEnv("ENTERPRISE_SSO_ENABLED", "1");
+    vi.stubEnv("SSO_STATE_SECRET", "test-sso-state-secret");
     mocks.handleSSOCallback.mockResolvedValue({
       user: { id: "u1", email: "user@example.com", name: null, workspaceId: "ws1" },
       token: "session-token",
@@ -131,6 +140,8 @@ describe("第一批核心交付修复", () => {
   });
 
   it("SSO 回调不是从本浏览器发起的登录一律拒绝（登录 CSRF）", async () => {
+    vi.stubEnv("ENTERPRISE_SSO_ENABLED", "1");
+    vi.stubEnv("SSO_STATE_SECRET", "test-sso-state-secret");
     expect((await ssoCallback({ id_token: "attacker-token", state: "s1" })).status).toBe(401);
     expect((await ssoCallback(
       { id_token: "attacker-token", state: "forged" },

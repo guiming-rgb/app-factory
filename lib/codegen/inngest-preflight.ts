@@ -34,7 +34,9 @@ export async function isInngestDevServerUp(): Promise<boolean> {
  * 本地：8288 须响应；生产：须配置 Cloud 密钥。
  */
 export async function checkCodegenInngestPreflight(): Promise<CodegenInngestPreflight> {
-  const isDev = process.env.INNGEST_DEV === "1";
+  // 生产环境严禁被 INNGEST_DEV=1 覆盖成无签名本地模式（铁律 15）
+  const isDev =
+    process.env.NODE_ENV !== "production" && process.env.INNGEST_DEV === "1";
   const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() ?? null;
 
   if (isDev) {

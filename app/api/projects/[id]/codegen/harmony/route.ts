@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getApiUser } from "@/lib/auth/api-user";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { runHarmonyCodegenSync } from "@/lib/codegen/run-harmony-sync";
+import { findActiveCodegenRuns } from "@/lib/codegen/runs";
 import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import {
@@ -24,6 +26,10 @@ export async function POST(
   if (denied) {
     return denied;
   }
+  const writeDenied = await guardProjectWriteAccess(projectId);
+  if (writeDenied) {
+    return writeDenied;
+  }
 
   try {
     const user = await getApiUser();
@@ -31,14 +37,35 @@ export async function POST(
     if (limited) {
       return limited;
     }
+
+    const activeMap = await findActiveCodegenRuns(projectId, ["harmony"]);
+    if (activeMap.harmony) {
+      return NextResponse.json(
+        {
+          success: true,
+          mode: "sync",
+          target: "harmony",
+          runId: activeMap.harmony.id,
+          status: activeMap.harmony.status,
+          message: "已有鸿蒙生成任务进行中，本次请求未重复启动 executor",
+        },
+        { status: 202 },
+      );
+    }
+
     const entitlement = await checkProjectCodegenEntitlement(projectId);
     if (!entitlement.allowed) {
       return NextResponse.json({ error: entitlement.reason }, { status: 402 });
     }
 
     const run = await runHarmonyCodegenSync({ projectId, userId: user?.id });
-    const active = run.status === "queued" || run.status === "running";
-    if (!active) await recordProjectCodegenUsage(entitlement);
+    const active =
+      run.executionClaimed === false ||
+      run.status === "queued" ||
+      run.status === "running";
+    if (!active && run.status === "completed") {
+      await recordProjectCodegenUsage(entitlement);
+    }
 
     return NextResponse.json({
       success: true,

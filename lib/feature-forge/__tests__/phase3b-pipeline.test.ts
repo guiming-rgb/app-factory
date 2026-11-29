@@ -466,6 +466,7 @@ describe("Phase 3B P3B-1 & P3B-2: Inngest timeout budget & workspace collaborato
       final_report: null,
       spec_override: null,
     });
+    state.members.set("ws_1:u_owner", "owner");
     state.members.set("ws_1:u_admin", "admin");
     state.members.set("ws_1:u_editor", "editor");
     state.members.set("ws_1:u_viewer", "viewer");

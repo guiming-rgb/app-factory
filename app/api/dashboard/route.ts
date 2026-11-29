@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json(stats, {
-      headers: { "Cache-Control": "public, max-age=60, stale-while-revalidate=300" },
+      headers: { "Cache-Control": "private, no-store" },
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "用量统计失败";

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import {
   createProjectMemory,
@@ -37,6 +38,10 @@ export async function POST(
   const denied = await guardProjectAccess(projectId);
   if (denied) {
     return denied;
+  }
+  const writeDenied = await guardProjectWriteAccess(projectId);
+  if (writeDenied) {
+    return writeDenied;
   }
 
   const user = await getApiUser();

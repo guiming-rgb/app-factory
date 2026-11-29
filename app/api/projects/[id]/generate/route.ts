@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { inngest } from "@/lib/inngest/client";
 import { getApiUser } from "@/lib/auth/api-user";
 import { inngestUserIdFromSession } from "@/lib/auth/inngest-project-auth";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { enforceRateLimit } from "@/lib/auth/rate-limit";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import {
@@ -40,6 +41,10 @@ export async function POST(
   const denied = await guardProjectAccess(projectId);
   if (denied) {
     return denied;
+  }
+  const writeDenied = await guardProjectWriteAccess(projectId);
+  if (writeDenied) {
+    return writeDenied;
   }
 
   try {

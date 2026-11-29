@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { guardProjectAccess } from "@/lib/auth/require-project-access";
 import { deleteProjectMemory } from "@/lib/memories/server";
 
@@ -15,6 +16,10 @@ export async function DELETE(
   const denied = await guardProjectAccess(params.id);
   if (denied) {
     return denied;
+  }
+  const writeDenied = await guardProjectWriteAccess(params.id);
+  if (writeDenied) {
+    return writeDenied;
   }
 
   if (isAuthEnabled() && !(await getApiUser())) {

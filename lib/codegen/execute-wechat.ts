@@ -168,6 +168,7 @@ const wechatExecutor = new WechatExecutor();
 export async function executeWechatCodegen(input: {
   projectId: string;
   runId: string;
+  userId?: string;
 }): Promise<WechatCodegenExecuteResult> {
   return wechatExecutor.execute(input) as Promise<WechatCodegenExecuteResult>;
 }

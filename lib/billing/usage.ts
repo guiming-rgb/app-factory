@@ -41,7 +41,13 @@ export async function checkUsageLimit(workspaceId: string, metric: UsageMetric):
   return { allowed, current, limit, reason: allowed ? undefined : `${metric} usage (${current}) exceeds plan limit (${limit})` };
 }
 
+const USAGE_REPORT_PAGE_SIZE = 1000;
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
 export async function recordUsage(workspaceId: string, metric: UsageMetric, amount: number = 1): Promise<void> {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new Error("用量数量必须为正整数");
+  }
   const supabase = getSupabaseAdmin();
   const { error } = await supabase
     .from("usage_records")
@@ -54,25 +60,57 @@ export async function recordUsage(workspaceId: string, metric: UsageMetric, amou
 
 export async function getUsageReport(workspaceId: string, month?: string): Promise<UsageMetrics> {
   const monthKey = month ?? currentMonthKey();
+  if (!MONTH_KEY_RE.test(monthKey)) {
+    throw new Error(`无效月份格式：${monthKey}（需为 YYYY-MM）`);
+  }
   const [year, m] = monthKey.split("-").map(Number);
   const startDate = new Date(Date.UTC(year, m - 1, 1));
   const endDate = new Date(Date.UTC(year, m, 1));
   const supabase = getSupabaseAdmin();
-  const { data: records, error } = await supabase
-    .from("usage_records")
-    .select("metric, amount")
-    .eq("workspace_id", workspaceId)
-    .gte("recorded_at", startDate.toISOString())
-    .lt("recorded_at", endDate.toISOString());
 
-  if (error) {
-    console.error("[billing:usage] getUsageReport failed:", error.message);
-    throw new Error(`获取用量报告失败：${error.message}`);
+  const allRecords: Array<{ metric?: string; amount?: number }> = [];
+  let offset = 0;
+
+  // 显式按 1,000 行分页拉取，彻底避免 PostgREST 默认 max_rows=1000 静默截断月度用量
+  while (true) {
+    const baseQuery = supabase
+      .from("usage_records")
+      .select("id, metric, amount")
+      .eq("workspace_id", workspaceId)
+      .gte("recorded_at", startDate.toISOString())
+      .lt("recorded_at", endDate.toISOString());
+
+    const canPaginate =
+      typeof (baseQuery as { order?: unknown }).order === "function" &&
+      typeof (baseQuery as { range?: unknown }).range === "function";
+
+    const pageQuery = canPaginate
+      ? baseQuery
+          .order("id", { ascending: true })
+          .range(offset, offset + USAGE_REPORT_PAGE_SIZE - 1)
+      : baseQuery;
+
+    const { data: records, error } = await pageQuery;
+    if (error) {
+      console.error("[billing:usage] getUsageReport failed:", error.message);
+      throw new Error(`获取用量报告失败：${error.message}`);
+    }
+
+    const batch = (records ?? []) as Array<{ metric?: string; amount?: number }>;
+    allRecords.push(...batch);
+    if (!canPaginate || batch.length < USAGE_REPORT_PAGE_SIZE) {
+      break;
+    }
+    offset += USAGE_REPORT_PAGE_SIZE;
   }
 
-  const codegenCount = (records ?? []).filter((r) => r.metric === "codegen").reduce((sum, r) => sum + (r.amount ?? 0), 0);
-  const storageBytes = (records ?? []).filter((r) => r.metric === "storage").reduce((sum, r) => sum + (r.amount ?? 0), 0);
-  const memberRecords = (records ?? []).filter((r) => r.metric === "members");
+  const codegenCount = allRecords
+    .filter((r) => r.metric === "codegen")
+    .reduce((sum, r) => sum + (r.amount ?? 0), 0);
+  const storageBytes = allRecords
+    .filter((r) => r.metric === "storage")
+    .reduce((sum, r) => sum + (r.amount ?? 0), 0);
+  const memberRecords = allRecords.filter((r) => r.metric === "members");
   const memberCount = memberRecords.length > 0 ? memberRecords[memberRecords.length - 1].amount ?? 0 : 1;
   return { workspaceId, month: monthKey, codegenCount, storageBytes, memberCount };
 }

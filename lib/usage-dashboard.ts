@@ -70,6 +70,8 @@ export async function getGlobalUsageStats(
   days = 30
 ): Promise<DashboardStats | null> {
   const supabase = getSupabaseAdmin();
+  const safeDays = Math.min(365, Math.max(1, Math.floor(Number(days) || 30)));
+  const sinceIso = new Date(Date.now() - safeDays * 86_400_000).toISOString();
 
   try {
     // 总项目数
@@ -77,13 +79,14 @@ export async function getGlobalUsageStats(
       .from("projects")
       .select("*", { count: "exact", head: true });
 
-    // LLM 调用汇总
+    // LLM 调用汇总（严格按 days 时间窗过滤）
     const { data: usageRows, error: usageError } = await supabase
       .from("usage_logs")
       .select(
         "id, agent_code, duration_ms, prompt_tokens, completion_tokens, total_tokens, model_name, created_at, project_id"
       )
       .eq("event_type", "llm_call")
+      .gte("created_at", sinceIso)
       .order("created_at", { ascending: false })
       .limit(5000);
 
@@ -190,27 +193,31 @@ export async function getGlobalUsageStats(
       }))
       .sort((a, b) => b.totalTokens - a.totalTokens);
 
-    // 获取项目标题
-    const projectIds = [...projectMap.keys()];
-    const { data: projects } = await supabase
-      .from("projects")
-      .select("id, title")
-      .in("id", projectIds)
-      .limit(50);
+    // 先按 Token 排好 Top 10，再精确反查这 10 个项目标题（避免 .limit(50) 截断真实 Top 项目）
+    const topProjectEntries = [...projectMap.entries()]
+      .filter(([projectId]) => projectId.length > 0)
+      .sort((a, b) => b[1].totalTokens - a[1].totalTokens)
+      .slice(0, 10);
+    const topProjectIds = topProjectEntries.map(([projectId]) => projectId);
+
+    const { data: projects } =
+      topProjectIds.length > 0
+        ? await supabase
+            .from("projects")
+            .select("id, title")
+            .in("id", topProjectIds)
+        : { data: [] };
 
     const titleById = new Map(
       (projects ?? []).map((p: { id: string; title: string }) => [p.id, p.title])
     );
 
-    const byProject = [...projectMap.entries()]
-      .map(([projectId, s]) => ({
-        projectId,
-        title: titleById.get(projectId) ?? "未知项目",
-        totalTokens: s.totalTokens,
-        callCount: s.callCount
-      }))
-      .sort((a, b) => b.totalTokens - a.totalTokens)
-      .slice(0, 10);
+    const byProject = topProjectEntries.map(([projectId, s]) => ({
+      projectId,
+      title: titleById.get(projectId) ?? "未知项目",
+      totalTokens: s.totalTokens,
+      callCount: s.callCount,
+    }));
 
     const dailyTrends = [...dailyMap.entries()]
       .map(([date, s]) => ({ date, ...s }))
@@ -225,11 +232,13 @@ export async function getGlobalUsageStats(
       }))
       .sort((a, b) => b.totalTokens - a.totalTokens);
 
-    // P2: codegen 失败原因分析
+    // P2: codegen 失败原因分析（同时间窗）
     const { data: failedRuns } = await supabase
       .from("codegen_runs")
       .select("metadata, log")
       .eq("status", "failed")
+      .gte("created_at", sinceIso)
+      .order("created_at", { ascending: false })
       .limit(200);
     const failureCategories = new Map<string, number>();
     for (const run of (failedRuns ?? [])) {
@@ -271,4 +280,27 @@ export async function getGlobalUsageStats(
     console.error("[getGlobalUsageStats]", err);
     return null;
   }
+}
+
+export type AdminDashboardLoadResult =
+  | { status: "unauthenticated" }
+  | { status: "forbidden" }
+  | { status: "ok"; stats: DashboardStats | null };
+
+/**
+ * `/dashboard` SSR 入口统一鉴权封装：必须通过平台管理员校验才查询全局用量统计，
+ * 杜绝未登录或普通登录用户直访 SSR 路由读取全站租户数据（闭环 A-10）。
+ */
+export async function loadAdminDashboardStats(
+  days = 30,
+): Promise<AdminDashboardLoadResult> {
+  const { requireAdmin } = await import("@/lib/auth/require-admin");
+  const auth = await requireAdmin();
+  if (!auth.ok) {
+    return auth.response.status === 401
+      ? { status: "unauthenticated" }
+      : { status: "forbidden" };
+  }
+  const stats = await getGlobalUsageStats(days);
+  return { status: "ok", stats };
 }

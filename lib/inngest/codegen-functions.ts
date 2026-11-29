@@ -1,5 +1,8 @@
 import { inngest } from "@/lib/inngest/client";
-import { assertInngestProjectAccess } from "@/lib/auth/inngest-project-auth";
+import {
+  assertInngestCodegenRunAccess,
+  isInngestAuthorizationError,
+} from "@/lib/auth/inngest-project-auth";
 import type { CodegenTarget } from "@/lib/codegen/base-executor";
 
 // ============================================================
@@ -45,8 +48,27 @@ export async function handleCodegenFailure({ event, error }: {
   event: { data: { event?: { data?: Record<string, unknown> } } };
   error: Error;
 }): Promise<void> {
-  const runId = event.data.event?.data?.runId;
+  // 鉴权/归属拒绝绝不反伤目标 run 或清理他人远端 GHA 资源
+  if (isInngestAuthorizationError(error)) return;
+
+  const originalData = event.data.event?.data;
+  const runId = originalData?.runId;
+  const projectId = originalData?.projectId;
   if (typeof runId !== "string" || runId.length === 0) return;
+
+  const runsMod = await import("@/lib/codegen/runs");
+  const hasGetCodegenRun = Object.keys(runsMod).includes("getCodegenRun");
+  if (
+    hasGetCodegenRun &&
+    typeof runsMod.getCodegenRun === "function" &&
+    typeof projectId === "string" &&
+    projectId.length > 0
+  ) {
+    const existing = await runsMod.getCodegenRun(runId);
+    if (!existing || existing.project_id !== projectId) {
+      return;
+    }
+  }
 
   try {
     const { cleanupForgeRemoteResources } = await import(
@@ -60,8 +82,7 @@ export async function handleCodegenFailure({ event, error }: {
     );
   }
 
-  const { markCodegenRunFailed } = await import("@/lib/codegen/runs");
-  await markCodegenRunFailed(runId, error.message.slice(0, 4000));
+  await runsMod.markCodegenRunFailed(runId, error.message.slice(0, 4000));
 }
 
 /**
@@ -87,7 +108,7 @@ export const flutterCodegen = inngest.createFunction(
       throw new Error("[flutter] 缺少 projectId 或 runId");
     }
 
-    await assertInngestProjectAccess(projectId, userId);
+    await assertInngestCodegenRunAccess(projectId, runId, userId);
 
     const { runFlutterAsyncPipeline } = await import(
       "@/lib/codegen/flutter-async-pipeline"
@@ -129,7 +150,7 @@ function createCodegenFunction(cfg: (typeof SYNC_EXECUTOR_CODECONFIG)[number]) {
         throw new Error(`[${cfg.target}] 缺少 projectId 或 runId`);
       }
 
-      await assertInngestProjectAccess(projectId, userId);
+      await assertInngestCodegenRunAccess(projectId, runId, userId);
 
       const result = await step.run(cfg.stepName, async () => {
         // 动态导入，避免 /api/inngest 顶层 throw
@@ -168,7 +189,7 @@ export const flutterDesktopGhaPoll = inngest.createFunction(
       throw new Error("desktop-gha 事件缺少必要字段");
     }
 
-    await assertInngestProjectAccess(projectId, userId);
+    await assertInngestCodegenRunAccess(projectId, runId, userId);
 
     const maxRounds = 40;
 

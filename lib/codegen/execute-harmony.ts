@@ -202,6 +202,7 @@ const harmonyExecutor = new HarmonyExecutor();
 export async function executeHarmonyCodegen(input: {
   projectId: string;
   runId: string;
+  userId?: string;
 }): Promise<HarmonyCodegenExecuteResult> {
   return harmonyExecutor.execute(input) as Promise<HarmonyCodegenExecuteResult>;
 }

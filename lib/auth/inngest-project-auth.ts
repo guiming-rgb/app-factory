@@ -3,21 +3,39 @@ import { NonRetriableError } from "inngest";
 import { isAuthEnabled } from "@/lib/auth-config";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
-/** 允许触发/取消代码生成的工作区角色白名单（显式排除 viewer） */
+/** 允许编辑/触发/取消/推送项目的工作区角色白名单（显式排除 viewer） */
 export const CODEGEN_WRITE_ROLES = new Set(["owner", "admin", "editor"]);
 
 /**
+ * Inngest 鉴权/归属拒绝专用错误（继承 NonRetriableError）：
+ * onFailure 回调识别该类型后必须立即中止，严禁把越权伪造事件误判为合法任务失败而反伤在途 run/project。
+ */
+export class InngestAuthorizationError extends NonRetriableError {
+  constructor(message: string) {
+    super(message);
+    this.name = "InngestAuthorizationError";
+  }
+}
+
+export function isInngestAuthorizationError(err: unknown): boolean {
+  if (err instanceof InngestAuthorizationError) return true;
+  if (err instanceof Error && err.message.startsWith("forbidden:")) return true;
+  return false;
+}
+
+/**
  * Inngest 通用写入口鉴权：
- * - 项目所有者（projects.owner_id === userId）放行；
- * - 工作区项目允许 workspace_members 中 role IN ('owner', 'admin', 'editor') 的协作成员；
- * - 只读 viewer、非成员及越权请求一律抛 NonRetriableError 永久阻断。
+ * - 工作区项目（workspace_id 非空）以 workspace_members 角色白名单（owner/admin/editor）为唯一权威，
+ *   优先于 projects.owner_id，防止已被移出或降级为 viewer 的原创建者绕过 RBAC；
+ * - 个人项目（workspace_id 为空）严格校验 projects.owner_id === userId；
+ * - 只读 viewer、非成员及越权请求一律抛 InngestAuthorizationError 永久阻断。
  */
 export async function assertInngestProjectAccess(
   projectId: string,
   userId: string | null | undefined
 ): Promise<void> {
   if (!projectId || typeof projectId !== "string") {
-    throw new NonRetriableError("forbidden: missing projectId");
+    throw new InngestAuthorizationError("forbidden: missing projectId");
   }
 
   if (!isAuthEnabled()) {
@@ -25,7 +43,7 @@ export async function assertInngestProjectAccess(
   }
 
   if (!userId || typeof userId !== "string") {
-    throw new NonRetriableError("forbidden: missing userId in event payload");
+    throw new InngestAuthorizationError("forbidden: missing userId in event payload");
   }
 
   const supabase = getSupabaseAdmin();
@@ -36,11 +54,7 @@ export async function assertInngestProjectAccess(
     .maybeSingle();
 
   if (error || !project) {
-    throw new NonRetriableError("forbidden: project not found");
-  }
-
-  if (project.owner_id === userId) {
-    return;
+    throw new InngestAuthorizationError("forbidden: project not found");
   }
 
   const workspaceId =
@@ -61,12 +75,44 @@ export async function assertInngestProjectAccess(
       return;
     }
 
-    throw new NonRetriableError(
-      "forbidden: workspace role lacks codegen permission"
+    throw new InngestAuthorizationError(
+      "forbidden: workspace role lacks write permission"
     );
   }
 
-  throw new NonRetriableError("forbidden: project owner mismatch");
+  if (project.owner_id === userId) {
+    return;
+  }
+
+  throw new InngestAuthorizationError("forbidden: project owner mismatch");
+}
+
+/**
+ * Inngest Codegen 函数入口鉴权：在校验项目写权限之外，严格核验 runId 真实归属于 projectId，
+ * 防止跨项目伪造 { projectId: A, runId: B } 篡改或终止他人任务。
+ */
+export async function assertInngestCodegenRunAccess(
+  projectId: string,
+  runId: string | null | undefined,
+  userId: string | null | undefined
+): Promise<void> {
+  await assertInngestProjectAccess(projectId, userId);
+
+  if (!runId || typeof runId !== "string") {
+    throw new InngestAuthorizationError("forbidden: missing runId");
+  }
+
+  const { data: run, error } = await getSupabaseAdmin()
+    .from("codegen_runs")
+    .select("id, project_id")
+    .eq("id", runId)
+    .maybeSingle();
+
+  if (error || !run || run.project_id !== projectId) {
+    throw new InngestAuthorizationError(
+      "forbidden: codegen run does not belong to project"
+    );
+  }
 }
 
 /**
@@ -78,7 +124,7 @@ export async function assertInngestProjectOwner(
   userId: string | null | undefined
 ): Promise<void> {
   if (!projectId || typeof projectId !== "string") {
-    throw new NonRetriableError("forbidden: missing projectId");
+    throw new InngestAuthorizationError("forbidden: missing projectId");
   }
 
   if (!isAuthEnabled()) {
@@ -86,7 +132,7 @@ export async function assertInngestProjectOwner(
   }
 
   if (!userId || typeof userId !== "string") {
-    throw new NonRetriableError("forbidden: missing userId in event payload");
+    throw new InngestAuthorizationError("forbidden: missing userId in event payload");
   }
 
   const { data: project, error } = await getSupabaseAdmin()
@@ -96,11 +142,11 @@ export async function assertInngestProjectOwner(
     .maybeSingle();
 
   if (error || !project) {
-    throw new NonRetriableError("forbidden: project not found");
+    throw new InngestAuthorizationError("forbidden: project not found");
   }
 
   if (project.owner_id !== userId) {
-    throw new NonRetriableError("forbidden: project owner mismatch");
+    throw new InngestAuthorizationError("forbidden: project owner mismatch");
   }
 }
 

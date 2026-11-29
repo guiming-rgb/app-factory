@@ -45,6 +45,9 @@ export async function GET(
       built,
       userId: user?.id,
     });
+    if (result.status === "denied") {
+      return result.response;
+    }
     if (result.status === "active") {
       return NextResponse.json(
         {
