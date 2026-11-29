@@ -576,7 +576,7 @@ export async function getPendingInvites(
 }
 
 /**
- * 取消邀请（限定工作区归属，防跨工作区 IDOR）。
+ * 取消邀请（限定工作区归属且仅允许取消 pending 邀请，防跨工作区 IDOR 与覆盖终态）。
  */
 export async function cancelInvite(
   inviteId: string,
@@ -590,6 +590,7 @@ export async function cancelInvite(
     .update({ status: "cancelled" })
     .eq("id", inviteId)
     .eq("workspace_id", workspaceId)
+    .eq("status", "pending")
     .select("id")
     .maybeSingle();
 
@@ -672,6 +673,10 @@ export async function transferOwnership(
   fromUserId: string,
   toUserId: string
 ): Promise<void> {
+  if (fromUserId === toUserId) {
+    throw new Error("目标用户已是当前工作区所有者");
+  }
+
   // 验证 fromUserId 是 owner
   const { data: fromMember, error: fromError } = await getSupabaseAdmin()
     .from("workspace_members")
@@ -701,27 +706,23 @@ export async function transferOwnership(
 
   const ts = now();
 
-  // 使用事务语义：先更新 workspace.owner_id
-  const { error: wsError } = await getSupabaseAdmin()
+  // 乐观锁：只有当前 owner 匹配时才更新，并校验确实命中 1 行
+  const { data: updatedWs, error: wsError } = await getSupabaseAdmin()
     .from("workspaces")
     .update({ owner_id: toUserId, updated_at: ts })
     .eq("id", workspaceId)
-    .eq("owner_id", fromUserId); // 乐观锁：只有当前 owner 匹配时才更新
+    .eq("owner_id", fromUserId)
+    .select("id")
+    .maybeSingle();
 
   if (wsError) {
     throw new Error(`转让工作区失败：${wsError.message}`);
   }
-
-  // 更新角色：旧 owner → admin，新 owner → owner
-  const { error: demoteErr } = await getSupabaseAdmin()
-    .from("workspace_members")
-    .update({ role: "admin" })
-    .eq("workspace_id", workspaceId)
-    .eq("user_id", fromUserId);
-  if (demoteErr) {
-    throw new Error(`更新原所有者角色失败：${demoteErr.message}`);
+  if (!updatedWs) {
+    throw new Error("转让工作区失败：所有者状态已变更，请刷新后重试");
   }
 
+  // 先将新 owner 提升为 owner，成功后再将旧 owner 降为 admin，杜绝中间态出现零 owner
   const { error: promoteErr } = await getSupabaseAdmin()
     .from("workspace_members")
     .update({ role: "owner" })
@@ -729,6 +730,15 @@ export async function transferOwnership(
     .eq("user_id", toUserId);
   if (promoteErr) {
     throw new Error(`更新新所有者角色失败：${promoteErr.message}`);
+  }
+
+  const { error: demoteErr } = await getSupabaseAdmin()
+    .from("workspace_members")
+    .update({ role: "admin" })
+    .eq("workspace_id", workspaceId)
+    .eq("user_id", fromUserId);
+  if (demoteErr) {
+    throw new Error(`更新原所有者角色失败：${demoteErr.message}`);
   }
 
   // 所有权转让后，同步新旧两位所有者的个人配额档位
@@ -783,9 +793,43 @@ export async function updateWorkspace(
   return data as Workspace;
 }
 
+const PROJECT_CHILD_TABLES = [
+  "agent_runs",
+  "codegen_runs",
+  "memories",
+  "spec_versions",
+  "codegen_versions",
+  "codegen_feedback",
+  "share_links",
+  "project_members",
+] as const;
+
+function isMissingRelationError(message: string): boolean {
+  return /does not exist|schema cache|could not find the table/i.test(message);
+}
+
 /**
- * 删除工作区（级联删除所有关联数据）。
- * 仅 owner 可操作；若工作区仍存在未终结 Stripe 付费订阅则拒绝删除（防止悬空扣款）。
+ * 清理工作区下的全部项目及其关联子表（projects.workspace_id 默认无 ON DELETE CASCADE，
+ * 必须在删除 workspaces 之前显式删净，避免真实 Postgres 23503 外键违例）。
+ */
+export async function deleteProjectsAndChildren(projectIds: string[]): Promise<void> {
+  if (projectIds.length === 0) return;
+  const supabase = getSupabaseAdmin();
+  for (const table of PROJECT_CHILD_TABLES) {
+    const { error } = await supabase.from(table).delete().in("project_id", projectIds);
+    if (error && !isMissingRelationError(error.message)) {
+      throw new Error(`清理项目关联表 ${table} 失败：${error.message}`);
+    }
+  }
+  const { error: projErr } = await supabase.from("projects").delete().in("id", projectIds);
+  if (projErr) {
+    throw new Error(`删除工作区项目失败：${projErr.message}`);
+  }
+}
+
+/**
+ * 删除工作区（先清理工作区下全部项目及其子表与成员，再删工作区，防外键 23503 违例）。
+ * 仅 owner（或平台管理员）可操作；若工作区仍存在未终结 Stripe 付费订阅则拒绝删除（防止悬空扣款）。
  */
 export async function deleteWorkspace(workspaceId: string): Promise<void> {
   const supabase = getSupabaseAdmin();
@@ -811,6 +855,25 @@ export async function deleteWorkspace(workspaceId: string): Promise<void> {
 
   if (wsReadError) {
     throw new Error(`读取工作区所有者失败：${wsReadError.message}`);
+  }
+
+  // 先查出并删净该工作区下全部项目（含协作成员创建的项目），避免 projects_workspace_id_fkey 阻塞删除
+  const { data: wsProjects, error: wsProjErr } = await supabase
+    .from("projects")
+    .select("id")
+    .eq("workspace_id", workspaceId);
+  if (wsProjErr) {
+    throw new Error(`读取工作区项目失败：${wsProjErr.message}`);
+  }
+  const wsProjectIds = (wsProjects ?? []).map((p: { id: string }) => String(p.id));
+  await deleteProjectsAndChildren(wsProjectIds);
+
+  const { error: memErr } = await supabase
+    .from("workspace_members")
+    .delete()
+    .eq("workspace_id", workspaceId);
+  if (memErr && !isMissingRelationError(memErr.message)) {
+    throw new Error(`删除工作区成员失败：${memErr.message}`);
   }
 
   const { error } = await supabase

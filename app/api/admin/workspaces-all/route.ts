@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/auth/require-admin';
 import {
   effectivePlanId,
-  hasNonTerminalStripeSubscription,
   syncOwnerTier,
-  syncOwnerTierForOwner,
 } from '@/lib/billing/subscriptions';
+import {
+  WorkspaceActiveSubscriptionError,
+  deleteWorkspace,
+} from '@/lib/workspace/team-service';
 import { getSupabaseAdmin } from '@/lib/supabase';
 
 export const runtime = 'nodejs';
@@ -101,28 +103,13 @@ export async function PATCH(req: NextRequest) {
 
     if (action === 'delete') {
       const wsId = String(workspaceId);
-      const { data: activeSub, error: subError } = await supabase
-        .from('workspace_subscriptions')
-        .select('stripe_subscription_id, status')
-        .eq('workspace_id', wsId)
-        .maybeSingle();
-      if (subError) throw subError;
-      if (hasNonTerminalStripeSubscription(activeSub)) {
-        return NextResponse.json(
-          { error: '该工作区仍有未终结的 Stripe 付费订阅，请先在 Stripe 取消订阅后再删除工作区' },
-          { status: 409 },
-        );
-      }
-      const { data: wsRow, error: wsReadError } = await supabase
-        .from('workspaces')
-        .select('owner_id')
-        .eq('id', wsId)
-        .maybeSingle();
-      if (wsReadError) throw wsReadError;
-      await supabase.from('workspace_members').delete().eq('workspace_id', wsId);
-      await supabase.from('workspaces').delete().eq('id', wsId);
-      if (wsRow?.owner_id) {
-        await syncOwnerTierForOwner(String(wsRow.owner_id));
+      try {
+        await deleteWorkspace(wsId);
+      } catch (err) {
+        if (err instanceof WorkspaceActiveSubscriptionError) {
+          return NextResponse.json({ error: err.message }, { status: 409 });
+        }
+        throw err;
       }
       return NextResponse.json({ ok: true, action: 'deleted' });
     }

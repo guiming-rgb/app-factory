@@ -16,6 +16,12 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function isMissingRelationOrColumnError(message: string): boolean {
+  return /does not exist|schema cache|could not find the table|column .* does not exist/i.test(
+    message,
+  );
+}
+
 export async function POST() {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
@@ -63,8 +69,9 @@ export async function POST() {
     }
   }
 
-  // 1. 获取用户名下项目，并严格区分个人/自有工作区项目 vs 他人团队工作区项目
-  const { data: projects, error: projectsReadErr } = await supabase
+  // 1. 获取可删项目（个人项目 + 自有工作区下全部项目，含协作成员所建项目以防删工作区撞 23503 外键）
+  //    以及用户在他方团队工作区中创建的待移交项目
+  const { data: authoredProjects, error: projectsReadErr } = await supabase
     .from("projects")
     .select("id, workspace_id")
     .eq("owner_id", userId);
@@ -75,23 +82,47 @@ export async function POST() {
     );
   }
 
-  const allUserProjects = (projects ?? []) as Array<{
-    id: string;
-    workspace_id?: string | null;
-  }>;
-  const deletableProjectIds: string[] = [];
-  const teamProjectsToTransfer: Array<{ id: string; workspaceId: string }> = [];
-
-  for (const p of allUserProjects) {
-    const wsId = typeof p.workspace_id === "string" && p.workspace_id.length > 0 ? p.workspace_id : null;
-    if (!wsId || ownedWsIdSet.has(wsId)) {
-      deletableProjectIds.push(p.id);
-    } else {
-      teamProjectsToTransfer.push({ id: p.id, workspaceId: wsId });
+  let ownedWsProjects: Array<{ id: string; workspace_id?: string | null }> = [];
+  if (ownedWsIds.length > 0) {
+    const { data: wsProjRows, error: wsProjErr } = await supabase
+      .from("projects")
+      .select("id, workspace_id")
+      .in("workspace_id", ownedWsIds);
+    if (wsProjErr) {
+      return NextResponse.json(
+        { error: `读取自有工作区项目失败：${wsProjErr.message}` },
+        { status: 500 },
+      );
     }
+    ownedWsProjects = (wsProjRows ?? []) as Array<{
+      id: string;
+      workspace_id?: string | null;
+    }>;
   }
 
-  // 1.5 将他人团队工作区中的项目移交给对应工作区当前 owner，严禁连坐物理删除团队资产
+  const deletableProjectIdSet = new Set<string>();
+  const teamProjectsToTransfer: Array<{ id: string; workspaceId: string }> = [];
+
+  for (const p of ownedWsProjects) {
+    deletableProjectIdSet.add(String(p.id));
+  }
+  for (const p of (authoredProjects ?? []) as Array<{
+    id: string;
+    workspace_id?: string | null;
+  }>) {
+    const wsId =
+      typeof p.workspace_id === "string" && p.workspace_id.length > 0
+        ? p.workspace_id
+        : null;
+    if (!wsId || ownedWsIdSet.has(wsId)) {
+      deletableProjectIdSet.add(String(p.id));
+    } else {
+      teamProjectsToTransfer.push({ id: String(p.id), workspaceId: wsId });
+    }
+  }
+  const deletableProjectIds = [...deletableProjectIdSet];
+
+  // 1.5 先全量校验每个待移交团队项目的目标 owner，全部校验通过后再执行更新（避免半途 409 部分改主）
   if (teamProjectsToTransfer.length > 0) {
     const teamWsIds = [...new Set(teamProjectsToTransfer.map((p) => p.workspaceId))];
     const { data: teamWorkspaces, error: teamWsErr } = await supabase
@@ -110,6 +141,8 @@ export async function POST() {
         wsOwnerMap.set(String(ws.id), String(ws.owner_id));
       }
     }
+
+    const transferPlan: Array<{ id: string; targetOwnerId: string }> = [];
     for (const tp of teamProjectsToTransfer) {
       const targetOwnerId = wsOwnerMap.get(tp.workspaceId);
       if (!targetOwnerId || targetOwnerId === userId) {
@@ -118,10 +151,14 @@ export async function POST() {
           { status: 409 },
         );
       }
+      transferPlan.push({ id: tp.id, targetOwnerId });
+    }
+
+    for (const item of transferPlan) {
       const { error: transferErr } = await supabase
         .from("projects")
-        .update({ owner_id: targetOwnerId })
-        .eq("id", tp.id);
+        .update({ owner_id: item.targetOwnerId })
+        .eq("id", item.id);
       if (transferErr) {
         return NextResponse.json(
           { error: `移交团队项目所有权失败：${transferErr.message}` },
@@ -131,47 +168,110 @@ export async function POST() {
     }
   }
 
-  // 2. 删除可删项目的关联数据（RLS 已覆盖，但用 service_role 确保完整性）
-  for (const pid of deletableProjectIds) {
-    const tables = ["agent_runs", "codegen_runs", "memories", "spec_versions", "codegen_feedback"];
-    for (const table of tables) {
-      const { error } = await supabase.from(table).delete().eq("project_id", pid);
-      if (error && !/does not exist/i.test(error.message)) {
-        errors.push(`${table}/${pid}: ${error.message}`);
+  // 2. 删除可删项目的关联数据（含 share_links 按 project_id 清理，防误用不存在的 user_id 列）
+  if (deletableProjectIds.length > 0) {
+    const projectChildTables = [
+      "agent_runs",
+      "codegen_runs",
+      "memories",
+      "spec_versions",
+      "codegen_versions",
+      "codegen_feedback",
+      "share_links",
+      "project_members",
+    ];
+    for (const table of projectChildTables) {
+      const { error } = await supabase
+        .from(table)
+        .delete()
+        .in("project_id", deletableProjectIds);
+      if (error && !isMissingRelationOrColumnError(error.message)) {
+        errors.push(`${table}: ${error.message}`);
       }
     }
-  }
 
-  // 3. 仅删除可删项目本身（严禁按 owner_id 全表误删已移交的团队项目）
-  if (deletableProjectIds.length > 0) {
-    const { error } = await supabase.from("projects").delete().in("id", deletableProjectIds);
+    // 3. 仅删除可删项目本身（严禁按 owner_id 全表误删已移交的团队项目）
+    const { error } = await supabase
+      .from("projects")
+      .delete()
+      .in("id", deletableProjectIds);
     if (error) errors.push(`projects: ${error.message}`);
   }
 
-  // 4. 删除用户关联数据（包含 api_keys，防外键阻塞删除 auth.users）
-  const userTables = ["api_keys", "user_github_connections", "user_quotas", "share_links"];
+  // 3.5 对保留的团队资产置空指向当前 userId 的无级联外键，防止阻塞 deleteUser
+  const nullableUserRefs: Array<{ table: string; column: string }> = [
+    { table: "spec_versions", column: "created_by" },
+    { table: "project_members", column: "invited_by" },
+    { table: "project_collaborators", column: "invited_by" },
+  ];
+  for (const ref of nullableUserRefs) {
+    const { error } = await supabase
+      .from(ref.table)
+      .update({ [ref.column]: null })
+      .eq(ref.column, userId);
+    if (error && !isMissingRelationOrColumnError(error.message)) {
+      errors.push(`${ref.table}.${ref.column}: ${error.message}`);
+    }
+  }
+
+  // 4. 删除用户关联数据（包含 api_keys / subscriptions / custom_templates / project_members；share_links 已按 project_id 清理）
+  const userTables = [
+    "api_keys",
+    "user_github_connections",
+    "user_quotas",
+    "subscriptions",
+    "custom_templates",
+    "project_members",
+  ];
   for (const table of userTables) {
     const { error } = await supabase.from(table).delete().eq("user_id", userId);
-    if (error && !/does not exist/i.test(error.message)) {
+    if (error && !isMissingRelationOrColumnError(error.message)) {
       errors.push(`${table}: ${error.message}`);
     }
   }
 
-  // 5. 删除 workspace 关联
-  try {
-    await supabase.from("workspace_members").delete().eq("user_id", userId);
-    if (ownedWsIds.length > 0) {
-      await supabase.from("workspace_members").delete().in("workspace_id", ownedWsIds);
-      await supabase.from("workspaces").delete().in("id", ownedWsIds);
+  // 5. 删除 workspace 关联（严格检查每一步 error，不静默吞错）
+  const { error: rmSelfMemErr } = await supabase
+    .from("workspace_members")
+    .delete()
+    .eq("user_id", userId);
+  if (rmSelfMemErr && !isMissingRelationOrColumnError(rmSelfMemErr.message)) {
+    errors.push(`workspace_members(self): ${rmSelfMemErr.message}`);
+  }
+  if (ownedWsIds.length > 0) {
+    const { error: rmOwnedMemErr } = await supabase
+      .from("workspace_members")
+      .delete()
+      .in("workspace_id", ownedWsIds);
+    if (rmOwnedMemErr && !isMissingRelationOrColumnError(rmOwnedMemErr.message)) {
+      errors.push(`workspace_members(owned): ${rmOwnedMemErr.message}`);
     }
-  } catch (e) {
-    errors.push(`workspaces: ${e instanceof Error ? e.message : String(e)}`);
+    const { error: rmOwnedWsErr } = await supabase
+      .from("workspaces")
+      .delete()
+      .in("id", ownedWsIds);
+    if (rmOwnedWsErr) {
+      errors.push(`workspaces: ${rmOwnedWsErr.message}`);
+    }
   }
 
-  // 6. 删除 user_profiles
-  const { error: profileErr } = await supabase.from("user_profiles").delete().eq("id", userId);
-  if (profileErr && !/does not exist/i.test(profileErr.message)) {
-    errors.push(`user_profiles: ${profileErr.message}`);
+  // 6. 删除 user_profiles（真实主键列名为 user_id；兼容旧环境回退 id）
+  const { error: profileErr } = await supabase
+    .from("user_profiles")
+    .delete()
+    .eq("user_id", userId);
+  if (profileErr) {
+    if (/column .*user_id.* does not exist/i.test(profileErr.message)) {
+      const { error: fallbackErr } = await supabase
+        .from("user_profiles")
+        .delete()
+        .eq("id", userId);
+      if (fallbackErr && !isMissingRelationOrColumnError(fallbackErr.message)) {
+        errors.push(`user_profiles: ${fallbackErr.message}`);
+      }
+    } else if (!isMissingRelationOrColumnError(profileErr.message)) {
+      errors.push(`user_profiles: ${profileErr.message}`);
+    }
   }
 
   // 7. 删除 Supabase Auth 账号

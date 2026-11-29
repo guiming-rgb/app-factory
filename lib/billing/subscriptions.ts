@@ -78,6 +78,16 @@ export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active"
 /** Stripe 已终结的订阅状态：只有进入终态后才允许新建订阅、直接切回免费或删除工作区 */
 export const ENDED_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["canceled", "incomplete_expired"]);
 
+const VALID_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set([
+  "active",
+  "past_due",
+  "canceled",
+  "trialing",
+  "incomplete",
+  "incomplete_expired",
+  "unpaid",
+]);
+
 /**
  * 判断工作区是否存在尚未终结的 Stripe 订阅（涵盖 active/trialing/past_due 以及非终态 incomplete/unpaid/未知状态）。
  * Fail-Closed：只要存在 stripeSubscriptionId 且状态不在终态集合中，一律视为存在未终结付费订阅。
@@ -305,22 +315,62 @@ export async function cancelSubscription(workspaceId: string): Promise<void> {
     return;
   }
   if (sub.stripeSubscriptionId && isStripeConfigured()) {
-    const updated = (await getStripe().subscriptions.update(sub.stripeSubscriptionId, {
-      cancel_at_period_end: true,
-    })) as any;
-    const cancelAtSec =
-      updated?.cancel_at ??
-      updated?.current_period_end ??
-      updated?.items?.data?.[0]?.current_period_end;
-    const cancelAtIso =
-      typeof cancelAtSec === "number" && cancelAtSec > 0
-        ? new Date(cancelAtSec * 1000).toISOString()
-        : sub.currentPeriodEnd ?? new Date(Date.now() + 30 * 86400000).toISOString();
-    const { error } = await supabase
-      .from("workspace_subscriptions")
-      .update({ cancel_at: cancelAtIso, updated_at: new Date().toISOString() })
-      .eq("workspace_id", workspaceId);
-    assertBillingWrite("更新订阅取消时间", error);
+    if (LIVE_SUBSCRIPTION_STATUSES.has(sub.status)) {
+      const updated = (await getStripe().subscriptions.update(sub.stripeSubscriptionId, {
+        cancel_at_period_end: true,
+      })) as any;
+      const updatedStatus =
+        typeof updated?.status === "string" && updated.status.trim().length > 0
+          ? updated.status.trim()
+          : null;
+      if (updatedStatus && ENDED_SUBSCRIPTION_STATUSES.has(updatedStatus)) {
+        const { error } = await supabase
+          .from("workspace_subscriptions")
+          .update({
+            status: updatedStatus,
+            plan_id: "free",
+            cancel_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("workspace_id", workspaceId);
+        assertBillingWrite("同步已终结订阅取消状态", error);
+        await syncOwnerTier(workspaceId);
+        return;
+      }
+      const cancelAtSec =
+        updated?.cancel_at ??
+        updated?.current_period_end ??
+        updated?.items?.data?.[0]?.current_period_end;
+      const cancelAtIso =
+        typeof cancelAtSec === "number" && cancelAtSec > 0
+          ? new Date(cancelAtSec * 1000).toISOString()
+          : sub.currentPeriodEnd ?? new Date(Date.now() + 30 * 86400000).toISOString();
+      const { error } = await supabase
+        .from("workspace_subscriptions")
+        .update({ cancel_at: cancelAtIso, updated_at: new Date().toISOString() })
+        .eq("workspace_id", workspaceId);
+      assertBillingWrite("更新订阅取消时间", error);
+    } else {
+      // 非活跃未终结订阅（如 incomplete / unpaid）：Stripe 不允许对其设置 cancel_at_period_end，
+      // 必须立即调 subscriptions.cancel 终止并同步本地进入 canceled 终态，解除重购/删工作区/销户死锁
+      try {
+        await getStripe().subscriptions.cancel(sub.stripeSubscriptionId);
+      } catch (err: any) {
+        const isNotFound = err?.statusCode === 404 || err?.code === "resource_missing";
+        if (!isNotFound) throw err;
+      }
+      const { error } = await supabase
+        .from("workspace_subscriptions")
+        .update({
+          status: "canceled",
+          plan_id: "free",
+          cancel_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("workspace_id", workspaceId);
+      assertBillingWrite("立即取消非活跃订阅", error);
+      await syncOwnerTier(workspaceId);
+    }
   } else {
     const { error } = await supabase
       .from("workspace_subscriptions")
@@ -399,13 +449,22 @@ export async function changePlan(workspaceId: string, newPlanId: string): Promis
     items: [{ id: itemId, price: priceId }],
     proration_behavior: "always_invoice",
   })) as any;
-  const nextStatus =
-    typeof updated?.status === "string" && LIVE_SUBSCRIPTION_STATUSES.has(updated.status)
-      ? updated.status
-      : currentSub.status;
+  const rawStripeStatus =
+    typeof updated?.status === "string" && updated.status.trim().length > 0
+      ? updated.status.trim()
+      : null;
+  // 仅当 mock 未返回非空 status 时兼容回退 currentSub.status；
+  // 一旦 Stripe 返回真实状态，非有效状态绝不洗白为 active，未知状态一律按 unpaid 降级处理
+  const nextStatus: SubscriptionStatus =
+    rawStripeStatus === null
+      ? currentSub.status
+      : VALID_SUBSCRIPTION_STATUSES.has(rawStripeStatus)
+        ? (rawStripeStatus as SubscriptionStatus)
+        : "unpaid";
+  const nextPlanId = ENDED_SUBSCRIPTION_STATUSES.has(nextStatus) ? "free" : newPlanId;
   const { data, error } = await supabase
     .from("workspace_subscriptions")
-    .update({ plan_id: newPlanId, status: nextStatus, updated_at: new Date().toISOString() })
+    .update({ plan_id: nextPlanId, status: nextStatus, updated_at: new Date().toISOString() })
     .eq("workspace_id", workspaceId)
     .select("*")
     .single();

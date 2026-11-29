@@ -1,5 +1,4 @@
-import { getSupabaseForUserRead, getSupabaseForUserRequest } from "@/lib/supabase/request-client";
-import { isAuthEnabled } from "@/lib/auth-config";
+import { getSupabaseAdmin } from "@/lib/supabase";
 
 export type ProjectMemory = {
   id: string;
@@ -31,28 +30,13 @@ export function validateMemoryContent(content: unknown): string | null {
   return null;
 }
 
+/**
+ * 调用方（/api/projects/[id]/memories*、/feedback）均已执行 guardProjectAccess / guardProjectWriteAccess
+ * 工作区权威读写鉴权；底层使用 service_role 按 project_id 严格限定读写，支持合法工作区非创建者成员。
+ */
 export async function listProjectMemories(
   projectId: string
 ): Promise<ProjectMemory[] | null> {
-  if (isAuthEnabled()) {
-    const client = await getSupabaseForUserRead();
-    if (!client) {
-      return [];
-    }
-    const { data, error } = await client
-      .from("memories")
-      .select("*")
-      .eq("project_id", projectId)
-      .order("created_at", { ascending: false })
-      .limit(50);
-    if (error) {
-      console.error("[listProjectMemories]", error.message);
-      return null;
-    }
-    return (data ?? []) as ProjectMemory[];
-  }
-
-  const { getSupabaseAdmin } = await import("@/lib/supabase");
   const { data, error } = await getSupabaseAdmin()
     .from("memories")
     .select("*")
@@ -78,26 +62,6 @@ export async function createProjectMemory(input: {
     Math.max(1, Number(input.importance ?? 1) || 1)
   );
 
-  if (isAuthEnabled()) {
-    const client = await getSupabaseForUserRequest();
-    const { data, error } = await client
-      .from("memories")
-      .insert({
-        project_id: input.projectId,
-        user_id: input.userId,
-        memory_type: input.memoryType,
-        content: input.content,
-        importance
-      })
-      .select("*")
-      .single();
-    if (error || !data) {
-      return { error: error?.message ?? "创建记忆失败" };
-    }
-    return { memory: data as ProjectMemory };
-  }
-
-  const { getSupabaseAdmin } = await import("@/lib/supabase");
   const { data, error } = await getSupabaseAdmin()
     .from("memories")
     .insert({
@@ -119,11 +83,7 @@ export async function deleteProjectMemory(
   projectId: string,
   memoryId: string
 ): Promise<{ ok: true } | { error: string }> {
-  const client = isAuthEnabled()
-    ? await getSupabaseForUserRequest()
-    : (await import("@/lib/supabase")).getSupabaseAdmin();
-
-  const { data, error } = await client
+  const { data, error } = await getSupabaseAdmin()
     .from("memories")
     .delete()
     .eq("id", memoryId)

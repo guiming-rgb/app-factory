@@ -32,7 +32,7 @@ function ensureAccessFieldsInSelect(select: string): string {
  *   显式拒绝已被移出工作区的原 owner_id 创建者，防止借缓存下载等读接口拖走团队资产；
  * - 个人项目（workspace_id 为空）：校验 project.owner_id === userId。
  */
-async function verifyUserCanReadProject(
+export async function verifyUserCanReadProject(
   userId: string,
   project: { owner_id?: unknown; workspace_id?: unknown },
 ): Promise<boolean> {

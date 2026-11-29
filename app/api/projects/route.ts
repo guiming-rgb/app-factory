@@ -4,6 +4,7 @@ import {
   unauthorizedResponse
 } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
+import { listAccessibleProjectsForUser } from "@/lib/projects-server";
 import { getSupabaseForUserRequest } from "@/lib/supabase/request-client";
 import { detectPromptInjection, sanitizeSpecInput } from "@/lib/security";
 
@@ -20,31 +21,17 @@ export async function GET() {
       return unauthorizedResponse();
     }
 
-    const supabase = await getSupabaseForUserRequest();
+    const projects = await listAccessibleProjectsForUser(
+      user?.id ?? null,
+      LIST_LIMIT,
+    );
 
-    let query = supabase
-      .from("projects")
-      .select("id, title, status, created_at, updated_at")
-      .order("created_at", { ascending: false })
-      .limit(LIST_LIMIT);
-
-    // Auth 启用时仅返回当前用户的项目
-    if (isAuthEnabled() && user) {
-      query = query.eq("owner_id", user.id);
-    }
-
-    const { data, error } = await query;
-
-    if (error) {
-      console.error("[GET /api/projects]", error.message);
-      return NextResponse.json({ error: "获取项目列表失败，请稍后重试" }, { status: 500 });
-    }
-
-    return NextResponse.json({ projects: data ?? [] });
+    return NextResponse.json({ projects });
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : "获取项目列表失败";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("[GET /api/projects]", message);
+    return NextResponse.json({ error: "获取项目列表失败，请稍后重试" }, { status: 500 });
   }
 }
 
