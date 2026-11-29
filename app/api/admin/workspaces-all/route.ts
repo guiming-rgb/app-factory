@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/auth/require-admin';
 import {
-  LIVE_SUBSCRIPTION_STATUSES,
   effectivePlanId,
+  hasNonTerminalStripeSubscription,
   syncOwnerTier,
   syncOwnerTierForOwner,
 } from '@/lib/billing/subscriptions';
@@ -101,25 +101,24 @@ export async function PATCH(req: NextRequest) {
 
     if (action === 'delete') {
       const wsId = String(workspaceId);
-      const { data: activeSub } = await supabase
+      const { data: activeSub, error: subError } = await supabase
         .from('workspace_subscriptions')
         .select('stripe_subscription_id, status')
         .eq('workspace_id', wsId)
         .maybeSingle();
-      if (
-        activeSub?.stripe_subscription_id &&
-        LIVE_SUBSCRIPTION_STATUSES.has(String(activeSub.status))
-      ) {
+      if (subError) throw subError;
+      if (hasNonTerminalStripeSubscription(activeSub)) {
         return NextResponse.json(
-          { error: '该工作区仍有有效 Stripe 付费订阅，请先在 Stripe 取消订阅后再删除工作区' },
+          { error: '该工作区仍有未终结的 Stripe 付费订阅，请先在 Stripe 取消订阅后再删除工作区' },
           { status: 409 },
         );
       }
-      const { data: wsRow } = await supabase
+      const { data: wsRow, error: wsReadError } = await supabase
         .from('workspaces')
         .select('owner_id')
         .eq('id', wsId)
         .maybeSingle();
+      if (wsReadError) throw wsReadError;
       await supabase.from('workspace_members').delete().eq('workspace_id', wsId);
       await supabase.from('workspaces').delete().eq('id', wsId);
       if (wsRow?.owner_id) {
@@ -133,11 +132,12 @@ export async function PATCH(req: NextRequest) {
       if (!['free', 'pro', 'enterprise'].includes(tier)) {
         return NextResponse.json({ error: '无效套餐' }, { status: 400 });
       }
-      const { data: existing } = await supabase
+      const { data: existing, error: existingError } = await supabase
         .from('workspace_subscriptions')
-        .select('id, stripe_subscription_id, plan_id')
+        .select('id, stripe_subscription_id, plan_id, status')
         .eq('workspace_id', wsId)
         .maybeSingle();
+      if (existingError) throw existingError;
       if (tier !== 'free' || existing?.stripe_subscription_id) {
         return NextResponse.json(
           { error: '付费套餐必须通过 Stripe Checkout/Portal 变更，管理员不能绕过账单系统' },

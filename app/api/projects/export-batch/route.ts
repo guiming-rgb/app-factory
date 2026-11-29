@@ -1,6 +1,4 @@
-import { requireProjectOwner } from "@/lib/auth/require-auth";
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabase";
 import { enrichCodegenRuns } from "@/lib/codegen/run-response";
 import { listCodegenRuns } from "@/lib/codegen/runs";
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";

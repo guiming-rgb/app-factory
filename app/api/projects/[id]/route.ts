@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireProjectOwner } from "@/lib/auth/require-auth";
-import {
-  fetchProjectWithAccess,
-  getSupabaseForUserRead
-} from "@/lib/auth/require-project-access";
+import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
+import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,20 +13,13 @@ export async function GET(
   try {
     const projectId = params.id;
 
-    const auth = await requireProjectOwner(projectId);
-    if (auth.error) return auth.error;
-
     const access = await fetchProjectWithAccess(projectId, "*");
     if (!access.ok) {
       return access.response;
     }
     const project = access.project;
 
-    const supabase = await getSupabaseForUserRead();
-    if (!supabase) {
-      return NextResponse.json({ error: "请先登录" }, { status: 401 });
-    }
-
+    const supabase = getSupabaseAdmin();
     const { data: runs, error: runsError } = await supabase
       .from("agent_runs")
       .select("*")

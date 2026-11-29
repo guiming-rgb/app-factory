@@ -5,6 +5,7 @@ import {
   fetchGitHubUserProfile,
   upsertGitHubConnection
 } from "@/lib/github/connections-server";
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 import { getAppPublicUrl } from "@/lib/github/config";
 import { verifyGitHubOAuthState } from "@/lib/github/oauth-state";
 
@@ -44,9 +45,10 @@ export async function GET(req: NextRequest) {
       tokenType: token.tokenType
     });
 
-    const next = payload.next ?? "/projects";
-    const sep = next.includes("?") ? "&" : "?";
-    return NextResponse.redirect(`${origin}${next}${sep}github=connected`);
+    const next = safeRedirectPath(payload.next, "/projects");
+    const redirectUrl = new URL(next, origin);
+    redirectUrl.searchParams.set("github", "connected");
+    return NextResponse.redirect(redirectUrl);
   } catch (err) {
     const message = err instanceof Error ? err.message : "oauth_failed";
     return NextResponse.redirect(

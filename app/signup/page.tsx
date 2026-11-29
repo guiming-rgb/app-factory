@@ -2,9 +2,10 @@ import Link from "next/link";
 
 import { SignupForm } from "@/components/SignupForm";
 import { isAuthEnabled } from "@/lib/auth-config";
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 
 export default function SignupPage({ searchParams }: { searchParams: { next?: string } }) {
-  const nextPath = searchParams.next?.startsWith("/") ? searchParams.next : "/onboarding";
+  const nextPath = safeRedirectPath(searchParams.next, "/onboarding");
 
   return (
     <main className="min-h-screen bg-surface-canvas px-5 py-12 text-ink sm:py-16">

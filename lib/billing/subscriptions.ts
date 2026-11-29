@@ -75,6 +75,30 @@ function mapRowToWorkspaceSubscription(row: Record<string, any>): WorkspaceSubsc
 /** 这些状态下订阅算有效（past_due 是扣款失败后的宽限期）；未付款、已取消、已过期一律按免费 */
 export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
 
+/** Stripe 已终结的订阅状态：只有进入终态后才允许新建订阅、直接切回免费或删除工作区 */
+export const ENDED_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["canceled", "incomplete_expired"]);
+
+/**
+ * 判断工作区是否存在尚未终结的 Stripe 订阅（涵盖 active/trialing/past_due 以及非终态 incomplete/unpaid/未知状态）。
+ * Fail-Closed：只要存在 stripeSubscriptionId 且状态不在终态集合中，一律视为存在未终结付费订阅。
+ */
+export function hasNonTerminalStripeSubscription(
+  sub:
+    | {
+        stripeSubscriptionId?: string | null;
+        stripe_subscription_id?: string | null;
+        status?: string | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!sub) return false;
+  const stripeSubId = sub.stripeSubscriptionId ?? sub.stripe_subscription_id ?? null;
+  if (!stripeSubId) return false;
+  const status = typeof sub.status === "string" ? sub.status : "";
+  return !ENDED_SUBSCRIPTION_STATUSES.has(status);
+}
+
 /** 实际生效的套餐：订阅有效才用订阅里的套餐，否则按免费（以前未付款的 incomplete 行也按目标套餐给额度） */
 export function effectivePlanId(sub: Pick<WorkspaceSubscription, "planId" | "status"> | null | undefined): string {
   return sub && LIVE_SUBSCRIPTION_STATUSES.has(sub.status) ? sub.planId : "free";
@@ -177,7 +201,14 @@ async function upsertFreeSubscription(workspaceId: string): Promise<string> {
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("workspace_subscriptions").upsert(
-      { workspace_id: workspaceId, plan_id: "free", status: "active" },
+      {
+        workspace_id: workspaceId,
+        plan_id: "free",
+        status: "active",
+        stripe_subscription_id: null,
+        cancel_at: null,
+        updated_at: new Date().toISOString(),
+      },
       { onConflict: "workspace_id" },
     ).select("id").single();
   if (error) { log.error({ workspaceId, error }, "Failed to upsert free subscription"); throw error; }
@@ -199,10 +230,10 @@ export async function createSubscription(
   const plan = getPlanById(planId);
   if (!plan) throw new Error(`Invalid plan: ${planId}`);
 
-  // 已有有效的 Stripe 订阅时（无论目标是否为 free，也不依赖本地 planId 是否被污染），
-  // 必须先通过 cancelSubscription / changePlan / Billing Portal 处理，防止重复扣费或本地切 free 但 Stripe 继续扣费
-  const current = await getSubscription(workspaceId);
-  if (current?.stripeSubscriptionId && LIVE_SUBSCRIPTION_STATUSES.has(current.status)) {
+  // 已有未终结的 Stripe 订阅时（含 active/trialing/past_due 及 incomplete/unpaid 等非终态，无论目标是否为 free），
+  // 必须先通过 cancelSubscription / changePlan / Billing Portal 处理，防止重复扣费或本地切 free 死锁
+  const current = await getSubscription(workspaceId, { throwOnError: true });
+  if (hasNonTerminalStripeSubscription(current)) {
     throw new Error("Workspace already has an active subscription");
   }
 
@@ -241,11 +272,20 @@ export async function createSubscription(
   return { checkoutUrl: session.url, subscriptionId: subRecord?.id ?? workspaceId };
 }
 
-export async function getSubscription(workspaceId: string): Promise<WorkspaceSubscription | null> {
+export async function getSubscription(
+  workspaceId: string,
+  options?: { throwOnError?: boolean },
+): Promise<WorkspaceSubscription | null> {
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("workspace_subscriptions").select("*").eq("workspace_id", workspaceId).maybeSingle();
-  if (error) { log.error({ workspaceId, error }, "Failed to fetch subscription"); return null; }
+  if (error) {
+    log.error({ workspaceId, error }, "Failed to fetch subscription");
+    if (options?.throwOnError) {
+      throw new Error(`读取工作区订阅失败：${error.message}`);
+    }
+    return null;
+  }
   if (!data) {
     return { id: `free-${workspaceId}`, workspaceId, planId: "free", status: "active",
       stripeSubscriptionId: null, stripeCustomerId: null, currentPeriodStart: null,
@@ -256,8 +296,14 @@ export async function getSubscription(workspaceId: string): Promise<WorkspaceSub
 
 export async function cancelSubscription(workspaceId: string): Promise<void> {
   const supabase = getSupabaseAdmin();
-  const sub = await getSubscription(workspaceId);
-  if (!sub || (!sub.stripeSubscriptionId && sub.planId === "free")) return;
+  const sub = await getSubscription(workspaceId, { throwOnError: true });
+  if (
+    !sub ||
+    ENDED_SUBSCRIPTION_STATUSES.has(sub.status) ||
+    (!sub.stripeSubscriptionId && sub.planId === "free")
+  ) {
+    return;
+  }
   if (sub.stripeSubscriptionId && isStripeConfigured()) {
     const updated = (await getStripe().subscriptions.update(sub.stripeSubscriptionId, {
       cancel_at_period_end: true,
@@ -292,14 +338,29 @@ export async function cancelSubscription(workspaceId: string): Promise<void> {
 
 export async function resumeSubscription(workspaceId: string): Promise<void> {
   const supabase = getSupabaseAdmin();
-  const sub = await getSubscription(workspaceId);
-  if (!sub) return;
-  if (sub.stripeSubscriptionId && isStripeConfigured()) {
-    await getStripe().subscriptions.update(sub.stripeSubscriptionId, { cancel_at_period_end: false });
+  const sub = await getSubscription(workspaceId, { throwOnError: true });
+  if (!sub || !LIVE_SUBSCRIPTION_STATUSES.has(sub.status) || !sub.cancelAt) {
+    throw new Error("Subscription cannot be resumed in its current state");
+  }
+  let nextStatus: string = sub.status;
+  if (sub.stripeSubscriptionId) {
+    if (!isStripeConfigured()) {
+      throw new Error("STRIPE_SECRET_KEY is required to resume a Stripe subscription");
+    }
+    const updated = (await getStripe().subscriptions.update(sub.stripeSubscriptionId, {
+      cancel_at_period_end: false,
+    })) as any;
+    const stripeStatus = typeof updated?.status === "string" ? updated.status : "";
+    if (!LIVE_SUBSCRIPTION_STATUSES.has(stripeStatus)) {
+      throw new Error(
+        `Stripe subscription cannot be resumed (status=${stripeStatus || "unknown"})`,
+      );
+    }
+    nextStatus = stripeStatus;
   }
   const { error } = await supabase
     .from("workspace_subscriptions")
-    .update({ status: "active", cancel_at: null, updated_at: new Date().toISOString() })
+    .update({ status: nextStatus, cancel_at: null, updated_at: new Date().toISOString() })
     .eq("workspace_id", workspaceId);
   assertBillingWrite("恢复订阅状态", error);
   await syncOwnerTier(workspaceId);
@@ -307,7 +368,7 @@ export async function resumeSubscription(workspaceId: string): Promise<void> {
 
 export async function changePlan(workspaceId: string, newPlanId: string): Promise<WorkspaceSubscription> {
   const supabase = getSupabaseAdmin();
-  const currentSub = await getSubscription(workspaceId);
+  const currentSub = await getSubscription(workspaceId, { throwOnError: true });
   if (!currentSub) throw new Error("No existing subscription to change");
   const newPlan = getPlanById(newPlanId);
   if (!newPlan) throw new Error(`Invalid plan: ${newPlanId}`);
@@ -319,7 +380,7 @@ export async function changePlan(workspaceId: string, newPlanId: string): Promis
   }
   if (newPlan.tier === "free") {
     await cancelSubscription(workspaceId);
-    return (await getSubscription(workspaceId))!;
+    return (await getSubscription(workspaceId, { throwOnError: true }))!;
   }
   if (!currentSub.stripeSubscriptionId || !isStripeConfigured()) {
     throw new Error("Active Stripe subscription and STRIPE_SECRET_KEY are required to change paid plan");
@@ -334,13 +395,17 @@ export async function changePlan(workspaceId: string, newPlanId: string): Promis
     firstItem?.price?.recurring?.interval === "year" ? "yearly" : "monthly";
   const priceId = getStripePriceId(newPlanId, currentInterval);
   if (!priceId) throw new Error(`No Stripe price for ${newPlanId}/${currentInterval}`);
-  await getStripe().subscriptions.update(currentSub.stripeSubscriptionId, {
+  const updated = (await getStripe().subscriptions.update(currentSub.stripeSubscriptionId, {
     items: [{ id: itemId, price: priceId }],
     proration_behavior: "always_invoice",
-  });
+  })) as any;
+  const nextStatus =
+    typeof updated?.status === "string" && LIVE_SUBSCRIPTION_STATUSES.has(updated.status)
+      ? updated.status
+      : currentSub.status;
   const { data, error } = await supabase
     .from("workspace_subscriptions")
-    .update({ plan_id: newPlanId, status: "active", updated_at: new Date().toISOString() })
+    .update({ plan_id: newPlanId, status: nextStatus, updated_at: new Date().toISOString() })
     .eq("workspace_id", workspaceId)
     .select("*")
     .single();

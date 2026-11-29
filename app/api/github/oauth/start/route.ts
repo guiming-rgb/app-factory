@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 import { isAuthEnabled } from "@/lib/auth-config";
 import {
   getGitHubOAuthCallbackUrl,
@@ -30,9 +31,10 @@ export async function GET(req: NextRequest) {
   }
 
   const next = req.nextUrl.searchParams.get("next");
+  const safeNext = safeRedirectPath(next, "");
   const state = createGitHubOAuthState({
     userId: user.id,
-    next: next?.startsWith("/") ? next : undefined
+    next: safeNext || undefined
   });
 
   const params = new URLSearchParams({

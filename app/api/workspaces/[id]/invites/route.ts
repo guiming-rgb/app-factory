@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
 import {
+  WorkspaceInviteNotFoundError,
   cancelInvite,
   checkPermission,
   getPendingInvites,
@@ -182,10 +183,13 @@ export async function PATCH(
       );
     }
 
-    await cancelInvite(inviteId);
+    await cancelInvite(inviteId, workspaceId);
 
     return NextResponse.json({ ok: true });
   } catch (err: unknown) {
+    if (err instanceof WorkspaceInviteNotFoundError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     const message = err instanceof Error ? err.message : "取消邀请失败";
     return NextResponse.json({ error: message }, { status: 500 });
   }

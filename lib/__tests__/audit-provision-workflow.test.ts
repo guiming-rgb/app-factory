@@ -32,6 +32,12 @@ vi.mock("@/lib/supabase", () => ({
       chain.single = async () => ({ data: op === "select" ? db.project : null, error: null });
       chain.then = (resolve: (value: unknown) => unknown) => {
         db.log.push(`${op} ${table}${op === "update" ? ` ${Object.keys(values).join(",")}` : ""}`);
+        if (op === "update" && table === "projects") {
+          const backend = (values.spec_override as { targets?: { backend?: Record<string, unknown> } } | undefined)?.targets?.backend;
+          if (backend) {
+            db.persisted.push({ ...backend });
+          }
+        }
         const claim = op === "update" && values.status === "running";
         return resolve({ data: [], error: null, count: claim ? db.claimCount : 1 });
       };

@@ -4,11 +4,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 const inputClass = "w-full rounded-md border border-line bg-surface-raised px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted hover:border-line-strong";
 
 export function SignupForm({ nextPath }: { nextPath: string }) {
+  const safeNextPath = safeRedirectPath(nextPath, "/onboarding");
   const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -30,12 +32,12 @@ export function SignupForm({ nextPath }: { nextPath: string }) {
         password,
         options: {
           data: { name: name.trim() || undefined },
-          emailRedirectTo: `${appUrl}/auth/callback?next=${encodeURIComponent(nextPath)}`
+          emailRedirectTo: `${appUrl}/auth/callback?next=${encodeURIComponent(safeNextPath)}`
         }
       });
       if (signUpError) throw signUpError;
       if (data.session) {
-        router.push(nextPath);
+        router.push(safeNextPath);
         router.refresh();
         return;
       }
@@ -70,7 +72,7 @@ export function SignupForm({ nextPath }: { nextPath: string }) {
       <button type="submit" disabled={loading} className="w-full rounded-md bg-brand py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50">
         {loading ? "注册中…" : "创建账号"}
       </button>
-      <p className="text-center text-sm text-ink-muted">已有账号？ <Link href={`/login${nextPath !== "/onboarding" ? `?next=${encodeURIComponent(nextPath)}` : ""}`} className="font-medium text-brand hover:underline">登录</Link></p>
+      <p className="text-center text-sm text-ink-muted">已有账号？ <Link href={`/login${safeNextPath !== "/onboarding" ? `?next=${encodeURIComponent(safeNextPath)}` : ""}`} className="font-medium text-brand hover:underline">登录</Link></p>
     </form>
   );
 }

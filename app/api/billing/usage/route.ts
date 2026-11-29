@@ -27,6 +27,7 @@ import {
   effectivePlanId,
   type UsageMetric,
 } from "@/lib/billing/subscription-service";
+import { MAX_USAGE_AMOUNT } from "@/lib/billing/usage";
 import { createComponentLogger } from "@/lib/logger";
 
 export const runtime = "nodejs";
@@ -137,10 +138,11 @@ export async function POST(req: NextRequest) {
     if (
       typeof amount !== "number" ||
       !Number.isSafeInteger(amount) ||
-      amount <= 0
+      amount <= 0 ||
+      amount > MAX_USAGE_AMOUNT
     ) {
       return NextResponse.json(
-        { error: "amount must be a positive safe integer" },
+        { error: `amount must be an integer between 1 and ${MAX_USAGE_AMOUNT}` },
         { status: 400 },
       );
     }

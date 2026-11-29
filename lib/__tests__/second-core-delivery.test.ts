@@ -21,6 +21,21 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/auth/require-project-access", () => ({
   fetchProjectWithAccess: mocks.fetchProjectWithAccess,
 }));
+vi.mock("@/lib/supabase", () => ({
+  getSupabaseAdmin: () => ({
+    from: () => {
+      const chain: Record<string, unknown> = {};
+      chain.select = () => chain;
+      chain.update = () => chain;
+      chain.eq = () => chain;
+      chain.in = () => chain;
+      chain.order = async () => ({ data: [], error: null });
+      chain.then = (resolve: (value: { data: unknown[]; error: null }) => unknown) =>
+        resolve({ data: [], error: null });
+      return chain;
+    },
+  }),
+}));
 vi.mock("@/lib/auth/require-auth", () => ({
   requireProjectOwner: mocks.requireProjectOwner,
 }));

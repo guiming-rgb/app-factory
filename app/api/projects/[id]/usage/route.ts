@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  fetchProjectWithAccess,
-  getSupabaseForUserRead
-} from "@/lib/auth/require-project-access";
+import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
+import { getSupabaseAdmin } from "@/lib/supabase";
 import { getProjectUsageSummary } from "@/lib/usage-logs";
 import { APP_FEATURES } from "@/lib/app-features";
 
@@ -26,10 +24,7 @@ export async function GET(
   }
   const project = access.project;
 
-  const supabase = await getSupabaseForUserRead();
-  if (!supabase) {
-    return NextResponse.json({ error: "请先登录" }, { status: 401 });
-  }
+  const supabase = getSupabaseAdmin();
 
   const { count, error: countError } = await supabase
     .from("usage_logs")

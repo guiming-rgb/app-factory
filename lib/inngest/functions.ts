@@ -1,5 +1,6 @@
 import { inngest } from "@/lib/inngest/client";
 import {
+  InngestAuthorizationError,
   assertInngestProjectAccess,
   isInngestAuthorizationError,
 } from "@/lib/auth/inngest-project-auth";
@@ -35,7 +36,7 @@ export const generateProjectReport = inngest.createFunction(
     const userId = event.data.userId as string | undefined;
 
     if (!projectId || typeof projectId !== "string") {
-      throw new Error("缺少 projectId");
+      throw new InngestAuthorizationError("forbidden: 缺少 projectId");
     }
 
     await assertInngestProjectAccess(projectId, userId);

@@ -1,10 +1,11 @@
-import { requireProjectOwner } from "@/lib/auth/require-auth";
 import { randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 
 import { fetchProjectWithAccess } from "@/lib/auth/require-project-access";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { resolveSpecForCodegen } from "@/lib/app-spec/resolve-spec";
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
+import { getSupabaseAdmin } from "@/lib/supabase";
 import { createSupabaseProject, finishSupabaseProject, runProjectDDL } from "@/lib/supabase/provision";
 import { claimProvision, releaseProvision } from "@/lib/supabase/provision-lock";
 
@@ -33,9 +34,6 @@ export async function POST(
   const projectId = params.id;
 
   try {
-    const owner = await requireProjectOwner(projectId);
-    if (owner.error) return owner.error;
-
     const access = await fetchProjectWithAccess<{
       id: string;
       title: string;
@@ -44,6 +42,9 @@ export async function POST(
       spec_override: unknown;
     }>(projectId, "id, title, idea, final_report, spec_override");
     if (!access.ok) return access.response;
+
+    const writeDenied = await guardProjectWriteAccess(projectId);
+    if (writeDenied) return writeDenied;
 
     // 构建 Spec 并生成 DDL
     const buildResult = await resolveSpecForCodegen(access.project);
@@ -78,7 +79,7 @@ export async function POST(
     /** 每一步之后都把进度写回项目，中途失败、进程被杀，重试也不会再建一个云项目 */
     const persist = async (values: BackendState) => {
       Object.assign(backend, values, { provider: "supabase", provisionedAt: new Date().toISOString() });
-      const { error } = await owner.supabase
+      const { error } = await getSupabaseAdmin()
         .from("projects")
         .update({ spec_override: { ...buildResult.spec, targets: { ...targets, backend } } })
         .eq("id", projectId);

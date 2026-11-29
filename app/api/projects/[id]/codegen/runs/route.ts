@@ -5,10 +5,8 @@ import { checkCodegenInngestPreflight } from "@/lib/codegen/inngest-preflight";
 import { syncDesktopGhaForRuns } from "@/lib/codegen/sync-desktop-gha";
 import { listCodegenRuns } from "@/lib/codegen/runs";
 import { cleanupStaleCodegenRuns } from "@/lib/codegen/stale-runs";
-import {
-  guardProjectAccess,
-  getSupabaseForUserRead
-} from "@/lib/auth/require-project-access";
+import { guardProjectAccess } from "@/lib/auth/require-project-access";
+import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,10 +23,7 @@ export async function GET(
       return denied;
     }
 
-    const supabase = await getSupabaseForUserRead();
-    if (!supabase) {
-      return NextResponse.json({ error: "请先登录" }, { status: 401 });
-    }
+    const supabase = getSupabaseAdmin();
 
     const runs = await listCodegenRuns(projectId, 20, supabase);
     await cleanupStaleCodegenRuns({ projectId });

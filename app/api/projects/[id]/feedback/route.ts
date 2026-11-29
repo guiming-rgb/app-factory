@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireProjectOwner } from "@/lib/auth/require-auth";
+import { getApiUser } from "@/lib/auth/api-user";
+import { guardProjectAccess } from "@/lib/auth/require-project-access";
+import { guardProjectWriteAccess } from "@/lib/auth/project-write-access";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createProjectMemory } from "@/lib/memories/server";
 
@@ -10,8 +12,11 @@ export async function POST(
   { params }: { params: { id: string } }
 ) {
   try {
-    const auth = await requireProjectOwner(params.id);
-    if (auth.error) return auth.error;
+    const denied = await guardProjectAccess(params.id);
+    if (denied) return denied;
+    const writeDenied = await guardProjectWriteAccess(params.id);
+    if (writeDenied) return writeDenied;
+    const user = await getApiUser();
 
     const body = await req.json().catch(() => ({}));
     const { rating, feedback, runId, category } = body as Record<string, unknown>;
@@ -66,7 +71,7 @@ export async function POST(
     if (priority === "high" && feedbackText) {
       await createProjectMemory({
         projectId: params.id,
-        userId: auth.user.id,
+        userId: user?.id ?? null,
         content: `上次生成的高优先级反馈：${feedbackText}`,
         memoryType: "feedback",
         importance: 0.95,
@@ -85,8 +90,8 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   try {
-    const auth = await requireProjectOwner(params.id);
-    if (auth.error) return auth.error;
+    const denied = await guardProjectAccess(params.id);
+    if (denied) return denied;
 
     const { data } = await getSupabaseAdmin()
       .from("codegen_feedback")

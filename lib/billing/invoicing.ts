@@ -9,7 +9,7 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 import { createComponentLogger } from "@/lib/logger";
 import Stripe from "stripe";
 import {
-  LIVE_SUBSCRIPTION_STATUSES,
+  ENDED_SUBSCRIPTION_STATUSES,
   getSubscription,
   syncOwnerTier,
 } from "./subscriptions";
@@ -120,39 +120,41 @@ async function syncSubscription(subscriptionId: string, fallbackWorkspaceId?: st
   assertSupabaseWrite("读取本地订阅", readError);
   const linked = local?.stripe_subscription_id as string | null | undefined;
   if (linked && linked !== subscriptionId) {
-    // 迟到的旧订阅结束事件：绝不覆盖当前关联订阅
-    if (!LIVE_SUBSCRIPTION_STATUSES.has(status)) {
-      log.warn({ workspaceId, subscriptionId, linked }, "[billing] 忽略不是当前关联的已结束订阅");
+    // 迟到的旧订阅终态事件（canceled / incomplete_expired）：绝不覆盖当前关联订阅
+    if (ENDED_SUBSCRIPTION_STATUSES.has(status)) {
+      log.warn({ workspaceId, subscriptionId, linked, status }, "[billing] 忽略不是当前关联的已结束订阅");
       return;
     }
-    // 收到新的有效付费订阅，而本地仍记着旧订阅有效：回源核对旧订阅在 Stripe 的实时状态，
-    // 避免“旧 canceled Webhook 晚到、新 active Webhook 先到”导致已付款新订阅被永久丢弃
-    if (LIVE_SUBSCRIPTION_STATUSES.has(String(local?.status))) {
-      let linkedLive = true;
+    // 传入新订阅处于非终态（含 active/trialing/past_due 以及异步支付的 incomplete/unpaid）：
+    // 若本地旧 linked 尚未进入终态，则回源核对 Stripe 旧订阅实时状态；
+    // 旧订阅已终态（或 404 不存在）则放行新订阅接管，旧订阅仍未终结则抛错拒绝静默忽略。
+    const localLinkedEnded = ENDED_SUBSCRIPTION_STATUSES.has(String(local?.status ?? ""));
+    if (!localLinkedEnded) {
+      let linkedNonTerminal = true;
       try {
         const linkedSub = (await getStripe().subscriptions.retrieve(linked)) as any;
         const linkedStatus = STATUS_VALUES.has(linkedSub?.status) ? String(linkedSub.status) : "unpaid";
-        linkedLive = LIVE_SUBSCRIPTION_STATUSES.has(linkedStatus);
+        linkedNonTerminal = !ENDED_SUBSCRIPTION_STATUSES.has(linkedStatus);
       } catch (err: any) {
         const isNotFound = err?.statusCode === 404 || err?.code === "resource_missing";
         if (isNotFound) {
-          linkedLive = false;
+          linkedNonTerminal = false;
         } else {
           throw err;
         }
       }
-      if (linkedLive) {
+      if (linkedNonTerminal) {
         log.error(
-          { workspaceId, subscriptionId, linked },
-          "[billing] CRITICAL: 检测到同一工作区在 Stripe 同时存在两份有效订阅，拒绝静默忽略",
+          { workspaceId, subscriptionId, linked, status },
+          "[billing] CRITICAL: 检测到同一工作区在 Stripe 同时存在两份未终结订阅，拒绝静默忽略",
         );
         throw new Error(
           `[billing] Concurrent active Stripe subscriptions detected for workspace ${workspaceId}: linked=${linked}, incoming=${subscriptionId}`,
         );
       }
       log.info(
-        { workspaceId, subscriptionId, previousLinked: linked },
-        "[billing] 回源确认旧订阅已在 Stripe 失效，允许新有效订阅接管",
+        { workspaceId, subscriptionId, previousLinked: linked, status },
+        "[billing] 回源确认旧订阅已在 Stripe 终结，允许新订阅接管",
       );
     }
   }
@@ -208,7 +210,7 @@ export async function handleStripeWebhook(rawBody: string, sig: string): Promise
 
 export async function createPortalSession(workspaceId: string, returnUrl: string): Promise<string> {
   if (!isStripeConfigured()) throw new Error("Stripe is not configured");
-  const sub = await getSubscription(workspaceId);
+  const sub = await getSubscription(workspaceId, { throwOnError: true });
   if (!sub?.stripeCustomerId) throw new Error("No Stripe customer found for this workspace");
   const session = await getStripe().billingPortal.sessions.create({ customer: sub.stripeCustomerId, return_url: returnUrl });
   return session.url;

@@ -1,4 +1,3 @@
-import { requireProjectOwner } from "@/lib/auth/require-auth";
 import { NextRequest, NextResponse } from "next/server";
 
 import { artifactExists, readArtifactFile } from "@/lib/codegen/artifacts";

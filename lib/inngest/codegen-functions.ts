@@ -1,5 +1,6 @@
 import { inngest } from "@/lib/inngest/client";
 import {
+  InngestAuthorizationError,
   assertInngestCodegenRunAccess,
   isInngestAuthorizationError,
 } from "@/lib/auth/inngest-project-auth";
@@ -54,16 +55,19 @@ export async function handleCodegenFailure({ event, error }: {
   const originalData = event.data.event?.data;
   const runId = originalData?.runId;
   const projectId = originalData?.projectId;
-  if (typeof runId !== "string" || runId.length === 0) return;
+  // Fail-Closed（铁律 13）：缺少合法非空 runId 或 projectId 一律拒绝操作，防止伪造缺参事件跨租户误杀他人任务
+  if (
+    typeof runId !== "string" ||
+    runId.trim().length === 0 ||
+    typeof projectId !== "string" ||
+    projectId.trim().length === 0
+  ) {
+    return;
+  }
 
   const runsMod = await import("@/lib/codegen/runs");
   const hasGetCodegenRun = Object.keys(runsMod).includes("getCodegenRun");
-  if (
-    hasGetCodegenRun &&
-    typeof runsMod.getCodegenRun === "function" &&
-    typeof projectId === "string" &&
-    projectId.length > 0
-  ) {
+  if (hasGetCodegenRun && typeof runsMod.getCodegenRun === "function") {
     const existing = await runsMod.getCodegenRun(runId);
     if (!existing || existing.project_id !== projectId) {
       return;
@@ -82,7 +86,10 @@ export async function handleCodegenFailure({ event, error }: {
     );
   }
 
-  await runsMod.markCodegenRunFailed(runId, error.message.slice(0, 4000));
+  await runsMod.markCodegenRunFailed(
+    runId,
+    (error?.message || "未知错误").slice(0, 4000)
+  );
 }
 
 /**
@@ -105,7 +112,7 @@ export const flutterCodegen = inngest.createFunction(
     const userId = event.data.userId as string | undefined;
 
     if (!projectId || !runId) {
-      throw new Error("[flutter] 缺少 projectId 或 runId");
+      throw new InngestAuthorizationError("forbidden: [flutter] 缺少 projectId 或 runId");
     }
 
     await assertInngestCodegenRunAccess(projectId, runId, userId);
@@ -147,7 +154,7 @@ function createCodegenFunction(cfg: (typeof SYNC_EXECUTOR_CODECONFIG)[number]) {
       const userId = event.data.userId as string | undefined;
 
       if (!projectId || !runId) {
-        throw new Error(`[${cfg.target}] 缺少 projectId 或 runId`);
+        throw new InngestAuthorizationError(`forbidden: [${cfg.target}] 缺少 projectId 或 runId`);
       }
 
       await assertInngestCodegenRunAccess(projectId, runId, userId);
@@ -186,7 +193,7 @@ export const flutterDesktopGhaPoll = inngest.createFunction(
     const userId = event.data.userId as string | undefined;
 
     if (!projectId || !runId || !appName || !workflowRunId) {
-      throw new Error("desktop-gha 事件缺少必要字段");
+      throw new InngestAuthorizationError("forbidden: desktop-gha 事件缺少必要字段");
     }
 
     await assertInngestCodegenRunAccess(projectId, runId, userId);

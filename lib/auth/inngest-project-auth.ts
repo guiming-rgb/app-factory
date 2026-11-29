@@ -6,25 +6,43 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 /** 允许编辑/触发/取消/推送项目的工作区角色白名单（显式排除 viewer） */
 export const CODEGEN_WRITE_ROLES = new Set(["owner", "admin", "editor"]);
 
+/** 跨 Inngest HTTP 请求序列化/反序列化后依然稳定的鉴权拒绝前缀与错误码 */
+export const INNGEST_AUTH_ERROR_PREFIX = "forbidden:";
+export const INNGEST_AUTH_ERROR_CODE = "INNGEST_AUTH_FORBIDDEN";
+
 /**
  * Inngest 鉴权/归属拒绝专用错误（继承 NonRetriableError）：
- * onFailure 回调识别该类型后必须立即中止，严禁把越权伪造事件误判为合法任务失败而反伤在途 run/project。
+ * - 在原型链与实例上均保持 name === "NonRetriableError"：
+ *   serialize-error-cjs 读取 Object.getPrototypeOf(err).name，仅当原型 name === "NonRetriableError" 时
+ *   serializeError -> deserializeError 才会将其完整还原为 NonRetriableError 实例，并被 engine.js:943 识别为不可重试；
+ * - 同时携带 enumerable code ("INNGEST_AUTH_FORBIDDEN") 与 "forbidden:" 消息前缀，
+ *   确保 onFailure 跨进程反序列化后 100% 稳定识别鉴权拒绝且不误判普通业务失败。
  */
 export class InngestAuthorizationError extends NonRetriableError {
+  readonly code = INNGEST_AUTH_ERROR_CODE;
+
   constructor(message: string) {
-    super(message);
-    this.name = "InngestAuthorizationError";
+    const normalized = message.startsWith(INNGEST_AUTH_ERROR_PREFIX)
+      ? message
+      : `${INNGEST_AUTH_ERROR_PREFIX} ${message}`;
+    super(normalized);
   }
 }
+InngestAuthorizationError.prototype.name = "NonRetriableError";
 
 export function isInngestAuthorizationError(err: unknown): boolean {
   if (err instanceof InngestAuthorizationError) return true;
-  if (err instanceof Error && err.message.startsWith("forbidden:")) return true;
+  if (err instanceof Error) {
+    const code = (err as { code?: unknown }).code;
+    if (code === INNGEST_AUTH_ERROR_CODE) return true;
+    if (err.message.startsWith(INNGEST_AUTH_ERROR_PREFIX)) return true;
+  }
   return false;
 }
 
 /**
  * Inngest 通用写入口鉴权：
+ * - 数据库/网络瞬时故障抛普通可重试 Error（允许 Inngest 自动重试并由 onFailure 兜底，不永久卡死）；
  * - 工作区项目（workspace_id 非空）以 workspace_members 角色白名单（owner/admin/editor）为唯一权威，
  *   优先于 projects.owner_id，防止已被移出或降级为 viewer 的原创建者绕过 RBAC；
  * - 个人项目（workspace_id 为空）严格校验 projects.owner_id === userId；
@@ -53,7 +71,10 @@ export async function assertInngestProjectAccess(
     .eq("id", projectId)
     .maybeSingle();
 
-  if (error || !project) {
+  if (error) {
+    throw new Error(`查询项目权限失败：${error.message}`);
+  }
+  if (!project) {
     throw new InngestAuthorizationError("forbidden: project not found");
   }
 
@@ -67,11 +88,11 @@ export async function assertInngestProjectAccess(
       .eq("user_id", userId)
       .maybeSingle();
 
-    if (
-      !memberError &&
-      member &&
-      CODEGEN_WRITE_ROLES.has(String(member.role ?? ""))
-    ) {
+    if (memberError) {
+      throw new Error(`查询工作区成员权限失败：${memberError.message}`);
+    }
+
+    if (member && CODEGEN_WRITE_ROLES.has(String(member.role ?? ""))) {
       return;
     }
 
@@ -108,45 +129,13 @@ export async function assertInngestCodegenRunAccess(
     .eq("id", runId)
     .maybeSingle();
 
-  if (error || !run || run.project_id !== projectId) {
+  if (error) {
+    throw new Error(`查询 codegen_runs 归属失败：${error.message}`);
+  }
+  if (!run || run.project_id !== projectId) {
     throw new InngestAuthorizationError(
       "forbidden: codegen run does not belong to project"
     );
-  }
-}
-
-/**
- * Inngest 函数入口：校验 event.data.userId 与 projects.owner_id 一致。
- * Auth 未启用时跳过（向后兼容旧事件）。
- */
-export async function assertInngestProjectOwner(
-  projectId: string,
-  userId: string | null | undefined
-): Promise<void> {
-  if (!projectId || typeof projectId !== "string") {
-    throw new InngestAuthorizationError("forbidden: missing projectId");
-  }
-
-  if (!isAuthEnabled()) {
-    return;
-  }
-
-  if (!userId || typeof userId !== "string") {
-    throw new InngestAuthorizationError("forbidden: missing userId in event payload");
-  }
-
-  const { data: project, error } = await getSupabaseAdmin()
-    .from("projects")
-    .select("id, owner_id")
-    .eq("id", projectId)
-    .maybeSingle();
-
-  if (error || !project) {
-    throw new InngestAuthorizationError("forbidden: project not found");
-  }
-
-  if (project.owner_id !== userId) {
-    throw new InngestAuthorizationError("forbidden: project owner mismatch");
   }
 }
 

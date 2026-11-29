@@ -21,11 +21,12 @@ export {
   createSubscription, getSubscription, cancelSubscription,
   resumeSubscription, changePlan, isFeatureEnabled,
   effectivePlanId, LIVE_SUBSCRIPTION_STATUSES,
+  ENDED_SUBSCRIPTION_STATUSES, hasNonTerminalStripeSubscription,
 } from "./subscriptions";
 
 export {
   type UsageMetrics, type UsageCheckResult, type UsageMetric,
-  checkUsageLimit, recordUsage, getUsageReport,
+  MAX_USAGE_AMOUNT, checkUsageLimit, recordUsage, getUsageReport,
 } from "./usage";
 
 export {

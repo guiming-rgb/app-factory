@@ -1,5 +1,6 @@
 import crypto from "crypto";
 
+import { safeRedirectPath } from "@/lib/auth/safe-redirect";
 import { getGitHubOAuthStateSecret } from "./config";
 
 type OAuthStatePayload = {
@@ -31,11 +32,12 @@ export function createGitHubOAuthState(input: {
   userId: string;
   next?: string;
 }): string {
+  const safeNext = safeRedirectPath(input.next, "");
   const payload: OAuthStatePayload = {
     userId: input.userId,
     nonce: crypto.randomBytes(16).toString("hex"),
     exp: Date.now() + 10 * 60 * 1000,
-    next: input.next?.startsWith("/") ? input.next : undefined
+    next: safeNext || undefined
   };
   const body = encodePayload(payload);
   const sig = crypto
@@ -65,6 +67,10 @@ export function verifyGitHubOAuthState(state: string): OAuthStatePayload | null 
   const payload = decodePayload(body);
   if (!payload || payload.exp < Date.now()) {
     return null;
+  }
+  if (payload.next !== undefined) {
+    const safeNext = safeRedirectPath(payload.next, "");
+    payload.next = safeNext || undefined;
   }
   return payload;
 }

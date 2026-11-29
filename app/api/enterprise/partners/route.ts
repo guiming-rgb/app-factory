@@ -8,7 +8,6 @@
 
 import { requireAdmin } from "@/lib/auth/require-admin";
 import { NextRequest, NextResponse } from "next/server";
-import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import {
   registerPartner,
   getPartner,
@@ -35,6 +34,10 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
+    // 合伙人信息包含邮箱、推荐码与佣金等隐私及财务数据，全部分支均需平台管理员鉴权
+    const auth = await requireAdmin();
+    if (!auth.ok) return auth.response;
+
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
     const status = searchParams.get("status") as PartnerStatus | null;
@@ -42,22 +45,13 @@ export async function GET(req: NextRequest) {
     const commission = searchParams.get("commission");
     const month = searchParams.get("month") || getCurrentMonth();
 
-    // Public: get a single partner by ID (no auth needed for lookup)
     if (id) {
-      // Generate referral link
       if (action === "referral-link") {
-        const auth = await requireAdmin();
-        if (!auth.ok) return auth.response;
-
         const url = await generateReferralLink(id);
         return NextResponse.json({ referralLink: url });
       }
 
-      // Calculate commission
       if (commission === "true") {
-        const auth = await requireAdmin();
-        if (!auth.ok) return auth.response;
-
         const result = await calculateCommission(id, month);
         return NextResponse.json(result);
       }
@@ -71,10 +65,6 @@ export async function GET(req: NextRequest) {
       }
       return NextResponse.json(partner);
     }
-
-    // Admin: list all partners
-    const auth = await requireAdmin();
-    if (!auth.ok) return auth.response;
 
     const partners = await listPartners(
       status && ["active", "pending", "suspended"].includes(status)

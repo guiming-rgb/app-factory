@@ -118,10 +118,7 @@ export async function middleware(request: NextRequest) {
     const rawNext = request.nextUrl.searchParams.get("next") || "";
     // ✅ 安全的重定向路径验证
     const destPath = safeRedirectPath(rawNext, "/projects");
-
-    const dest = request.nextUrl.clone();
-    dest.pathname = destPath;
-    dest.search = "";
+    const dest = new URL(destPath, request.url);
     return NextResponse.redirect(dest);
   }
 

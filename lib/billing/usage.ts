@@ -43,10 +43,12 @@ export async function checkUsageLimit(workspaceId: string, metric: UsageMetric):
 
 const USAGE_REPORT_PAGE_SIZE = 1000;
 const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+/** PostgreSQL INT4 (INTEGER) 最大值：在 S2 升 BIGINT 前前置拦截溢出写入 */
+export const MAX_USAGE_AMOUNT = 2_147_483_647;
 
 export async function recordUsage(workspaceId: string, metric: UsageMetric, amount: number = 1): Promise<void> {
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
-    throw new Error("用量数量必须为正整数");
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_USAGE_AMOUNT) {
+    throw new Error(`用量数量必须为 1 到 ${MAX_USAGE_AMOUNT} 之间的正整数`);
   }
   const supabase = getSupabaseAdmin();
   const { error } = await supabase
@@ -71,11 +73,12 @@ export async function getUsageReport(workspaceId: string, month?: string): Promi
   const allRecords: Array<{ metric?: string; amount?: number }> = [];
   let offset = 0;
 
-  // 显式按 1,000 行分页拉取，彻底避免 PostgREST 默认 max_rows=1000 静默截断月度用量
+  // 显式按 recorded_at ASC, id ASC 分页拉取，既防 PostgREST max_rows=1000 截断，
+  // 又确保 memberCount 取到时间序最新快照且新写入行不会因随机 UUIDv4 插入前半页导致重复累加
   while (true) {
     const baseQuery = supabase
       .from("usage_records")
-      .select("id, metric, amount")
+      .select("id, metric, amount, recorded_at")
       .eq("workspace_id", workspaceId)
       .gte("recorded_at", startDate.toISOString())
       .lt("recorded_at", endDate.toISOString());
@@ -84,11 +87,14 @@ export async function getUsageReport(workspaceId: string, month?: string): Promi
       typeof (baseQuery as { order?: unknown }).order === "function" &&
       typeof (baseQuery as { range?: unknown }).range === "function";
 
-    const pageQuery = canPaginate
-      ? baseQuery
-          .order("id", { ascending: true })
-          .range(offset, offset + USAGE_REPORT_PAGE_SIZE - 1)
-      : baseQuery;
+    let pageQuery: any = baseQuery;
+    if (canPaginate) {
+      pageQuery = pageQuery.order("recorded_at", { ascending: true });
+      if (typeof pageQuery?.order === "function") {
+        pageQuery = pageQuery.order("id", { ascending: true });
+      }
+      pageQuery = pageQuery.range(offset, offset + USAGE_REPORT_PAGE_SIZE - 1);
+    }
 
     const { data: records, error } = await pageQuery;
     if (error) {

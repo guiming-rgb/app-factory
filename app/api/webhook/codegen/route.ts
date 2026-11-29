@@ -47,14 +47,25 @@ export async function POST(req: NextRequest) {
     const keyHash = hashApiKey(rawApiKey);
     const supabase = getSupabaseAdmin();
 
-    const { data: keyData } = await supabase
+    const { data: keyData, error: keyError } = await supabase
       .from("api_keys")
-      .select("user_id, scopes")
+      .select("user_id, scopes, expires_at")
       .eq("key_hash", keyHash)
       .maybeSingle();
 
-    if (!keyData) {
+    if (keyError || !keyData) {
       return NextResponse.json({ error: "Invalid API Key" }, { status: 401 });
+    }
+
+    const expiresAtRaw = (keyData as { expires_at?: unknown }).expires_at;
+    if (expiresAtRaw !== null && expiresAtRaw !== undefined) {
+      const expiresAtMs =
+        typeof expiresAtRaw === "string" || typeof expiresAtRaw === "number"
+          ? Date.parse(String(expiresAtRaw))
+          : NaN;
+      if (Number.isNaN(expiresAtMs) || expiresAtMs <= Date.now()) {
+        return NextResponse.json({ error: "API Key expired" }, { status: 401 });
+      }
     }
 
     const rawScopes = (keyData as { scopes?: unknown }).scopes;

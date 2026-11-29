@@ -7,6 +7,26 @@
  */
 import { randomUUID } from "crypto";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import {
+  hasNonTerminalStripeSubscription,
+  syncOwnerTierForOwner,
+} from "@/lib/billing/subscriptions";
+
+export class WorkspaceActiveSubscriptionError extends Error {
+  constructor(
+    message = "该工作区仍有未终结的 Stripe 付费订阅，请先取消订阅后再删除工作区",
+  ) {
+    super(message);
+    this.name = "WorkspaceActiveSubscriptionError";
+  }
+}
+
+export class WorkspaceInviteNotFoundError extends Error {
+  constructor(message = "邀请不存在或不属于当前工作区") {
+    super(message);
+    this.name = "WorkspaceInviteNotFoundError";
+  }
+}
 
 // ═══════════════════════════════════════════
 // 类型定义
@@ -57,7 +77,6 @@ const ROLE_PERMISSIONS: Record<WorkspaceRole, string[]> = {
   admin: [
     "workspace:read",
     "workspace:update",
-    "workspace:delete",
     "member:read",
     "member:add",
     "member:remove",
@@ -557,18 +576,28 @@ export async function getPendingInvites(
 }
 
 /**
- * 取消邀请。
+ * 取消邀请（限定工作区归属，防跨工作区 IDOR）。
  */
 export async function cancelInvite(
-  inviteId: string
+  inviteId: string,
+  workspaceId: string,
 ): Promise<void> {
-  const { error } = await getSupabaseAdmin()
+  if (!workspaceId || !workspaceId.trim()) {
+    throw new Error("取消邀请必须指定所属工作区");
+  }
+  const { data, error } = await getSupabaseAdmin()
     .from("workspace_invites")
     .update({ status: "cancelled" })
-    .eq("id", inviteId);
+    .eq("id", inviteId)
+    .eq("workspace_id", workspaceId)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     throw new Error(`取消邀请失败：${error.message}`);
+  }
+  if (!data) {
+    throw new WorkspaceInviteNotFoundError();
   }
 }
 
@@ -684,17 +713,29 @@ export async function transferOwnership(
   }
 
   // 更新角色：旧 owner → admin，新 owner → owner
-  await getSupabaseAdmin()
+  const { error: demoteErr } = await getSupabaseAdmin()
     .from("workspace_members")
     .update({ role: "admin" })
     .eq("workspace_id", workspaceId)
     .eq("user_id", fromUserId);
+  if (demoteErr) {
+    throw new Error(`更新原所有者角色失败：${demoteErr.message}`);
+  }
 
-  await getSupabaseAdmin()
+  const { error: promoteErr } = await getSupabaseAdmin()
     .from("workspace_members")
     .update({ role: "owner" })
     .eq("workspace_id", workspaceId)
     .eq("user_id", toUserId);
+  if (promoteErr) {
+    throw new Error(`更新新所有者角色失败：${promoteErr.message}`);
+  }
+
+  // 所有权转让后，同步新旧两位所有者的个人配额档位
+  await Promise.all([
+    syncOwnerTierForOwner(fromUserId),
+    syncOwnerTierForOwner(toUserId),
+  ]);
 }
 
 /**
@@ -744,16 +785,45 @@ export async function updateWorkspace(
 
 /**
  * 删除工作区（级联删除所有关联数据）。
- * 仅 owner 可操作。
+ * 仅 owner 可操作；若工作区仍存在未终结 Stripe 付费订阅则拒绝删除（防止悬空扣款）。
  */
 export async function deleteWorkspace(workspaceId: string): Promise<void> {
-  const { error } = await getSupabaseAdmin()
+  const supabase = getSupabaseAdmin();
+
+  const { data: sub, error: subError } = await supabase
+    .from("workspace_subscriptions")
+    .select("stripe_subscription_id, status")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle();
+
+  if (subError) {
+    throw new Error(`校验工作区订阅状态失败：${subError.message}`);
+  }
+  if (hasNonTerminalStripeSubscription(sub)) {
+    throw new WorkspaceActiveSubscriptionError();
+  }
+
+  const { data: wsRow, error: wsReadError } = await supabase
+    .from("workspaces")
+    .select("owner_id")
+    .eq("id", workspaceId)
+    .maybeSingle();
+
+  if (wsReadError) {
+    throw new Error(`读取工作区所有者失败：${wsReadError.message}`);
+  }
+
+  const { error } = await supabase
     .from("workspaces")
     .delete()
     .eq("id", workspaceId);
 
   if (error) {
     throw new Error(`删除工作区失败：${error.message}`);
+  }
+
+  if (wsRow?.owner_id) {
+    await syncOwnerTierForOwner(String(wsRow.owner_id));
   }
 }
 

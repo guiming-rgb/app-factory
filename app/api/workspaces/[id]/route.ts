@@ -11,6 +11,7 @@ import { getApiUser, unauthorizedResponse } from "@/lib/auth/api-user";
 import { isAuthEnabled } from "@/lib/auth-config";
 import { requireWorkspaceMember } from "@/lib/auth/require-workspace-member";
 import {
+  WorkspaceActiveSubscriptionError,
   checkPermission,
   deleteWorkspace,
   getMembers,
@@ -158,6 +159,9 @@ export async function DELETE(
 
     return NextResponse.json({ ok: true });
   } catch (err: unknown) {
+    if (err instanceof WorkspaceActiveSubscriptionError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     const message = err instanceof Error ? err.message : "删除工作区失败";
     return NextResponse.json({ error: message }, { status: 500 });
   }
