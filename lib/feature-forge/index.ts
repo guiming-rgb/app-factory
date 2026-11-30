@@ -1,4 +1,5 @@
 import { spawnSync } from "child_process";
+import path from "path";
 import { buildCleanToolEnv } from "@/lib/codegen/verify-artifact";
 import { runDockerFlutterAnalyze } from "@/lib/sandbox/docker-analyze";
 import type { ForgeAnalyzeResult, ForgeAnalyzer } from "./types";
@@ -81,8 +82,13 @@ export const defaultFlutterForgeAnalyzer: ForgeAnalyzer = async (
     };
   }
 
+  const { existsSync } = await import("fs");
+  const hasLockfile = existsSync(path.join(appDir, "pubspec.lock"));
   const opts = { cwd: appDir, encoding: "utf8" as const, timeout: 120_000, env: cleanEnv };
-  const pub = spawnSync("dart", ["pub", "get", "--offline"], opts);
+  const pubArgs = hasLockfile
+    ? ["pub", "get", "--offline", "--enforce-lockfile"]
+    : ["pub", "get", "--offline"];
+  const pub = spawnSync("dart", pubArgs, opts);
   if (pub.status !== 0) {
     return {
       status: "skipped",

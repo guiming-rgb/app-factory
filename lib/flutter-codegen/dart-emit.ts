@@ -161,6 +161,14 @@ ${goRoute(screen, spec, "              ")}
   extraRoutes.push(`        GoRoute(path: "/login", builder: (_, __) => const LoginPage()),`);
   extraRoutes.push(`        GoRoute(path: "/register", builder: (_, __) => const RegisterPage()),`);
 
+  const hasCatalog = (spec.entities ?? []).some(
+    (e) => (e as { catalog?: boolean }).catalog === true
+  );
+  if (hasCatalog) {
+    imports.add('import "../features/admin/catalog_admin_page.dart";');
+    extraRoutes.push(`        GoRoute(path: "/admin/catalog", builder: (_, __) => const CatalogAdminPage()),`);
+  }
+
   if (complianceRoutes) {
     for (const er of complianceRoutes) {
       imports.add(`import "${er.importPath}";`);

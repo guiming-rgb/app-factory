@@ -20,6 +20,7 @@ export class ListQuery {
   ascending: boolean = false
   limit: number = 20
   offset: number = 0
+  includeInactive: boolean = false
 }
 
 function queryOf(limit: number): ListQuery {
@@ -131,6 +132,7 @@ export class EntityStore {
       ]
       if (query.whereField.length > 0) parts.push(`${query.whereField}=${EntityStore.eq(query.whereValue)}`)
       if (query.ownerField.length > 0) parts.push(`${query.ownerField}=${EntityStore.eq(query.ownerValue)}`)
+      if (entity.catalog && !query.includeInactive) parts.push('is_active=eq.true')
       Object.keys(query.filters).forEach((key: string) => {
         parts.push(`${key}=${EntityStore.eq(query.filters[key])}`)
       })
@@ -147,6 +149,7 @@ export class EntityStore {
     }
     const rows = await EntityStore.readTable(entity.table)
     const matched = rows.filter((row: Record<string, Object>) => {
+      if (entity.catalog && !query.includeInactive && row['is_active'] === false) return false
       if (query.whereField.length > 0 && text(row, query.whereField) !== query.whereValue) return false
       if (query.ownerField.length > 0 && text(row, query.ownerField) !== query.ownerValue) return false
       if (!Object.keys(query.filters).every((key: string) => text(row, key) === query.filters[key])) return false
@@ -189,6 +192,7 @@ export class EntityStore {
     row['id'] = EntityStore.newId()
     row['created_at'] = now
     row['updated_at'] = now
+    if (entity.catalog && row['is_active'] === undefined) row['is_active'] = true
     const rows = await EntityStore.readTable(entity.table)
     rows.push(row)
     await EntityStore.writeTable(entity.table, rows)
@@ -245,6 +249,20 @@ export class EntityStore {
 
   static currentUserId(): string {
     return SupabaseConfig.userId()
+  }
+
+  /** 是否具备运营管理后台权限；云端严格查 app_admins，本机模式默认可预览 */
+  static async isAppAdmin(): Promise<boolean> {
+    if (!EntityStore.isCloud()) return true
+    try {
+      await SupabaseConfig.ensureSession()
+      const me = EntityStore.currentUserId()
+      if (me.length === 0) return false
+      const rows = await EntityStore.cloudRows(`app_admins?select=user_id&user_id=${EntityStore.eq(me)}&limit=1`)
+      return rows.length > 0
+    } catch (_error) {
+      return false
+    }
   }
 
   /** 删除当前用户在所有业务表里的数据 */

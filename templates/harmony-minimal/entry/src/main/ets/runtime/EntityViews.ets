@@ -1044,13 +1044,24 @@ export struct CheckoutView {
 @Component
 export struct ProfileView {
   entries: MenuEntry[] = []
+  adminRoute: string = ''
   /** 昵称：聊天、动态署名都用它 */
   @State nickname: string = ''
   @State editingNickname: boolean = false
   @State nicknameDraft: string = ''
+  @State showCatalogAdmin: boolean = false
 
   aboutToAppear(): void {
     this.loadNickname()
+    this.loadAdminAccess()
+  }
+
+  async loadAdminAccess(): Promise<void> {
+    if (this.adminRoute.length === 0 || EntityRegistry.catalogEntities().length === 0) {
+      this.showCatalogAdmin = false
+      return
+    }
+    this.showCatalogAdmin = await EntityStore.isAppAdmin()
   }
 
   async loadNickname(): Promise<void> {
@@ -1124,6 +1135,11 @@ export struct ProfileView {
             openRoute(entry.route, row)
           })
       }, (entry: MenuEntry) => entry.route)
+      if (this.showCatalogAdmin && this.adminRoute.length > 0) {
+        Text('运营管理后台 〉').fontSize(15).width('100%').padding(14).onClick(() => {
+          router.pushUrl({ url: this.adminRoute })
+        })
+      }
       if (EntityStore.isCloud()) {
         Text('登录或注册 〉').fontSize(15).width('100%').padding(14).onClick(() => {
           router.pushUrl({ url: 'pages/Login' })
@@ -1257,6 +1273,187 @@ export struct GameView {
         Button('开始游戏').onClick(() => {
           this.start()
         })
+      }
+    }.width('100%').height('100%')
+  }
+}
+
+/** 内置轻量运营管理后台：受控管理 catalog 目录实体（增删改查与上下架） */
+@Component
+export struct CatalogAdminView {
+  @Prop @Watch('load') refreshKey: number = 0
+  @State checkingAdmin: boolean = true
+  @State isAdmin: boolean = false
+  @State selectedIndex: number = 0
+  @State search: string = ''
+  @State loading: boolean = false
+  @State errorText: string = ''
+  @State rows: Array<Record<string, Object>> = []
+
+  aboutToAppear(): void {
+    this.load()
+  }
+
+  private catalogList(): EntityDef[] {
+    return EntityRegistry.catalogEntities()
+  }
+
+  private currentEntity(): EntityDef | undefined {
+    const list = this.catalogList()
+    if (list.length === 0) return undefined
+    return list[this.selectedIndex] ?? list[0]
+  }
+
+  async load(): Promise<void> {
+    this.checkingAdmin = true
+    this.errorText = ''
+    const ok = await EntityStore.isAppAdmin()
+    this.isAdmin = ok
+    this.checkingAdmin = false
+    if (!ok) return
+    const entity = this.currentEntity()
+    if (entity === undefined) {
+      this.rows = []
+      return
+    }
+    this.loading = true
+    try {
+      const query = new ListQuery()
+      query.search = this.search
+      query.includeInactive = true
+      query.limit = 100
+      this.rows = await EntityStore.list(entity, query)
+    } catch (error) {
+      this.errorText = String(error)
+    } finally {
+      this.loading = false
+    }
+  }
+
+  async toggleActive(row: Record<string, Object>): Promise<void> {
+    const entity = this.currentEntity()
+    if (entity === undefined) return
+    const id = text(row, 'id')
+    if (id.length === 0) return
+    const nextActive = row['is_active'] !== false ? false : true
+    try {
+      const patch: Record<string, Object> = {}
+      patch['is_active'] = nextActive
+      await EntityStore.update(entity, id, patch)
+      promptAction.showToast({ message: nextActive ? '已上架' : '已下架' })
+      await this.load()
+    } catch (error) {
+      promptAction.showToast({ message: `操作失败：${String(error)}` })
+    }
+  }
+
+  async removeRow(row: Record<string, Object>): Promise<void> {
+    const entity = this.currentEntity()
+    if (entity === undefined) return
+    const id = text(row, 'id')
+    if (id.length === 0) return
+    const result = await promptAction.showDialog({
+      title: `删除${entity.label}`,
+      message: '删除后无法恢复，确认删除吗？',
+      buttons: [{ text: '取消', color: MUTED }, { text: '删除', color: '#dc2626' }]
+    })
+    if (result.index !== 1) return
+    try {
+      await EntityStore.remove(entity, id)
+      promptAction.showToast({ message: '已删除' })
+      await this.load()
+    } catch (error) {
+      promptAction.showToast({ message: `删除失败：${String(error)}` })
+    }
+  }
+
+  build() {
+    Column() {
+      if (!EntityStore.isCloud()) {
+        Text('本机预览模式：连接 Supabase 后自动校验 app_admins 运营权限')
+          .fontSize(12).fontColor('#0f766e').backgroundColor('#ccfbf1')
+          .padding({ left: 16, right: 16, top: 6, bottom: 6 }).width('100%')
+      }
+      if (this.checkingAdmin) {
+        Text('正在校验权限…').fontSize(14).fontColor(MUTED).padding(24)
+      } else if (!this.isAdmin) {
+        Column() {
+          Text('仅运营管理员可访问').fontSize(18).fontWeight(FontWeight.Bold).margin({ bottom: 8 })
+          Text('请在 Supabase SQL Editor 将当前账号加入 app_admins 表').fontSize(13).fontColor(MUTED)
+          if (EntityStore.currentUserId().length > 0) {
+            Text(`当前账号 ID：${EntityStore.currentUserId()}`).fontSize(12).fontColor(MUTED).margin({ top: 8 })
+          }
+        }.padding(24).width('100%')
+      } else if (this.catalogList().length === 0) {
+        Text('当前应用没有目录实体').fontSize(14).fontColor(MUTED).padding(24)
+      } else {
+        if (this.catalogList().length > 1) {
+          Scroll() {
+            Row() {
+              ForEach(this.catalogList(), (item: EntityDef, index: number) => {
+                Text(item.label)
+                  .fontSize(13)
+                  .fontColor(index === this.selectedIndex ? Color.White : PRIMARY)
+                  .backgroundColor(index === this.selectedIndex ? PRIMARY : '#f0fdfa')
+                  .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                  .borderRadius(16)
+                  .margin({ right: 8 })
+                  .onClick(() => {
+                    this.selectedIndex = index
+                    this.search = ''
+                    this.load()
+                  })
+              }, (item: EntityDef) => item.table)
+            }.padding({ left: 16, right: 16, top: 10, bottom: 6 })
+          }.scrollable(ScrollDirection.Horizontal).width('100%')
+        }
+        TextInput({ placeholder: '搜索目录…', text: this.search })
+          .margin({ left: 16, right: 16, top: 8, bottom: 8 })
+          .onChange((value: string) => {
+            this.search = value
+            this.load()
+          })
+        if (this.loading) {
+          Text('加载中…').fontSize(14).fontColor(MUTED).padding(24)
+        } else if (this.errorText.length > 0) {
+          Text(this.errorText).fontSize(13).fontColor(Color.Red).padding(16)
+        } else {
+          List() {
+            ForEach(this.rows, (row: Record<string, Object>) => {
+              ListItem() {
+                Row() {
+                  Column() {
+                    Text(text(row, this.currentEntity()!.titleField))
+                      .fontSize(15).fontWeight(FontWeight.Medium).maxLines(1)
+                    Text(row['is_active'] === false ? '已下架' : '已上架')
+                      .fontSize(12).fontColor(row['is_active'] === false ? '#d97706' : '#0f766e').margin({ top: 4 })
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  Button(row['is_active'] === false ? '上架' : '下架').type(ButtonType.Normal).height(32).margin({ right: 6 })
+                    .onClick(() => {
+                      this.toggleActive(row)
+                    })
+                  Button('编辑').type(ButtonType.Normal).height(32).margin({ right: 6 })
+                    .onClick(() => {
+                      const entity = this.currentEntity()
+                      if (entity === undefined) return
+                      const id = text(row, 'id')
+                      router.pushUrl({ url: formRoute(entity, `id=${encodeURIComponent(id)}`) })
+                    })
+                  Button('删除').type(ButtonType.Normal).height(32).backgroundColor('#dc2626')
+                    .onClick(() => {
+                      this.removeRow(row)
+                    })
+                }.width('100%').padding(12).backgroundColor(Color.White).borderRadius(12)
+              }.margin({ left: 16, right: 16, bottom: 10 })
+            }, (row: Record<string, Object>) => text(row, 'id'))
+          }.layoutWeight(1).width('100%')
+        }
+        Button(`新增${this.currentEntity()!.label}`).width('92%').margin({ top: 8, bottom: 16 })
+          .onClick(() => {
+            const entity = this.currentEntity()
+            if (entity === undefined) return
+            router.pushUrl({ url: formRoute(entity, '') })
+          })
       }
     }.width('100%').height('100%')
   }

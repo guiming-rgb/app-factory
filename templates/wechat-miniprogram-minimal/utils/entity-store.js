@@ -63,6 +63,9 @@ async function list(entity, options) {
       const values = whereIn[key].map((value) => `%22${encodeURIComponent(String(value))}%22`);
       parts.push(`${key}=in.(${values.join(",")})`);
     });
+    if (entity.catalog && !opts.includeInactive) {
+      parts.push("is_active=eq.true");
+    }
     if (search && entity.searchFields.length > 0) {
       const pattern = encodeURIComponent(search.replace(/,/g, " "));
       parts.push(`or=(${entity.searchFields.map((f) => `${f}.ilike.*${pattern}*`).join(",")})`);
@@ -71,6 +74,7 @@ async function list(entity, options) {
   }
   const term = search.toLowerCase();
   const rows = readTable(entity.table).filter((row) => {
+    if (entity.catalog && !opts.includeInactive && row.is_active === false) return false;
     const hit = Object.keys(where).every((key) => String(row[key]) === String(where[key]))
       && Object.keys(whereIn).every((key) => row[key] !== null && row[key] !== undefined
         && whereIn[key].map(String).includes(String(row[key])));
@@ -110,7 +114,7 @@ async function insert(entity, input) {
     return Array.isArray(rows) ? rows[0] : rows;
   }
   const now = new Date().toISOString();
-  const row = Object.assign({ id: newId(), created_at: now, updated_at: now }, values);
+  const row = Object.assign({ id: newId(), created_at: now, updated_at: now }, entity.catalog && values.is_active === undefined ? { is_active: true } : {}, values);
   const rows = readTable(entity.table);
   rows.push(row);
   writeTable(entity.table, rows);
@@ -162,6 +166,19 @@ function joinChatRoom(code) {
   return request("rpc/join_chat_room", { method: "POST", data: { code } });
 }
 
+/** 是否具备运营管理后台权限；云端严格查 app_admins，本机模式默认可预览 */
+async function isAppAdmin() {
+  if (!isCloud()) return true;
+  try {
+    const me = currentUserId();
+    if (!me) return false;
+    const rows = await request(`app_admins?select=user_id&user_id=${eq(me)}&limit=1`);
+    return Array.isArray(rows) && rows.length > 0;
+  } catch (_error) {
+    return false;
+  }
+}
+
 module.exports = {
-  register, byTable, isCloud, list, get, insert, update, remove, count, deleteAllMyData, joinChatRoom, currentUserId
+  register, byTable, isCloud, list, get, insert, update, remove, count, deleteAllMyData, joinChatRoom, currentUserId, isAppAdmin
 };

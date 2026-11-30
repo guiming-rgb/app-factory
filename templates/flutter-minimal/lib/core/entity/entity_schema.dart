@@ -116,6 +116,7 @@ class EntityDef {
     this.formRoute,
     this.icon = Icons.article_outlined,
     this.readOnly = false,
+    this.catalog = false,
   });
 
   final String table;
@@ -141,6 +142,9 @@ class EntityDef {
 
   /// 目录型数据：用户只读，由运营方在后台维护
   final bool readOnly;
+
+  /// 是否为运营后台可维护的目录实体
+  final bool catalog;
 
   FieldDef? field(String name) {
     for (final f in fields) {
@@ -213,6 +217,9 @@ class EntityRegistry {
   static EntityDef? byTable(String table) => _byTable[table];
 
   static Iterable<EntityDef> get all => _byTable.values;
+
+  static List<EntityDef> get catalogEntities =>
+      _byTable.values.where((e) => e.catalog).toList(growable: false);
 
   static List<Map<String, dynamic>> seedFor(String table) =>
       _seed[table] ?? const [];

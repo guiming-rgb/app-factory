@@ -31,6 +31,10 @@ on:
       pubspec_sha256:
         description: "确定性骨架 pubspec.yaml SHA-256（防依赖投毒）"
         required: true
+      pubspec_lock_sha256:
+        description: "可选确定性骨架 pubspec.lock SHA-256（非空时强制 --enforce-lockfile）"
+        required: false
+        default: ""
       analysis_options_sha256:
         description: "确定性骨架 analysis_options.yaml SHA-256（防分析插件执行）"
         required: true
@@ -78,6 +82,7 @@ jobs:
         env:
           CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
           PUBSPEC_SHA256: ${{ inputs.pubspec_sha256 }}
+          PUBSPEC_LOCK_SHA256: ${{ inputs.pubspec_lock_sha256 }}
           ANALYSIS_OPTIONS_SHA256: ${{ inputs.analysis_options_sha256 }}
         run: |
           set -euo pipefail
@@ -95,6 +100,7 @@ jobs:
           target_root = os.path.realpath("/tmp/flutter-app")
           allowed_root_files = {
               "pubspec.yaml",
+              "pubspec.lock",
               "analysis_options.yaml",
           }
           allowed_dir_exts = {
@@ -240,6 +246,21 @@ jobs:
             exit 1
           fi
 
+          if [ -n "$PUBSPEC_LOCK_SHA256" ]; then
+            if [ ! -f /tmp/flutter-app/pubspec.lock ]; then
+              echo "缺少预期的 pubspec.lock 锁文件" >&2
+              exit 1
+            fi
+            ACTUAL_LOCK_SHA="$(sha256sum /tmp/flutter-app/pubspec.lock | awk '{print $1}')"
+            if [ "$ACTUAL_LOCK_SHA" != "$PUBSPEC_LOCK_SHA256" ]; then
+              echo "pubspec.lock SHA-256 校验失败" >&2
+              exit 1
+            fi
+          elif [ -f /tmp/flutter-app/pubspec.lock ]; then
+            echo "未启用锁文件校验时禁止夹带根目录 pubspec.lock" >&2
+            exit 1
+          fi
+
       - name: 静态分析（dart analyze）与可选 Web AOT 编译
         id: verify
         shell: bash
@@ -247,10 +268,15 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
           ROUND: ${{ inputs.round }}
           BUILD_WEB: ${{ inputs.build_web }}
+          PUBSPEC_LOCK_SHA256: ${{ inputs.pubspec_lock_sha256 }}
         run: |
           set -euo pipefail
           cd /tmp/flutter-app
-          flutter pub get
+          if [ -n "$PUBSPEC_LOCK_SHA256" ]; then
+            flutter pub get --enforce-lockfile
+          else
+            flutter pub get
+          fi
 
           ANALYZE_LOG="/tmp/forge-report/analyze.txt"
           set +e

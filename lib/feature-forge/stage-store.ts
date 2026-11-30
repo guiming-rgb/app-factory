@@ -72,6 +72,7 @@ export type ForgeStageManifestDoc = {
   candidateKey: string;
   candidateSha256: string;
   pubspecSha256: string;
+  pubspecLockSha256?: string;
   analysisOptionsSha256: string;
   plan: FeatureForgePlan;
   activeBundles: ForgedFeatureBundle[];

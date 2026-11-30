@@ -117,7 +117,7 @@ jobs:
           echo "$SPEC_B64" | base64 -d > /tmp/spec.json
           npx tsx scripts/codegen-flutter.ts --spec /tmp/spec.json --out /tmp/flutter-app
           cd /tmp/flutter-app
-          flutter pub get
+          if [ -f pubspec.lock ]; then flutter pub get --enforce-lockfile; else flutter pub get; fi
           flutter test
           flutter build web --release
           cd "$GITHUB_WORKSPACE"
@@ -209,7 +209,7 @@ jobs:
         run: |
           set -euo pipefail
           cd /tmp/flutter-app
-          flutter pub get
+          if [ -f pubspec.lock ]; then flutter pub get --enforce-lockfile; else flutter pub get; fi
           flutter build ios --release --no-codesign
 
       - name: 构建签名 IPA
@@ -339,7 +339,7 @@ jobs:
       - name: 构建 Flutter Android（Release APK + AAB）
         run: |
           cd /tmp/flutter-app
-          flutter pub get
+          if [ -f pubspec.lock ]; then flutter pub get --enforce-lockfile; else flutter pub get; fi
           flutter build apk --release
           flutter build appbundle --release
 

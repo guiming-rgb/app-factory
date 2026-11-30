@@ -266,7 +266,7 @@ jobs:
       - name: 构建 iOS Release 产物
         run: |
           cd /tmp/generated-app
-          flutter pub get
+          if [ -f pubspec.lock ]; then flutter pub get --enforce-lockfile; else flutter pub get; fi
           flutter build ios --release --no-codesign
           # 生成 IPA（Archive → Export）
           mkdir -p build/ios/ipa
@@ -437,7 +437,7 @@ jobs:
       - name: 构建 Android Release AAB
         run: |
           cd /tmp/generated-app
-          flutter pub get
+          if [ -f pubspec.lock ]; then flutter pub get --enforce-lockfile; else flutter pub get; fi
           flutter build appbundle --release
 
       - name: 运行测试

@@ -60,8 +60,10 @@ export type PresentedEntity = {
   timeEndField?: string;
   /** 视频地址字段：详情页显示播放器 */
   videoField?: string;
-  /** 目录型数据：用户只读 */
+  /** 目录型数据：用户只读，由运营管理员在内置后台或控制台维护 */
   readOnly: boolean;
+  /** 目录型实体标记：用于生成内置运营管理后台入口 */
+  catalog?: boolean;
   /** 用户产生、所有人可读，比如动态、交友资料 */
   public?: boolean;
   /** 互相喜欢才匹配的记录：只能由「喜欢」动作产生，不能手动新建，见 mutual.ts */
@@ -334,6 +336,7 @@ export function presentEntities(spec: AppSpec): PresentedEntity[] {
         ? fields.find((f) => /^(url|video_url)$/.test(f.name))?.name
         : undefined,
       readOnly: entity.catalog === true || entity.ledger === true,
+      ...(entity.catalog === true ? { catalog: true } : {}),
       ...(entity.public === true ? { public: true } : {}),
       ...(entity.mutual ? { mutual: true } : {}),
       ...(entity.ledger === true ? { ledger: true } : {}),

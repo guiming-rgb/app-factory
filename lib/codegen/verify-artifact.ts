@@ -173,7 +173,12 @@ async function runDartAnalyze(buffer: Buffer, names: string[]): Promise<{
     if (flutterCheck.status !== 0) return { dartAnalyze: "skipped", dartAnalyzeOutput: "本机没有可用的 Flutter" };
 
     // 拉依赖失败多半是网络，算跳过，但把原因留下
-    const pubGet = spawnSync("flutter", ["pub", "get"], {
+    const hasLockfile = await fs
+      .access(path.join(appDir, "pubspec.lock"))
+      .then(() => true)
+      .catch(() => false);
+    const pubArgs = hasLockfile ? ["pub", "get", "--enforce-lockfile"] : ["pub", "get"];
+    const pubGet = spawnSync("flutter", pubArgs, {
       cwd: appDir,
       encoding: "utf8",
       timeout: 120000,

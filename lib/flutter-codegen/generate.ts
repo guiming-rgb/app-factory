@@ -292,6 +292,10 @@ class Env {
     );
   }
   await fs.writeFile(pubspecPath, pubspecContent, "utf8");
+  if (extraDeps.length > 0) {
+    // 动态注入了额外依赖时，移除基础模板锁文件，避免 --enforce-lockfile 误报不匹配
+    await fs.rm(path.join(appDir, "pubspec.lock"), { force: true });
+  }
 
   // App.dart 主题定制延迟到页面生成后统一处理（含 displayName 和 主题色）
 
@@ -508,6 +512,7 @@ class Env {
       const merged = applySnippetsToFiles(files, snippets);
       if (merged.has("pubspec.yaml")) {
         await fs.writeFile(path.join(appDir, "pubspec.yaml"), merged.get("pubspec.yaml")!, "utf8");
+        await fs.rm(path.join(appDir, "pubspec.lock"), { force: true });
       }
       // 页面/组件片段写为新文件（A-01：严格白名单校验 snippet.marker，防路径穿越或覆盖非 .dart 工程配置）
       const safeSnippetMarkerRe = /^[a-z][a-z0-9_]{1,40}\.dart$/;

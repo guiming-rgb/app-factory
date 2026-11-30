@@ -106,9 +106,11 @@ function checkFlutter(appDir, toolchain) {
     return { status: "failed", reason: "内容检查未通过", errors: contentErrors };
   }
   const opts = { cwd: appDir, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 };
-  const pubGet = toolchain.offline
-    ? spawnSync("dart", ["pub", "get", "--offline"], opts)
-    : spawnSync("flutter", ["pub", "get"], opts);
+  const hasLockfile = existsSync(join(appDir, "pubspec.lock"));
+  const pubArgs = toolchain.offline
+    ? (hasLockfile ? ["pub", "get", "--offline", "--enforce-lockfile"] : ["pub", "get", "--offline"])
+    : (hasLockfile ? ["pub", "get", "--enforce-lockfile"] : ["pub", "get"]);
+  const pubGet = spawnSync(toolchain.offline ? "dart" : "flutter", pubArgs, opts);
   if (pubGet.status !== 0) {
     return {
       status: "failed",

@@ -89,6 +89,7 @@ export class EntityDef {
   timeEndField: string = ''
   videoField: string = ''
   readOnly: boolean = false
+  catalog: boolean = false
   fields: FieldDef[] = []
   children: EntityChild[] = []
   derived: DerivedField[] = []
@@ -166,6 +167,10 @@ export class EntityRegistry {
 
   static all(): EntityDef[] {
     return Array.from(EntityRegistry.tables.values())
+  }
+
+  static catalogEntities(): EntityDef[] {
+    return EntityRegistry.all().filter((e: EntityDef) => e.catalog)
   }
 
   static seedFor(table: string): Array<Record<string, Object>> {

@@ -45,7 +45,7 @@ jobs:
           test -f /tmp/flutter-app/pubspec.yaml
           cd /tmp/flutter-app
           flutter config --enable-macos-desktop
-          flutter pub get
+          if [ -f pubspec.lock ]; then flutter pub get --enforce-lockfile; else flutter pub get; fi
           flutter build macos --release
           APP="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -1)"
           test -n "$APP"
@@ -133,7 +133,7 @@ jobs:
           npx tsx scripts/codegen-flutter.ts --spec "$SPEC_FILE" --out "$APP_DIR"
           test -f "$APP_DIR/pubspec.yaml"
           cd "$APP_DIR"
-          flutter pub get
+          if [ -f pubspec.lock ]; then flutter pub get --enforce-lockfile; else flutter pub get; fi
           flutter build windows --release
       - name: 打包 Windows 发行目录（PowerShell 原生路径）
         shell: pwsh

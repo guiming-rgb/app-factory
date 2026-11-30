@@ -33,7 +33,11 @@ function buildOfflineDartAnalyzer() {
   return async (appDir) => {
     const opts = { cwd: appDir, encoding: "utf8", timeout: 180_000, env };
     if (!pubDone.has(appDir)) {
-      const pub = spawnSync(dartBin, ["pub", "get", "--offline"], opts);
+      const hasLockfile = await fs.access(path.join(appDir, "pubspec.lock")).then(() => true).catch(() => false);
+      const pubArgs = hasLockfile
+        ? ["pub", "get", "--offline", "--enforce-lockfile"]
+        : ["pub", "get", "--offline"];
+      const pub = spawnSync(dartBin, pubArgs, opts);
       if (pub.status !== 0) {
         return { status: "skipped", reason: `pub get failed: ${(pub.stderr || pub.stdout || "").slice(-200)}` };
       }

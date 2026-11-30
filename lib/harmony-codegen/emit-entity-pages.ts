@@ -204,6 +204,7 @@ function entityFunction(entity: PresentedEntity, context: HarmonyPageContext): s
   e.timeEndField = ${quote(entity.timeEndField ?? "")}
   e.videoField = ${quote(entity.videoField ?? "")}
   e.readOnly = ${entity.readOnly}
+  e.catalog = ${entity.catalog === true}
   e.detailPage = ${quote(pagePath(detail))}
   e.formPage = ${quote(pagePath(form))}
   e.listPage = ${quote(pagePath(list))}
@@ -376,7 +377,12 @@ function viewCall(screen: AppSpecScreen, context: HarmonyPageContext, routed: bo
   const { spec } = context;
   const refresh = "refreshKey: this.refreshKey";
   const entity = findEntity(context, screen.entity);
-  if (screen.id === "profile") return "ProfileView({ entries: menuEntries() })";
+  const hasCatalog = context.entities.some((item) => item.catalog === true);
+  if (screen.id === "profile") {
+    return hasCatalog
+      ? "ProfileView({ entries: menuEntries(), adminRoute: 'pages/EntityAdmin' })"
+      : "ProfileView({ entries: menuEntries() })";
+  }
   switch (screen.type) {
     case "chat":
       return `ChatRoomsView({ ${refresh} })`;
@@ -500,6 +506,13 @@ const VIEW_IMPORTS = `import {
 import { routeParam, routeParams } from '../runtime/RouteParams'
 import { actionsFor, chartFor, dashboardMetrics, menuEntries } from '../generated/AppSchema'`;
 
+const VIEW_IMPORTS_WITH_ADMIN = `import {
+  CatalogAdminView, CheckoutView, DashboardView, EntityDetailView, EntityFormView, EntityListView, GameView,
+  GroupedView, PaymentView, ProfileView
+} from '../runtime/EntityViews'
+import { routeParam, routeParams } from '../runtime/RouteParams'
+import { actionsFor, chartFor, dashboardMetrics, menuEntries } from '../generated/AppSchema'`;
+
 export function emitHarmonyIndexEts(context: HarmonyPageContext): string {
   const contents = context.tabs
     .map((screen) => `      TabContent() {
@@ -537,8 +550,9 @@ ${contents}
 function viewImports(body: string): string {
   const weather = (body.includes("WeatherView(") ? "import { WeatherView } from '../runtime/WeatherViews'\n" : "")
     + (body.includes("SwipeView(") ? "import { SwipeView } from '../runtime/SwipeViews'\n" : "");
-  if (!body.includes("ChatRoom")) return `${weather}${VIEW_IMPORTS}`;
-  return `${weather}import { ChatRoomsView, ChatRoomView } from '../runtime/ChatViews'\n${VIEW_IMPORTS}`;
+  const views = body.includes("CatalogAdminView(") ? VIEW_IMPORTS_WITH_ADMIN : VIEW_IMPORTS;
+  if (!body.includes("ChatRoom")) return `${weather}${views}`;
+  return `${weather}import { ChatRoomsView, ChatRoomView } from '../runtime/ChatViews'\n${views}`;
 }
 
 function routedPage(component: string, title: string, body: string): string {
@@ -576,8 +590,12 @@ export function emitGenericHarmonyPages(context: HarmonyPageContext): Array<{ co
   const chat = context.spec.screens.some((s) => s.type === "chat")
     ? [{ component: "ChatRoom", source: routedPage("ChatRoom", "聊天", "ChatRoomView({ roomId: routeParam('id') })") }]
     : [];
+  const admin = context.entities.some((e) => e.catalog === true)
+    ? [{ component: "EntityAdmin", source: routedPage("EntityAdmin", "运营管理后台", `CatalogAdminView({ ${refresh} })`) }]
+    : [];
   return [
     ...chat,
+    ...admin,
     {
       component: "EntityList",
       source: routedPage("EntityList", "列表", `EntityListView({ table: routeParam('table'), title: '', whereField: routeParam('whereField'), whereValue: routeParam('whereValue'), ${refresh} })`)

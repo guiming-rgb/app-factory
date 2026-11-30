@@ -697,6 +697,50 @@ function financeFlowTest(context: PageContext): string {
   });` : ""}`;
 }
 
+function catalogAdminTest(context: PageContext): string {
+  const catalog = context.entities.find((entity) => entity.catalog === true);
+  if (!catalog) return "";
+  const fill = formFillLines(catalog);
+  return `  testWidgets("运营管理后台增删改与上下架", (tester) async {
+    final router = await boot(tester);
+    final before = await countRows(tester, ${entityConst(catalog)});
+    unawaited(openRouteWith(router, "/admin/catalog"));
+    await settle(tester);
+    final addButton = find.text(${quote(`新增${catalog.label}`)});
+    await tester.ensureVisible(addButton);
+    await tester.tap(addButton);
+    await settle(tester);
+${fill}    final save = find.text("保存");
+    await tester.ensureVisible(save);
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await settle(tester);
+    expect(find.textContaining("保存失败"), findsNothing);
+    expect(await countRows(tester, ${entityConst(catalog)}), before + 1);
+    final allRows = await tester.runAsync(() => AppRepository.list(${entityConst(catalog)}, includeInactive: true, limit: 100));
+    final created = allRows!.firstWhere((row) => "\${row[${quote(catalog.titleField)}]}" == "流程测试");
+    final createdId = "\${created["id"]}";
+    final toggle = find.byKey(ValueKey("admin-toggle-$createdId"));
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await settle(tester);
+    final activeRows = await tester.runAsync(() => AppRepository.list(${entityConst(catalog)}, limit: 100));
+    expect(activeRows!.any((row) => "\${row["id"]}" == createdId), isFalse);
+    await tester.tap(toggle);
+    await settle(tester);
+    final restoredRows = await tester.runAsync(() => AppRepository.list(${entityConst(catalog)}, limit: 100));
+    expect(restoredRows!.any((row) => "\${row["id"]}" == createdId), isTrue);
+    final deleteBtn = find.byKey(ValueKey("admin-delete-$createdId"));
+    await tester.ensureVisible(deleteBtn);
+    await tester.tap(deleteBtn);
+    await settle(tester);
+    await tester.tap(find.text("删除").last);
+    await settle(tester);
+    expect(await countRows(tester, ${entityConst(catalog)}), before);
+  });`;
+}
+
 function collectTests(context: PageContext): string[] {
   const { spec, entities } = context;
   const screens = spec.screens.filter((s) => pageWidgetRef(s, { spec }).needsGenerated);
@@ -730,6 +774,8 @@ function collectTests(context: PageContext): string[] {
   tests.push(...timeFilterTests(context));
   const finance = financeFlowTest(context);
   if (finance) tests.push(finance);
+  const catalogAdmin = catalogAdminTest(context);
+  if (catalogAdmin) tests.push(catalogAdmin);
   return tests;
 }
 

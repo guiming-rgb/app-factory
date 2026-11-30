@@ -6,6 +6,7 @@ import "../../../core/config/env.dart";
 import "../../../core/data/app_repository.dart";
 import "../../../core/data/nicknames.dart";
 import "../../../core/entity/entity_navigation.dart";
+import "../../../core/entity/entity_schema.dart";
 import "../../../core/supabase/supabase_client.dart";
 import "../../../generated/app_menu.dart";
 import "../../privacy/presentation/privacy_page.dart";
@@ -22,6 +23,10 @@ class _ProfilePageState extends State<ProfilePage> {
 
   /// 云端账号 ID：别人给你转账、找到你都要用它；本机模式没有
   late final Future<String?> _accountId = AppRepository.currentUserId();
+
+  /// 是否具备目录运营后台权限
+  late final Future<bool> _isAdmin = AppRepository.isAppAdmin();
+  final List<EntityDef> _catalogEntities = EntityRegistry.catalogEntities;
 
   /// 昵称：聊天、动态署名都用它
   Future<String> _nickname = Nicknames.mine();
@@ -142,6 +147,22 @@ class _ProfilePageState extends State<ProfilePage> {
                       );
                     },
                   ),
+                );
+              },
+            ),
+          if (_catalogEntities.isNotEmpty)
+            FutureBuilder<bool>(
+              future: _isAdmin,
+              builder: (context, snapshot) {
+                if (snapshot.data != true) return const SizedBox.shrink();
+                return ListTile(
+                  leading: const Icon(Icons.admin_panel_settings_outlined),
+                  title: const Text("运营管理后台"),
+                  subtitle: Text(
+                    "管理${_catalogEntities.map((e) => e.label).join("、")}",
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push("/admin/catalog"),
                 );
               },
             ),

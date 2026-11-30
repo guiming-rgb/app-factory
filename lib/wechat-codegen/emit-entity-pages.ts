@@ -113,6 +113,7 @@ function entityLiteral(entity: PresentedEntity, context: WechatPageContext): str
     timeEndField: entity.timeEndField,
     videoField: entity.videoField,
     readOnly: entity.readOnly,
+    catalog: entity.catalog === true,
     ownerField: entity.ownerField,
     searchFields: entity.fields
       .filter((f) => f.kind === "text" || f.kind === "longText")
@@ -489,5 +490,8 @@ export function emitGenericEntityPages(context: WechatPageContext): WechatPageFi
     js: page(factory, {})
   });
   const pages = [stub("list", "listPage"), stub("detail", "detailPage"), stub("form", "formPage")];
+  if (context.entities.some((e) => e.catalog === true)) {
+    pages.push(stub("admin", "adminPage"));
+  }
   return context.spec.screens.some((s) => s.type === "chat") ? [...pages, stub("chat", "chatRoomPage")] : pages;
 }

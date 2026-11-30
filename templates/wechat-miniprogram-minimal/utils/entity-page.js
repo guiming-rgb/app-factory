@@ -931,7 +931,117 @@ function chatRoomPage() {
   };
 }
 
+function adminPage() {
+  return {
+    data: {
+      loading: true,
+      isAdmin: false,
+      localMode: !store.isCloud(),
+      accountId: "",
+      entities: [],
+      selectedIndex: 0,
+      search: "",
+      rows: [],
+      error: ""
+    },
+    onLoad() {
+      setTitle("运营管理后台");
+      const entities = Object.keys(schema.entities || {})
+        .map((key) => schema.entities[key])
+        .filter((item) => item && item.catalog === true);
+      this.catalogEntities = entities;
+      this.setData({
+        entities: entities.map((item) => ({ table: item.table, label: item.label }))
+      });
+    },
+    onShow() {
+      return this.load();
+    },
+    currentEntity() {
+      const list = this.catalogEntities || [];
+      return list[this.data.selectedIndex] || null;
+    },
+    async load() {
+      this.setData({ loading: true, error: "" });
+      try {
+        const isAdmin = await store.isAppAdmin();
+        if (!isAdmin) {
+          this.setData({
+            loading: false,
+            isAdmin: false,
+            accountId: store.isCloud() ? store.currentUserId() : ""
+          });
+          return;
+        }
+        const entity = this.currentEntity();
+        if (!entity) {
+          this.setData({ loading: false, isAdmin: true, rows: [] });
+          return;
+        }
+        const raw = await store.list(entity, {
+          search: this.data.search,
+          includeInactive: true,
+          limit: 100
+        });
+        const rows = raw.map((row) => ({
+          id: row.id,
+          title: row[entity.titleField] || "未命名",
+          subtitle: entity.subtitleField ? String(row[entity.subtitleField] || "") : "",
+          active: row.is_active !== false
+        }));
+        this.setData({ loading: false, isAdmin: true, rows });
+      } catch (error) {
+        failed(this, error);
+      }
+    },
+    onSelectEntity(event) {
+      const index = Number(event.currentTarget.dataset.index) || 0;
+      if (index === this.data.selectedIndex) return;
+      this.setData({ selectedIndex: index, search: "" });
+      return this.load();
+    },
+    onSearchInput(event) {
+      this.setData({ search: event.detail.value });
+      return this.load();
+    },
+    onTapAdd() {
+      const entity = this.currentEntity();
+      if (!entity) return;
+      wx.navigateTo({ url: formUrl(entity, {}) });
+    },
+    onTapEdit(event) {
+      const entity = this.currentEntity();
+      if (!entity) return;
+      wx.navigateTo({ url: formUrl(entity, { id: event.currentTarget.dataset.id }) });
+    },
+    async onTapToggleActive(event) {
+      const entity = this.currentEntity();
+      if (!entity) return;
+      const { id, active } = event.currentTarget.dataset;
+      const nextActive = Number(active) === 0;
+      await store.update(entity, id, { is_active: nextActive });
+      wx.showToast({ title: nextActive ? "已上架" : "已下架", icon: "success" });
+      await this.load();
+    },
+    onTapDelete(event) {
+      const entity = this.currentEntity();
+      if (!entity) return;
+      const id = event.currentTarget.dataset.id;
+      wx.showModal({
+        title: `删除${entity.label}`,
+        content: "删除后无法恢复，确定删除吗？",
+        success: async (res) => {
+          if (!res.confirm) return;
+          await store.remove(entity, id);
+          wx.showToast({ title: "已删除", icon: "success" });
+          await this.load();
+        }
+      });
+    }
+  };
+}
+
 module.exports = {
   listPage, detailPage, formPage, dashboardPage, checkoutPage, amountPaymentPage, groupedPage, swipePage,
-  chatRoomsPage, chatRoomPage, weatherPage, firstImage
+  chatRoomsPage, chatRoomPage, weatherPage, adminPage, firstImage
 };

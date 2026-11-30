@@ -1,0 +1,40 @@
+<view class="local-banner" wx:if="{{localMode}}">本机预览模式：连接 Supabase 后自动校验 app_admins 运营权限</view>
+<view class="entity-state" wx:if="{{loading}}">加载中…</view>
+<view class="entity-card" wx:elif="{{!isAdmin}}">
+  <view class="entity-heading">仅运营管理员可访问</view>
+  <view class="entity-subtitle">请在 Supabase SQL Editor 将账号加入 app_admins 表</view>
+  <view class="entity-subtitle" wx:if="{{accountId}}">当前账号 ID：{{accountId}}</view>
+</view>
+<view class="entity-state" wx:elif="{{entities.length === 0}}">当前应用没有目录实体</view>
+<block wx:else>
+  <scroll-view scroll-x class="entity-filters" wx:if="{{entities.length > 1}}">
+    <view
+      class="entity-chip {{index === selectedIndex ? 'entity-chip-on' : ''}}"
+      wx:for="{{entities}}"
+      wx:key="table"
+      bindtap="onSelectEntity"
+      data-index="{{index}}"
+    >{{item.label}}</view>
+  </scroll-view>
+  <view class="entity-search">
+    <input class="entity-input" placeholder="搜索" value="{{search}}" bindconfirm="onSearchInput" confirm-type="search" />
+  </view>
+  <view class="entity-state" wx:if="{{error}}">{{error}}</view>
+  <view class="entity-state" wx:elif="{{rows.length === 0}}">还没有目录数据</view>
+  <view class="entity-list" wx:else>
+    <view class="entity-card" wx:for="{{rows}}" wx:key="id">
+      <view class="entity-row">
+        <view class="entity-main">
+          <view class="entity-title">{{item.title}}</view>
+          <view class="entity-subtitle">{{item.active ? "已上架" : "已下架"}}{{item.subtitle ? " · " + item.subtitle : ""}}</view>
+        </view>
+      </view>
+      <view class="entity-actions">
+        <view class="entity-chip" bindtap="onTapToggleActive" data-id="{{item.id}}" data-active="{{item.active ? 1 : 0}}">{{item.active ? "下架" : "上架"}}</view>
+        <view class="entity-chip" bindtap="onTapEdit" data-id="{{item.id}}">编辑</view>
+        <view class="entity-chip" bindtap="onTapDelete" data-id="{{item.id}}">删除</view>
+      </view>
+    </view>
+  </view>
+  <view class="entity-fab" bindtap="onTapAdd">+</view>
+</block>

@@ -450,25 +450,31 @@ function buildSkeletonReport(input: {
 
 async function computeSkeletonGuardHashes(appDir: string): Promise<{
   pubspecSha256: string;
+  pubspecLockSha256: string;
   analysisOptionsSha256: string;
 }> {
-  const [pubspecBuf, analysisBuf] = await Promise.all([
+  const [pubspecBuf, analysisBuf, lockBuf] = await Promise.all([
     fs.readFile(path.join(appDir, "pubspec.yaml")),
     fs.readFile(path.join(appDir, "analysis_options.yaml")),
+    fs.readFile(path.join(appDir, "pubspec.lock")).catch(() => null),
   ]);
   return {
     pubspecSha256: sha256Hex(pubspecBuf),
+    pubspecLockSha256: lockBuf ? sha256Hex(lockBuf) : "",
     analysisOptionsSha256: sha256Hex(analysisBuf),
   };
 }
 
 async function assertSkeletonGuardHashesUnchanged(
   appDir: string,
-  expected: { pubspecSha256: string; analysisOptionsSha256: string }
+  expected: { pubspecSha256: string; pubspecLockSha256: string; analysisOptionsSha256: string }
 ): Promise<void> {
   const after = await computeSkeletonGuardHashes(appDir);
   if (after.pubspecSha256 !== expected.pubspecSha256) {
     throw new Error("安全违约：pubspec.yaml 在差异功能覆盖后发生变更");
+  }
+  if (after.pubspecLockSha256 !== expected.pubspecLockSha256) {
+    throw new Error("安全违约：pubspec.lock 在差异功能覆盖后发生变更");
   }
   if (after.analysisOptionsSha256 !== expected.analysisOptionsSha256) {
     throw new Error("安全违约：analysis_options.yaml 在差异功能覆盖后发生变更");
@@ -494,7 +500,7 @@ async function generateFreshFlutterSkeleton(spec: AppSpec): Promise<{
 }
 
 /**
- * 打包最小静态验证候选包（仅含 pubspec.yaml、analysis_options.yaml、lib/、web/、assets/）：
+ * 打包最小静态验证候选包（仅含 pubspec.yaml、可选 pubspec.lock、analysis_options.yaml、lib/、web/、assets/）：
  * 彻底剥离 android/ios/macos/windows/tool/*.sh/*.bat 等原生构建脚手架，
  * 与 .github/workflows/flutter-forge-verify.yml 的严格白名单 100% 对齐。
  */
@@ -508,6 +514,16 @@ export async function packForgeVerificationCandidateZip(
     const full = path.join(appDir, rootFile);
     const data = await fs.readFile(full);
     zip.addFile(rootFile, data);
+  }
+  const lockPath = path.join(appDir, "pubspec.lock");
+  const lockStat = await fs.lstat(lockPath).catch(() => null);
+  if (lockStat) {
+    if (lockStat.isSymbolicLink()) {
+      throw new ForgeSecurityPathError("打包候选验证包时检测到符号链接：pubspec.lock");
+    }
+    if (lockStat.isFile()) {
+      zip.addFile("pubspec.lock", await fs.readFile(lockPath));
+    }
   }
 
   const addDirRecursive = async (relDir: string): Promise<void> => {
@@ -1562,6 +1578,7 @@ export async function runFlutterAsyncPipeline(input: {
         candidateKey,
         candidateSha256,
         pubspecSha256: skeletonHashes.pubspecSha256,
+        pubspecLockSha256: skeletonHashes.pubspecLockSha256,
         analysisOptionsSha256: skeletonHashes.analysisOptionsSha256,
         plan,
         activeBundles,
@@ -1638,6 +1655,7 @@ export async function runFlutterAsyncPipeline(input: {
           candidateUrl,
           candidateSha256: manifest.candidateSha256,
           pubspecSha256: manifest.pubspecSha256,
+          pubspecLockSha256: manifest.pubspecLockSha256 ?? "",
           analysisOptionsSha256: manifest.analysisOptionsSha256,
           buildWeb,
         });
@@ -1853,6 +1871,8 @@ export async function runFlutterAsyncPipeline(input: {
             const hashes = await computeSkeletonGuardHashes(skel.outputDir);
             if (
               hashes.pubspecSha256 !== manifest.pubspecSha256 ||
+              (manifest.pubspecLockSha256 !== undefined &&
+                hashes.pubspecLockSha256 !== manifest.pubspecLockSha256) ||
               hashes.analysisOptionsSha256 !== manifest.analysisOptionsSha256
             ) {
               hashDriftDetected = true;
@@ -2090,6 +2110,7 @@ export async function runFlutterAsyncPipeline(input: {
                   candidateKey,
                   candidateSha256,
                   pubspecSha256: hashes.pubspecSha256,
+                  pubspecLockSha256: hashes.pubspecLockSha256,
                   analysisOptionsSha256: hashes.analysisOptionsSha256,
                   activeBundles: nextBundles,
                   droppedItems: nextDrops,

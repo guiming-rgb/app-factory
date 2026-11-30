@@ -26,6 +26,26 @@ class AppRepository {
     return client?.auth.currentUser?.id;
   }
 
+  /// 是否具备内置运营管理权限；云端严格 Fail-Closed，本机模式默认允许预览
+  static Future<bool> isAppAdmin() async {
+    if (!isCloud) return true;
+    try {
+      final client = await supabaseClientWithSession();
+      final user = client?.auth.currentUser;
+      if (user == null) return false;
+      final metaRole = "${user.appMetadata["role"] ?? ""}".toLowerCase();
+      if (metaRole == "admin" || metaRole == "operator") return true;
+      final row = await client!
+          .from("app_admins")
+          .select("user_id")
+          .eq("user_id", user.id)
+          .maybeSingle();
+      return row != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// whereIn：字段值在给定集合里，比如「关注的人发的动态」
   static Future<List<Map<String, dynamic>>> list(
     EntityDef entity, {
@@ -36,11 +56,15 @@ class AppRepository {
     bool ascending = false,
     int limit = 20,
     int offset = 0,
+    bool includeInactive = false,
   }) async {
     final sortField = orderBy ?? "created_at";
     if (isCloud) {
       final client = await supabaseClientWithSession();
       var query = client!.from(entity.table).select();
+      if (entity.catalog && !includeInactive) {
+        query = query.eq("is_active", true);
+      }
       where.forEach((key, value) => query = query.eq(key, value));
       whereIn.forEach((key, values) => query = query.inFilter(key, values.toList()));
       final fields = entity.searchFields;
@@ -56,6 +80,9 @@ class AppRepository {
     final rows = await _readTable(entity.table);
     final term = search.toLowerCase();
     final matched = rows.where((row) {
+      if (entity.catalog && !includeInactive && row["is_active"] == false) {
+        return false;
+      }
       final hit = where.entries.every((e) => "${row[e.key]}" == e.value) &&
           whereIn.entries.every(
             (e) => row[e.key] != null && e.value.contains("${row[e.key]}"),
@@ -111,6 +138,7 @@ class AppRepository {
       "id": _newId(),
       "created_at": now,
       "updated_at": now,
+      if (entity.catalog && !values.containsKey("is_active")) "is_active": true,
       ...values,
     };
     rows.add(row);

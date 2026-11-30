@@ -10,6 +10,7 @@ Page({
     userLabel: store.isCloud() ? "已连接云端" : "本机用户",
     modeLabel: store.isCloud() ? "数据云端同步" : "数据只保存在这台设备",
     showLogin: store.isCloud(),
+    showCatalogAdmin: false,
     accountId: "",
     nickname: "",
     menu: schema.menu
@@ -17,6 +18,13 @@ Page({
   /** 云端账号 ID：别人给你转账、找到你都要用它；本机模式没有 */
   async onShow() {
     this.setData({ accountId: store.isCloud() ? store.currentUserId() : "" });
+    const hasCatalog = Object.keys(schema.entities || {}).some((key) => schema.entities[key] && schema.entities[key].catalog === true);
+    if (hasCatalog) {
+      const isAdmin = await store.isAppAdmin();
+      this.setData({ showCatalogAdmin: isAdmin });
+    } else {
+      this.setData({ showCatalogAdmin: false });
+    }
     try {
       this.setData({ nickname: await nicknames.mine() });
     } catch (error) {
@@ -50,6 +58,9 @@ Page({
   },
   onTapLogin() {
     wx.navigateTo({ url: "/pages/login/login" });
+  },
+  onTapCatalogAdmin() {
+    wx.navigateTo({ url: "/pages/entity-admin/entity-admin" });
   },
   onTapDeleteAll() {
     wx.showModal({

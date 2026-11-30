@@ -13,11 +13,13 @@ export function renderGeneratedSupabaseReadme(
     ? `
 ## 上线前录入目录数据
 
-这些表由运营方维护，App 里用户只能看，不能增删改。App 未连接后端时显示的是演示内容，连接后这些表是空的，需要先录入：
+这些表由运营方维护，App 里普通用户只能看，不能增删改；已为它们内置受控「运营管理后台」（「我的」→ 运营管理后台），支持新增、编辑、删除与上下架切换：
 
 ${options.catalogTables.map((table) => `- **${table}**`).join("\n")}
 
-在 Supabase Dashboard 打开 **Table Editor**，逐行添加或导入 CSV。Table Editor 使用管理权限，不受 RLS 限制。
+1. **推荐（在 App 内直接管理）**：在 App「我的」页登录正式账号并复制「我的账号 ID」，在 Supabase Dashboard → SQL Editor 执行：
+   \`insert into app_admins (user_id) values ('<你的账号ID>');\`（或在 Authentication → Users 将 \`app_metadata\` 设为 \`{"role": "admin"}\`），随后即可在 App「运营管理后台」录入和上下架。
+2. 也可在 Supabase Dashboard 打开 **Table Editor**，逐行添加或导入 CSV（Table Editor 使用管理权限，不受 RLS 限制）。
 `
     : "";
 

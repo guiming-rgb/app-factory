@@ -730,5 +730,34 @@ export async function runWechatFlows(appDir) {
     }
   }
 
+  // 运营管理后台：带目录实体时支持增删改与上下架，下架后普通列表不可见
+  const catalogEntity = Object.values(schema.entities).find((entity) => entity.catalog === true);
+  if (catalogEntity) {
+    try {
+      const profile = await reload("pages/profile/profile", {});
+      if (!profile.data.showCatalogAdmin) errors.push("目录应用「我的」页未显示运营管理后台入口");
+      profile.onTapCatalogAdmin();
+      checkNav("运营管理后台入口");
+      const admin = await reload("pages/entity-admin/entity-admin", {});
+      if (!admin.data.isAdmin || admin.data.error) errors.push("运营管理后台本机预览不可用");
+      const before = await store.count(catalogEntity);
+      const added = await store.insert(catalogEntity, { [catalogEntity.titleField]: "运营测试项" });
+      await admin.load();
+      await admin.onTapToggleActive(event({ id: added.id, active: 1 }));
+      const activeList = await store.list(catalogEntity, { limit: 100 });
+      if (activeList.some((row) => row.id === added.id)) errors.push("下架后的目录项仍出现在普通列表");
+      await admin.onTapToggleActive(event({ id: added.id, active: 0 }));
+      const restoredList = await store.list(catalogEntity, { limit: 100 });
+      if (!restoredList.some((row) => row.id === added.id)) errors.push("重新上架后目录项未恢复显示");
+      const originalModal = wx.showModal;
+      let deletion;
+      wx.showModal = (options) => { deletion = options.success({ confirm: true }); };
+      try { admin.onTapDelete(event({ id: added.id })); await deletion; } finally { wx.showModal = originalModal; }
+      if (await store.count(catalogEntity) !== before) errors.push("运营管理后台删除目录项后数量未恢复");
+    } catch (error) {
+      errors.push(`运营管理后台流程失败：${error.message}`);
+    }
+  }
+
   return errors;
 }

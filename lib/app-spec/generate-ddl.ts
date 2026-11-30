@@ -188,11 +188,42 @@ function repeatable(block: string): string {
   return match ? `drop policy if exists ${match[1]} on ${match[2]};\n${block}` : block;
 }
 
+const APP_ADMIN_TABLE = `create table if not exists app_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  role text not null default 'admin' check (role in ('admin', 'operator')),
+  created_at timestamptz default now()
+);`;
+
+const APP_ADMIN_RLS_AND_FN = [
+  "alter table app_admins enable row level security;",
+  "revoke insert, update, delete on app_admins from anon, authenticated;",
+  `create policy "用户可查询自己是否为运营管理员" on app_admins for select to authenticated using (auth.uid() = user_id);`,
+  `create or replace function public.is_app_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select auth.uid() is not null and (
+    coalesce((nullif(current_setting('request.jwt.claims', true), '')::jsonb -> 'app_metadata' ->> 'role'), '') in ('admin', 'operator')
+    or exists (
+      select 1 from public.app_admins a
+      where a.user_id = auth.uid()
+        and a.role in ('admin', 'operator')
+    )
+  );
+$$;`,
+  "revoke all on function public.is_app_admin() from public;",
+  "grant execute on function public.is_app_admin() to authenticated, anon;",
+];
+
 function columnDef(field: {
   name: string;
   type: string;
   primary?: boolean;
   required?: boolean;
+  defaultSql?: string;
 }, catalog = false): string {
   if (field.name === "owner_id" || field.name === "user_id") {
     // 目录数据由运营方在后台录入，这时没有登录用户
@@ -206,6 +237,9 @@ function columnDef(field: {
   }
   if (field.required && !field.primary) {
     parts.push("not null");
+  }
+  if (field.defaultSql) {
+    parts.push(`default ${field.defaultSql}`);
   }
   return parts.join(" ");
 }
@@ -248,7 +282,17 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
 
     const catalog = entity.catalog === true;
     if (catalog) catalogTables.push(tableName);
-    const columns = allFields.map((f) => `  ${columnDef(f, catalog)}`).join(",\n");
+    const ddlFields: Array<{
+      name: string;
+      type: string;
+      primary?: boolean;
+      required?: boolean;
+      defaultSql?: string;
+    }> = [...allFields];
+    if (catalog && !fieldNames.has("is_active")) {
+      ddlFields.push({ name: "is_active", type: "boolean", required: true, defaultSql: "true" });
+    }
+    const columns = ddlFields.map((f) => `  ${columnDef(f, catalog)}`).join(",\n");
     const safeEntityComment = sanitizeSqlCommentLine(entity.name);
     const safePolicyEntity = sanitizePolicyLabel(entity.name);
 
@@ -292,7 +336,11 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     );
     // 流水只能由触发器或服务端回调写，用户没有写、改、删的策略
     const ledger = entity.ledger === true;
-    if (!catalog && !ledger) {
+    if (catalog) {
+      rlsBlocks.push(
+        `create policy "运营管理员可管理${safePolicyEntity}" on ${tableName} for all to authenticated using (public.is_app_admin()) with check (public.is_app_admin());`
+      );
+    } else if (!ledger) {
       rlsBlocks.push(
         `create policy "用户可插入自己的${safePolicyEntity}" on ${tableName} for insert with check (auth.uid() = ${userField});`
       );
@@ -318,6 +366,17 @@ export function generateCreateTableDDL(spec: AppSpec): DdlBundle {
     // 私信：找到或建两人聊天室，要有聊天功能
     if (entity.direct && hasChat && !catalog) {
       triggerBlocks.push(...directTriggerSql(tableName, userField, entity.direct));
+    }
+  }
+
+  if (catalogTables.length > 0) {
+    tableBlocks.push(APP_ADMIN_TABLE);
+    tableNames.push("app_admins");
+    rlsBlocks.unshift(...APP_ADMIN_RLS_AND_FN);
+    for (const table of catalogTables) {
+      foreignKeyBlocks.push(
+        `alter table ${table} add column if not exists is_active boolean not null default true;`
+      );
     }
   }
 

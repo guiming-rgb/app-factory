@@ -64,6 +64,8 @@ jobs:
           channel: stable
           cache: true
       - run: npm ci
+      - name: 校验 Flutter 模板依赖锁文件
+        run: (cd templates/flutter-minimal && flutter pub get --enforce-lockfile)
       - run: npm run verify:industry:configs
       - run: npm run verify:p2:all
       - run: npm run check:emit:lines

@@ -108,6 +108,21 @@ async function checkAccessRules(fixture, ddl, errors) {
       expect((updated.affectedRows ?? 0) === 0, "用户能修改目录");
       const removed = await db.query("delete from products where true");
       expect((removed.affectedRows ?? 0) === 0, "用户能删除目录");
+      expect(
+        await denied(() => insertRow(db, "app_admins", { user_id: USER_A })),
+        "普通用户能把自己加入 app_admins",
+      );
+    });
+
+    // 运营管理员写入 app_admins 后，可通过内置后台完成目录增删改与上下架
+    await db.query("insert into app_admins (user_id) values ($1)", [USER_B]);
+    await asUser(db, USER_B, async () => {
+      const created = await insertRow(db, "products", await requiredValues(db, "products"), { name: "运营新品" });
+      expect(created.is_active === true, "目录新增默认值应为上架");
+      await db.query("update products set is_active = false where id = $1", [created.id]);
+      const { rows } = await db.query("select is_active from products where id = $1", [created.id]);
+      expect(rows[0]?.is_active === false, "运营管理员无法下架目录商品");
+      await db.query("delete from products where id = $1", [created.id]);
     });
 
     const reviewRequired = await requiredValues(db, "reviews");

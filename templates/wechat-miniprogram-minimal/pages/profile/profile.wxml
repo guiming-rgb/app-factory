@@ -10,6 +10,9 @@
   <view class="card" wx:if="{{menu.length > 0}}">
     <view class="profile-item" wx:for="{{menu}}" wx:key="page" bindtap="onTapMenu" data-page="{{item.page}}">{{item.label}} 〉</view>
   </view>
+  <view class="card" wx:if="{{showCatalogAdmin}}">
+    <view class="profile-item" bindtap="onTapCatalogAdmin">运营管理后台 〉</view>
+  </view>
   <view class="card">
     <view class="profile-item" wx:if="{{showLogin}}" bindtap="onTapLogin">登录或注册 〉</view>
     <view class="profile-item profile-danger" bindtap="onTapDeleteAll">删除全部数据</view>

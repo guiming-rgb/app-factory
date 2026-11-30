@@ -39,6 +39,7 @@ export type ForgeGhaClient = {
     candidateUrl: string;
     candidateSha256: string;
     pubspecSha256: string;
+    pubspecLockSha256?: string;
     analysisOptionsSha256: string;
     buildWeb: boolean;
   }) => Promise<{ workflowRunId: number; htmlUrl: string }>;
@@ -139,6 +140,7 @@ export async function triggerForgeVerifyWorkflow(input: {
   candidateUrl: string;
   candidateSha256: string;
   pubspecSha256: string;
+  pubspecLockSha256?: string;
   analysisOptionsSha256: string;
   buildWeb: boolean;
 }): Promise<{ workflowRunId: number; htmlUrl: string }> {
@@ -157,6 +159,7 @@ export async function triggerForgeVerifyWorkflow(input: {
       candidate_url: input.candidateUrl,
       candidate_sha256: input.candidateSha256,
       pubspec_sha256: input.pubspecSha256,
+      pubspec_lock_sha256: input.pubspecLockSha256 ?? "",
       analysis_options_sha256: input.analysisOptionsSha256,
       build_web: input.buildWeb ? "true" : "false",
     },

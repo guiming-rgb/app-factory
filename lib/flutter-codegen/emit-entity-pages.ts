@@ -149,7 +149,7 @@ function entityLiteral(entity: PresentedEntity, spec: AppSpec, entities: Present
   label: ${dartString(entity.label)},
   titleField: ${dartString(entity.titleField)},
   ownerField: ${dartString(entity.ownerField)},
-  icon: ${entity.icon},${entity.readOnly ? "\n  readOnly: true," : ""}${optionalField("subtitleField", entity.subtitleField)}${optionalField("imageField", entity.imageField)}${optionalField("priceField", entity.priceField)}${optionalField("statusField", entity.statusField)}${optionalField("dateField", entity.dateField)}${optionalField("timeStartField", entity.timeStartField)}${optionalField("timeEndField", entity.timeEndField)}${routeArg("listRoute", screensOf(spec, entity, "list")[0])}${routeArg("detailRoute", screensOf(spec, entity, "detail")[0])}${routeArg("formRoute", screensOf(spec, entity, "form")[0])}
+  icon: ${entity.icon},${entity.readOnly ? "\n  readOnly: true," : ""}${entity.catalog ? "\n  catalog: true," : ""}${optionalField("subtitleField", entity.subtitleField)}${optionalField("imageField", entity.imageField)}${optionalField("priceField", entity.priceField)}${optionalField("statusField", entity.statusField)}${optionalField("dateField", entity.dateField)}${optionalField("timeStartField", entity.timeStartField)}${optionalField("timeEndField", entity.timeEndField)}${routeArg("listRoute", screensOf(spec, entity, "list")[0])}${routeArg("detailRoute", screensOf(spec, entity, "detail")[0])}${routeArg("formRoute", screensOf(spec, entity, "form")[0])}
   fields: [
 ${entity.fields.map(fieldLiteral).join("\n")}
   ],
