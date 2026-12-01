@@ -9,6 +9,14 @@ import { describe, expect, it } from "vitest";
 
 const req = createRequire(import.meta.url);
 const jsYaml = req("js-yaml") as { load: (s: string) => unknown };
+const ts = req("typescript") as {
+  transpileModule: (
+    input: string,
+    opts: { compilerOptions: Record<string, unknown> }
+  ) => { outputText: string };
+  ModuleKind: { CommonJS: number };
+  ScriptTarget: { ES2020: number };
+};
 
 import { generateCreateTableDDL } from "@/lib/app-spec/generate-ddl";
 import { normalizeSpecForCodegen } from "@/lib/app-spec/entity-presentation";
@@ -242,6 +250,204 @@ describe("Stage 3C-A: 内置运营管理后台与 pubspec.lock 锁死", () => {
       expect(() => execFileSync("python3", ["-c", scriptBad], { stdio: "pipe" })).toThrow();
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it("F-3CA-01/02: 鸿蒙云端 EntityStore.update 在含必填列目录表上局部上下架成功，且微信与鸿蒙 isAppAdmin 兼容 app_metadata.role", async () => {
+    const fitness = getSpec("fitness");
+    const hmFit = await generateHarmonyProject(fitness);
+    const wxEcom = await generateWechatProject(getSpec("ecommerce"));
+    const ddl = generateCreateTableDDL(fitness);
+    const db = new PGlite();
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "stage3ca-f01-02-"));
+
+    try {
+      await db.exec(`
+        create schema auth;
+        create table auth.users (id uuid primary key);
+        create function auth.uid() returns uuid language sql stable as $$
+          select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
+        $$;
+        create role authenticated nologin;
+        create role anon nologin;
+        grant usage on schema public, auth to authenticated, anon;
+        alter default privileges in schema public grant all on tables to authenticated, anon;
+        create publication supabase_realtime;
+      `);
+      await db.exec(ddl.fullSql);
+
+      const userNormal = "20000000-0000-4000-8000-000000000001";
+      const userJwtAdmin = "20000000-0000-4000-8000-000000000002";
+      const userTableAdmin = "20000000-0000-4000-8000-000000000003";
+      await db.exec(
+        `insert into auth.users (id) values ('${userNormal}'), ('${userJwtAdmin}'), ('${userTableAdmin}');`
+      );
+      await db.query("insert into app_admins (user_id) values ($1)", [userTableAdmin]);
+      const inserted = (
+        await db.query<{ id: string }>("insert into achievements (name) values ('首跑勋章') returning id")
+      ).rows[0];
+
+      // 1) 在真实节点运行时执行生成的鸿蒙 EntityStore.ets，以 PGlite 模拟 PostgREST
+      const etsRoot = path.join(hmFit.outputDir, "entry/src/main/ets");
+      const transpile = (src: string) =>
+        ts.transpileModule(src, {
+          compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+        }).outputText;
+
+      await fs.mkdir(path.join(tmpDir, "runtime"), { recursive: true });
+      await fs.mkdir(path.join(tmpDir, "utils"), { recursive: true });
+
+      const entitySchemaSrc = await fs.readFile(path.join(etsRoot, "runtime/EntitySchema.ets"), "utf8");
+      const entityFormatSrc = await fs.readFile(path.join(etsRoot, "runtime/EntityFormat.ets"), "utf8");
+      const entityStoreSrc = (await fs.readFile(path.join(etsRoot, "runtime/EntityStore.ets"), "utf8"))
+        .replace("import preferences from '@ohos.data.preferences'", "const preferences = { getPreferences: async () => ({ get: async () => '', put: async () => {}, flush: async () => {} }) };")
+        .replace("import common from '@ohos.app.ability.common'", "");
+
+      await fs.writeFile(path.join(tmpDir, "runtime/EntitySchema.js"), transpile(entitySchemaSrc), "utf8");
+      await fs.writeFile(path.join(tmpDir, "runtime/EntityFormat.js"), transpile(entityFormatSrc), "utf8");
+      await fs.writeFile(path.join(tmpDir, "runtime/EntityStore.js"), transpile(entityStoreSrc), "utf8");
+
+      let activeClaims = { sub: userJwtAdmin, app_metadata: { role: "admin" } as Record<string, unknown> };
+      let rpcNotFound = false;
+
+      (globalThis as Record<string, unknown>).__hmTestBridge = {
+        userId: () => activeClaims.sub,
+        request: async (reqPath: string, opts?: { method?: string; upsert?: boolean; body?: Record<string, unknown> }) => {
+          await db.exec("set role authenticated");
+          await db.query("select set_config('request.jwt.claim.sub', $1, false)", [activeClaims.sub]);
+          await db.query("select set_config('request.jwt.claims', $1, false)", [JSON.stringify(activeClaims)]);
+          try {
+            if (reqPath === "rpc/is_app_admin") {
+              if (rpcNotFound) throw new Error("Supabase HTTP 404: function not found");
+              return (await db.query<{ ok: boolean }>("select public.is_app_admin() as ok")).rows[0]?.ok ?? false;
+            }
+            if (reqPath.startsWith("app_admins?select=user_id")) {
+              return (await db.query("select user_id from app_admins where user_id = auth.uid() limit 1")).rows;
+            }
+            if (reqPath.startsWith("achievements?select=*&id=eq.")) {
+              const id = decodeURIComponent(reqPath.split("id=eq.")[1].split("&")[0]);
+              return (await db.query("select * from achievements where id = $1 limit 1", [id])).rows;
+            }
+            if (reqPath === "achievements?on_conflict=id" && opts?.method === "POST" && opts?.upsert) {
+              const body = opts.body ?? {};
+              const cols = Object.keys(body);
+              const placeholders = cols.map((_, idx) => `$${idx + 1}`).join(", ");
+              const updates = cols.filter((c) => c !== "id").map((c) => `${c} = excluded.${c}`).join(", ");
+              const res = await db.query(
+                `insert into achievements (${cols.join(", ")}) values (${placeholders}) on conflict (id) do update set ${updates} returning *`,
+                cols.map((c) => body[c])
+              );
+              return res.rows;
+            }
+            throw new Error(`Unexpected Harmony request: ${reqPath}`);
+          } finally {
+            await db.exec("reset role");
+          }
+        },
+      };
+
+      await fs.writeFile(
+        path.join(tmpDir, "utils/SupabaseConfig.js"),
+        `
+        exports.RequestOptions = class RequestOptions { constructor() { this.method = 'GET'; this.body = null; this.upsert = false; } };
+        exports.SupabaseConfig = {
+          isConfigured: () => true,
+          ensureSession: async () => 'tok',
+          userId: () => globalThis.__hmTestBridge.userId(),
+          request: (p, o) => globalThis.__hmTestBridge.request(p, o),
+        };
+        `,
+        "utf8"
+      );
+
+      const { EntityStore } = req(path.join(tmpDir, "runtime/EntityStore.js")) as {
+        EntityStore: {
+          isAppAdmin: () => Promise<boolean>;
+          update: (entity: unknown, id: string, values: Record<string, unknown>) => Promise<void>;
+        };
+      };
+      const { EntityDef, FieldDef } = req(path.join(tmpDir, "runtime/EntitySchema.js")) as {
+        EntityDef: new () => { table: string; catalog: boolean; fields: unknown[] };
+        FieldDef: new (...args: unknown[]) => unknown;
+      };
+
+      const achDef = new EntityDef();
+      achDef.table = "achievements";
+      achDef.catalog = true;
+      achDef.fields = [new FieldDef("name", "名称", "text", true, "", [], true)];
+
+      // app_metadata.role=admin 走 rpc/is_app_admin 放行，普通用户拒绝，旧库 RPC 404 回退 app_admins
+      expect(await EntityStore.isAppAdmin()).toBe(true);
+      activeClaims = { sub: userNormal, app_metadata: {} };
+      expect(await EntityStore.isAppAdmin()).toBe(false);
+      rpcNotFound = true;
+      activeClaims = { sub: userTableAdmin, app_metadata: {} };
+      expect(await EntityStore.isAppAdmin()).toBe(true);
+      rpcNotFound = false;
+
+      // 关键：仅传 { is_active: false } 局部更新带 NOT NULL 列 name 的目录表，不再触发 not-null constraint 失败
+      activeClaims = { sub: userJwtAdmin, app_metadata: { role: "admin" } };
+      await EntityStore.update(achDef, inserted.id, { is_active: false });
+      const updated = (
+        await db.query<{ name: string; is_active: boolean }>(
+          "select name, is_active from achievements where id = $1",
+          [inserted.id]
+        )
+      ).rows[0];
+      expect(updated).toEqual({ name: "首跑勋章", is_active: false });
+
+      // 2) 验证微信端 utils/entity-store.js 的 isAppAdmin() 兼容 app_metadata.role 与旧库回退
+      const prevWx = (globalThis as Record<string, unknown>).wx;
+      const prevGetApp = (globalThis as Record<string, unknown>).getApp;
+      try {
+        const wxStorage = new Map<string, unknown>([
+          ["supabase_access_token", "jwt-token"],
+          ["supabase_user_id", userJwtAdmin],
+        ]);
+        let wxMode: "rpc_true" | "rpc_false" | "rpc_404_admin" | "rpc_404_normal" = "rpc_true";
+        (globalThis as Record<string, unknown>).getApp = () => ({
+          globalData: { supabaseUrl: "https://demo.supabase.co", supabaseAnonKey: "anon-key" },
+        });
+        (globalThis as Record<string, unknown>).wx = {
+          getStorageSync: (k: string) => wxStorage.get(k) ?? "",
+          setStorageSync: (k: string, v: unknown) => wxStorage.set(k, v),
+          removeStorageSync: (k: string) => wxStorage.delete(k),
+          request: (opts: {
+            url: string;
+            success?: (res: { statusCode: number; data: unknown }) => void;
+          }) => {
+            if (opts.url.endsWith("/rest/v1/rpc/is_app_admin")) {
+              if (wxMode === "rpc_true") return opts.success?.({ statusCode: 200, data: true });
+              if (wxMode === "rpc_false") return opts.success?.({ statusCode: 200, data: false });
+              return opts.success?.({ statusCode: 404, data: { message: "not found" } });
+            }
+            if (opts.url.includes("/rest/v1/app_admins?")) {
+              const rows = wxMode === "rpc_404_admin" ? [{ user_id: userTableAdmin }] : [];
+              return opts.success?.({ statusCode: 200, data: rows });
+            }
+            return opts.success?.({ statusCode: 500, data: {} });
+          },
+        };
+        const wxStorePath = path.join(wxEcom.outputDir, "utils/entity-store.js");
+        delete req.cache[req.resolve(wxStorePath)];
+        const wxStore = req(wxStorePath) as { isAppAdmin: () => Promise<boolean> };
+        expect(await wxStore.isAppAdmin()).toBe(true);
+        wxMode = "rpc_false";
+        expect(await wxStore.isAppAdmin()).toBe(false);
+        wxMode = "rpc_404_admin";
+        expect(await wxStore.isAppAdmin()).toBe(true);
+        wxMode = "rpc_404_normal";
+        expect(await wxStore.isAppAdmin()).toBe(false);
+      } finally {
+        (globalThis as Record<string, unknown>).wx = prevWx;
+        (globalThis as Record<string, unknown>).getApp = prevGetApp;
+        delete (globalThis as Record<string, unknown>).__hmTestBridge;
+      }
+    } finally {
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(path.dirname(hmFit.outputDir), { recursive: true, force: true }).catch(() => {});
+      await fs.rm(path.dirname(wxEcom.outputDir), { recursive: true, force: true }).catch(() => {});
     }
   });
 });

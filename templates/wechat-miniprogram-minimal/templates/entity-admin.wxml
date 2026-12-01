@@ -2,7 +2,7 @@
 <view class="entity-state" wx:if="{{loading}}">加载中…</view>
 <view class="entity-card" wx:elif="{{!isAdmin}}">
   <view class="entity-heading">仅运营管理员可访问</view>
-  <view class="entity-subtitle">请在 Supabase SQL Editor 将账号加入 app_admins 表</view>
+  <view class="entity-subtitle">请在 Supabase SQL Editor 将账号加入 app_admins 表，或设置 app_metadata.role = 'admin'</view>
   <view class="entity-subtitle" wx:if="{{accountId}}">当前账号 ID：{{accountId}}</view>
 </view>
 <view class="entity-state" wx:elif="{{entities.length === 0}}">当前应用没有目录实体</view>

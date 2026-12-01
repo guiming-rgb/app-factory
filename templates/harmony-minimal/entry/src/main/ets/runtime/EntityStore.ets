@@ -1,7 +1,7 @@
 import preferences from '@ohos.data.preferences'
 import common from '@ohos.app.ability.common'
 import { RequestOptions, SupabaseConfig } from '../utils/SupabaseConfig'
-import { EntityDef, EntityRegistry } from './EntitySchema'
+import { EntityDef, EntityRegistry, FieldDef } from './EntitySchema'
 import { text } from './EntityFormat'
 
 export class ListQuery {
@@ -201,7 +201,23 @@ export class EntityStore {
 
   static async update(entity: EntityDef, id: string, values: Record<string, Object>): Promise<void> {
     if (EntityStore.isCloud()) {
-      const body = copyRow(values)
+      const body: Record<string, Object> = {}
+      const missingRequired = entity.fields.some(
+        (field: FieldDef) => field.required && values[field.name] === undefined
+      )
+      if (missingRequired) {
+        const existing = await EntityStore.get(entity, id)
+        if (existing === null) throw new Error('记录不存在或无权限修改')
+        entity.fields.forEach((field: FieldDef) => {
+          const current = existing[field.name]
+          if (current !== undefined && current !== null) {
+            body[field.name] = current
+          }
+        })
+      }
+      Object.keys(values).forEach((key: string) => {
+        body[key] = values[key]
+      })
       body['id'] = id
       const options = new RequestOptions()
       options.method = 'POST'
@@ -251,9 +267,19 @@ export class EntityStore {
     return SupabaseConfig.userId()
   }
 
-  /** 是否具备运营管理后台权限；云端严格查 app_admins，本机模式默认可预览 */
+  /** 是否具备运营管理后台权限；云端优先调用 is_app_admin() RPC（兼容 app_metadata 与 app_admins），本机模式默认可预览 */
   static async isAppAdmin(): Promise<boolean> {
     if (!EntityStore.isCloud()) return true
+    try {
+      const options = new RequestOptions()
+      options.method = 'POST'
+      const empty: Record<string, Object> = {}
+      options.body = empty
+      const allowed = await SupabaseConfig.request('rpc/is_app_admin', options)
+      if (typeof allowed === 'boolean') return allowed as boolean
+    } catch (_error) {
+      // 兼容仅建 app_admins 表的旧实例，回退直查表
+    }
     try {
       await SupabaseConfig.ensureSession()
       const me = EntityStore.currentUserId()

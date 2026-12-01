@@ -166,9 +166,15 @@ function joinChatRoom(code) {
   return request("rpc/join_chat_room", { method: "POST", data: { code } });
 }
 
-/** 是否具备运营管理后台权限；云端严格查 app_admins，本机模式默认可预览 */
+/** 是否具备运营管理后台权限；云端优先调用 is_app_admin() RPC（兼容 app_metadata 与 app_admins），本机模式默认可预览 */
 async function isAppAdmin() {
   if (!isCloud()) return true;
+  try {
+    const allowed = await request("rpc/is_app_admin", { method: "POST", data: {} });
+    if (typeof allowed === "boolean") return allowed;
+  } catch (_error) {
+    // 兼容尚未执行 is_app_admin() RPC 迁移的旧库，回退直查表
+  }
   try {
     const me = currentUserId();
     if (!me) return false;

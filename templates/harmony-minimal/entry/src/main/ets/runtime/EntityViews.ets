@@ -1379,7 +1379,7 @@ export struct CatalogAdminView {
       } else if (!this.isAdmin) {
         Column() {
           Text('仅运营管理员可访问').fontSize(18).fontWeight(FontWeight.Bold).margin({ bottom: 8 })
-          Text('请在 Supabase SQL Editor 将当前账号加入 app_admins 表').fontSize(13).fontColor(MUTED)
+          Text("请在 Supabase SQL Editor 将当前账号加入 app_admins 表，或设置 app_metadata.role = 'admin'").fontSize(13).fontColor(MUTED)
           if (EntityStore.currentUserId().length > 0) {
             Text(`当前账号 ID：${EntityStore.currentUserId()}`).fontSize(12).fontColor(MUTED).margin({ top: 8 })
           }
