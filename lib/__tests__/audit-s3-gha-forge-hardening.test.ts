@@ -482,7 +482,7 @@ describe("Batch S3 Module 1: Probe A reversal, GHA supply-chain SHA pinning, Pro
 
     // R13-1: deploy-staging.yml 钉死 vercel CLI 精确版本
     const stagingWf = await fs.readFile(path.join(wfDir, "deploy-staging.yml"), "utf8");
-    expect(stagingWf).toContain("npx --yes vercel@39.2.0 deploy");
+    expect(stagingWf).toContain("npx --yes vercel@48.10.2 deploy");
 
     // R13-2: MASK_PY 实跑拒绝串内换行/控制字符/空格/非 https/内嵌凭据，且 curl 强制 --proto '=https'
     expect(forgeWf).toContain("--proto '=https' --proto-redir '=https'");

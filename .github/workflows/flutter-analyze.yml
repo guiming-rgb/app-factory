@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: "20", cache: "npm" }
-      - uses: subosito/flutter-action@0264f70feca84c2c7236a4c0d81a002f3eea37d0 # v2.20.0
+      - uses: subosito/flutter-action@395322a6cded4e9ed503aebd4cc1965625f8e59a # v2.20.0
         with:
           flutter-version: "3.44.8"
           channel: stable
