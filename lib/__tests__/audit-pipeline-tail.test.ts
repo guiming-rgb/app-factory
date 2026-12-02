@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs/promises";
 import { readFileSync } from "fs";
 import os from "os";
@@ -58,6 +59,74 @@ describe("Flutter Web preview upload", () => {
     );
     expect(await deployFlutterWebToVercel(dir, "demo")).toEqual({ error: "Invalid target" });
     await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("uploads large Flutter Web builds via /v2/files SHA-1 deduplication and references sha/size in /v13/deployments", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "web-build-large-"));
+    try {
+      const wasmPayload = Buffer.alloc(4 * 1024 * 1024 + 512, 0x41);
+      const dupHtml = Buffer.from("<html>large-preview</html>");
+      await fs.mkdir(path.join(dir, "canvaskit"), { recursive: true });
+      await fs.writeFile(path.join(dir, "canvaskit/canvaskit.wasm"), wasmPayload);
+      await fs.writeFile(path.join(dir, "index.html"), dupHtml);
+      await fs.writeFile(path.join(dir, "backup.html"), dupHtml);
+
+      const expectedWasmSha = crypto.createHash("sha1").update(wasmPayload).digest("hex");
+      const expectedHtmlSha = crypto.createHash("sha1").update(dupHtml).digest("hex");
+
+      const calls: Array<{ url: string; headers?: Record<string, string>; body: unknown }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init: RequestInit) => {
+          calls.push({
+            url,
+            headers: init.headers as Record<string, string>,
+            body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+          });
+          if (url.includes("/v2/files")) {
+            return new Response(JSON.stringify({ urls: [] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ url: "large-preview.vercel.app" }), { status: 200 });
+        })
+      );
+      vi.stubEnv("VERCEL_TOKEN", "tok");
+      vi.stubEnv("FLUTTER_WEB_VERCEL_PROJECT_ID", "previews");
+
+      const res = await deployFlutterWebToVercel(dir, "记账_App");
+      expect(res).toEqual({ url: "https://large-preview.vercel.app" });
+
+      const v2Calls = calls.filter((c) => c.url === "https://api.vercel.com/v2/files");
+      const v13Calls = calls.filter((c) => c.url === "https://api.vercel.com/v13/deployments");
+      expect(v2Calls).toHaveLength(2);
+      expect(v2Calls.map((c) => c.headers?.["x-vercel-digest"]).sort()).toEqual(
+        [expectedHtmlSha, expectedWasmSha].sort()
+      );
+      expect(v13Calls).toHaveLength(1);
+      const deployBody = v13Calls[0]!.body as {
+        name: string;
+        project: string;
+        projectSettings: { framework: null };
+        files: Array<{ file: string; sha: string; size: number; data?: unknown }>;
+      };
+      expect(deployBody.project).toBe("previews");
+      expect(deployBody.projectSettings).toEqual({ framework: null });
+      expect(deployBody.files).toHaveLength(3);
+      expect(deployBody.files.every((f) => typeof f.sha === "string" && f.data === undefined)).toBe(true);
+
+      // /v2/files 失败时立刻中止，不得继续创建空部署
+      const failCalls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          failCalls.push(url);
+          return new Response(JSON.stringify({ error: { message: "Digest mismatch" } }), { status: 400 });
+        })
+      );
+      expect(await deployFlutterWebToVercel(dir, "demo")).toEqual({ error: "Digest mismatch" });
+      expect(failCalls.every((u) => u.includes("/v2/files"))).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

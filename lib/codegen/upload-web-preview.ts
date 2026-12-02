@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
 
@@ -172,6 +173,68 @@ export async function uploadFlutterWebPreview(
   }
 }
 
+const VERCEL_INLINE_RAW_LIMIT_BYTES = 4 * 1024 * 1024;
+const VERCEL_FILE_UPLOAD_CONCURRENCY = 4;
+
+type StaticBuildFile = { file: string; buffer: Buffer };
+type VercelFileRef =
+  | { file: string; data: string; encoding: "base64" }
+  | { file: string; sha: string; size: number };
+
+async function parseVercelErrorMessage(res: Response): Promise<string> {
+  const err = (await res.json().catch(() => ({}))) as {
+    message?: string;
+    error?: { message?: string };
+  };
+  return err.error?.message || err.message || `Vercel API ${res.status}`;
+}
+
+async function uploadFilesToVercelV2(
+  entries: StaticBuildFile[],
+  token: string,
+  teamQuery: string
+): Promise<Array<{ file: string; sha: string; size: number }>> {
+  const refs: Array<{ file: string; sha: string; size: number }> = [];
+  const uniqueBuffers = new Map<string, Buffer>();
+  for (const entry of entries) {
+    const sha = crypto.createHash("sha1").update(entry.buffer).digest("hex");
+    refs.push({ file: entry.file, sha, size: entry.buffer.length });
+    if (!uniqueBuffers.has(sha)) {
+      uniqueBuffers.set(sha, entry.buffer);
+    }
+  }
+
+  const queue = Array.from(uniqueBuffers.entries());
+  const uploadEndpoint = `https://api.vercel.com/v2/files${teamQuery}`;
+  let cursor = 0;
+  const workerCount = Math.min(VERCEL_FILE_UPLOAD_CONCURRENCY, queue.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < queue.length) {
+        const index = cursor++;
+        const [sha, buffer] = queue[index]!;
+        const uploadRes = await fetch(uploadEndpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(buffer.length),
+            "x-vercel-digest": sha,
+          },
+          signal: AbortSignal.timeout(120_000),
+          body: new Uint8Array(buffer),
+        });
+        if (!uploadRes.ok) {
+          throw new Error(await parseVercelErrorMessage(uploadRes));
+        }
+      }
+    })
+  );
+
+  return refs;
+}
+
 /** 规范化 Vercel 部署名（仅允许小写字母、数字与单连字符，长度 ≤ 100） */
 export function sanitizeVercelDeploymentName(appName: string): string {
   const slug = appName
@@ -196,8 +259,8 @@ export async function deployFlutterWebToVercel(
   if (!projectId) return { error: "未配置 FLUTTER_WEB_VERCEL_PROJECT_ID，跳过 Web 预览部署" };
 
   try {
-    const collectedFiles = await collectFilesForVercel(webBuildDir);
-    if (collectedFiles.length === 0) {
+    const entries = await walkAllowedVercelStaticFiles(webBuildDir);
+    if (entries.length === 0) {
       return { error: "Web 预览目录中未找到合法静态文件，已中止部署" };
     }
 
@@ -205,13 +268,21 @@ export async function deployFlutterWebToVercel(
       process.env.FLUTTER_WEB_VERCEL_TEAM_ID?.trim() ||
       process.env.VERCEL_ORG_ID?.trim() ||
       "";
-    const endpoint = teamId
-      ? `https://api.vercel.com/v13/deployments?teamId=${encodeURIComponent(teamId)}`
-      : "https://api.vercel.com/v13/deployments";
+    const teamQuery = teamId ? `?teamId=${encodeURIComponent(teamId)}` : "";
+    const totalRawBytes = entries.reduce((sum, entry) => sum + entry.buffer.length, 0);
+    const files: VercelFileRef[] =
+      totalRawBytes <= VERCEL_INLINE_RAW_LIMIT_BYTES
+        ? entries.map((entry) => ({
+            file: entry.file,
+            data: entry.buffer.toString("base64"),
+            encoding: "base64",
+          }))
+        : await uploadFilesToVercelV2(entries, token, teamQuery);
 
     // Vercel v13/deployments 省略 target 即生成标准预览部署（传 target: "preview" 会报 400）；
+    // 构建产物超过 4MB 原始字节时改走 /v2/files SHA-1 分文件上传，绕开 /v13/deployments 10MB 请求体上限；
     // 同时锁死 framework: null，杜绝自动识别框架执行构建脚本。
-    const deployRes = await fetch(endpoint, {
+    const deployRes = await fetch(`https://api.vercel.com/v13/deployments${teamQuery}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(120_000),
@@ -219,18 +290,12 @@ export async function deployFlutterWebToVercel(
         name: sanitizeVercelDeploymentName(appName),
         project: projectId,
         projectSettings: { framework: null },
-        files: collectedFiles,
+        files,
       }),
     });
 
     if (!deployRes.ok) {
-      const err = (await deployRes.json().catch(() => ({}))) as {
-        message?: string;
-        error?: { message?: string };
-      };
-      return {
-        error: err.error?.message || err.message || `Vercel API ${deployRes.status}`,
-      };
+      return { error: await parseVercelErrorMessage(deployRes) };
     }
 
     const deploy = (await deployRes.json()) as { url: string };
@@ -240,12 +305,8 @@ export async function deployFlutterWebToVercel(
   }
 }
 
-/**
- * 收集 Web 构建产物文件为 Vercel 格式：全部目录（canvaskit 等也要），一律按 base64 读，
- * 以前按 utf8 读，字体、图片、wasm 都被破坏，还漏掉了 canvaskit 目录
- */
-export async function collectFilesForVercel(dir: string): Promise<Array<{ file: string; data: string; encoding: string }>> {
-  const files: Array<{ file: string; data: string; encoding: string }> = [];
+async function walkAllowedVercelStaticFiles(dir: string): Promise<StaticBuildFile[]> {
+  const files: StaticBuildFile[] = [];
 
   async function walk(currentDir: string, prefix = "") {
     const entries = await fs.readdir(currentDir, { withFileTypes: true });
@@ -261,12 +322,24 @@ export async function collectFilesForVercel(dir: string): Promise<Array<{ file: 
         await walk(fullPath, relativePath);
       } else if (entry.isFile()) {
         if (!isAllowedVercelStaticPath(relativePath)) continue;
-        const content = await fs.readFile(fullPath);
-        files.push({ file: relativePath, data: content.toString("base64"), encoding: "base64" });
+        files.push({ file: relativePath, buffer: await fs.readFile(fullPath) });
       }
     }
   }
 
   await walk(dir);
   return files;
+}
+
+/**
+ * 收集 Web 构建产物文件为 Vercel 格式：全部目录（canvaskit 等也要），一律按 base64 读，
+ * 以前按 utf8 读，字体、图片、wasm 都被破坏，还漏掉了 canvaskit 目录
+ */
+export async function collectFilesForVercel(dir: string): Promise<Array<{ file: string; data: string; encoding: string }>> {
+  const entries = await walkAllowedVercelStaticFiles(dir);
+  return entries.map((entry) => ({
+    file: entry.file,
+    data: entry.buffer.toString("base64"),
+    encoding: "base64",
+  }));
 }
