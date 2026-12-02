@@ -172,6 +172,17 @@ export async function uploadFlutterWebPreview(
   }
 }
 
+/** 规范化 Vercel 部署名（仅允许小写字母、数字与单连字符，长度 ≤ 100） */
+export function sanitizeVercelDeploymentName(appName: string): string {
+  const slug = appName
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 88);
+  return `app-factory-${slug || "app"}`;
+}
+
 /** P1: 部署 Flutter Web 到 Vercel 静态托管 */
 export async function deployFlutterWebToVercel(
   webBuildDir: string,
@@ -190,23 +201,36 @@ export async function deployFlutterWebToVercel(
       return { error: "Web 预览目录中未找到合法静态文件，已中止部署" };
     }
 
-    // Vercel API: 创建纯静态预览部署（锁死 framework: null，杜绝自动识别框架执行构建脚本）
-    const deployRes = await fetch("https://api.vercel.com/v13/deployments", {
+    const teamId =
+      process.env.FLUTTER_WEB_VERCEL_TEAM_ID?.trim() ||
+      process.env.VERCEL_ORG_ID?.trim() ||
+      "";
+    const endpoint = teamId
+      ? `https://api.vercel.com/v13/deployments?teamId=${encodeURIComponent(teamId)}`
+      : "https://api.vercel.com/v13/deployments";
+
+    // Vercel v13/deployments 省略 target 即生成标准预览部署（传 target: "preview" 会报 400）；
+    // 同时锁死 framework: null，杜绝自动识别框架执行构建脚本。
+    const deployRes = await fetch(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       signal: AbortSignal.timeout(120_000),
       body: JSON.stringify({
-        name: `app-factory-${appName}`,
+        name: sanitizeVercelDeploymentName(appName),
         project: projectId,
-        target: "preview",
         projectSettings: { framework: null },
         files: collectedFiles,
       }),
     });
 
     if (!deployRes.ok) {
-      const err = await deployRes.json().catch(() => ({}));
-      return { error: (err as Record<string, unknown>).message as string || `Vercel API ${deployRes.status}` };
+      const err = (await deployRes.json().catch(() => ({}))) as {
+        message?: string;
+        error?: { message?: string };
+      };
+      return {
+        error: err.error?.message || err.message || `Vercel API ${deployRes.status}`,
+      };
     }
 
     const deploy = (await deployRes.json()) as { url: string };

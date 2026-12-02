@@ -38,9 +38,25 @@ describe("Flutter Web preview upload", () => {
     expect(await deployFlutterWebToVercel(dir, "demo")).toMatchObject({ error: expect.stringContaining("FLUTTER_WEB_VERCEL_PROJECT_ID") });
     expect(fetch).not.toHaveBeenCalled();
     vi.stubEnv("FLUTTER_WEB_VERCEL_PROJECT_ID", "previews");
-    await deployFlutterWebToVercel(dir, "demo");
+    await deployFlutterWebToVercel(dir, "app_l__Demo");
     const body = JSON.parse(String((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body));
-    expect(body).toMatchObject({ project: "previews", target: "preview" });
+    expect(body).toMatchObject({
+      project: "previews",
+      name: "app-factory-app-l-demo",
+      projectSettings: { framework: null },
+    });
+    expect(body.target).toBeUndefined();
+
+    // 对抗校验：Vercel 嵌套 { error: { message } } 必须完整透出
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: { code: "bad_request", message: "Invalid target" } }), {
+          status: 400,
+        })
+      )
+    );
+    expect(await deployFlutterWebToVercel(dir, "demo")).toEqual({ error: "Invalid target" });
     await fs.rm(dir, { recursive: true, force: true });
   });
 });
