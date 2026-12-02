@@ -1,5 +1,3 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
-
 /// 商品模型 — 对标淘宝/京东商品卡片的完整字段
 class Product {
   final String id;

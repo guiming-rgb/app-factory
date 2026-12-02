@@ -1,5 +1,3 @@
-import 'package:supabase_flutter/supabase_flutter.dart';
-
 class PaymentOrder {
   final String id;
   final String user_id;
